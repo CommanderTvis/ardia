@@ -597,6 +597,10 @@ mod macos {
                 .unwrap_or(Scenario::Pages);
             return child(scenario, PathBuf::from(scratch));
         }
+        if !fullscreen_close::asks_again_after_every_refusal() {
+            eprintln!("FAIL the full screen cases don't ask again after macOS refuses");
+            return 1;
+        }
         let failures = Scenario::ALL
             .into_iter()
             .filter(|scenario| {
