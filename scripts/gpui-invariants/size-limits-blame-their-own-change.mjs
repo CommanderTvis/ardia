@@ -32,7 +32,7 @@ test("a limit main already broke fails main and the change that adds to it, not 
   const pull = (name, from, edit, into = "main") => {
     branch(name, from, edit);
     run("checkout", "-q", "--detach", into);
-    run("merge", "-q", "--no-edit", name);
+    run("merge", "-q", "--no-ff", "--no-edit", name);
     return () => judge("pull_request");
   };
   try {
@@ -61,6 +61,11 @@ test("a limit main already broke fails main and the change that adds to it, not 
     assert.throws(pull("adds-a-long-file", "main", () => put(small, gated + long)), /small\.rs 603 exceeds 600/);
     assert.throws(pull("ships-a-test-file", "main", () => put(own, long)), /own\.rs 601 exceeds 600/, "main never counted it");
     assert.throws(pull("ships-a-test-module", "main", () => put(small, "mod suite;\n")), /suite\.rs 601 exceeds 600/, "nor an unchanged file its parent kept to tests");
+
+    const twins = (one, two) => put(small, `${gated}mod a { ${flags(one)} }\nmod b { ${flags(two)} }\n`);
+    branch("twins", "main", () => { twins(5, 4); limits(605); });
+    assert.deepEqual(pull("swaps-the-twins", "twins", () => twins(4, 5), "twins")(), ["Flags 4 exceeds 3", "Flags 5 exceeds 3"].map((over) => `${small}::${over}`));
+    assert.throws(pull("grows-the-smaller-twin", "twins", () => twins(5, 5), "twins"), /small\.rs::Flags 5 exceeds 3/, "one struct excuses one struct");
 
     run("checkout", "-q", "elsewhere");
     run("rebase", "-q", "main");

@@ -123,7 +123,10 @@ export function overOnMain({ cwd = root, event, source = read } = {}) {
     const [path, struct] = key.split("::");
     const limits = JSON.parse(show(`${splitBaselines.STRUCTURE}/${path}.json`) ?? "{}");
     const limit = struct ? limits.structBools?.[struct] ?? BOOL_LIMIT : limits.productionLines ?? LINE_LIMIT;
-    return allowed >= limit && counts.some(([name, before]) => name === key && before >= count);
+    if (allowed < limit) return false;
+    const enough = counts.filter(([name, before]) => name === key && before >= count).sort(([, a], [, b]) => a - b)[0];
+    if (enough) counts.splice(counts.indexOf(enough), 1);
+    return enough !== undefined;
   };
 }
 
