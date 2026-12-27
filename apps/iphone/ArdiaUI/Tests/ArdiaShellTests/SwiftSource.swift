@@ -1,18 +1,26 @@
 struct SwiftSource {
-  private let text: [Character]
+  private let text: [Unicode.Scalar]
   private var at = 0
 
   static func code(of source: String) -> String {
-    var reader = SwiftSource(text: Array(source))
+    var reader = SwiftSource(text: Array(source.unicodeScalars))
     return reader.read(untilParenthesis: false)
   }
 
-  private init(text: [Character]) {
+  private init(text: [Unicode.Scalar]) {
     self.text = text
   }
 
-  private func sees(_ expected: String) -> Bool {
-    text[at...].starts(with: expected)
+  private func sees(_ expected: String, at index: Int? = nil) -> Bool {
+    text[(index ?? at)...].starts(with: expected.unicodeScalars)
+  }
+
+  private func isNewline(_ scalar: Unicode.Scalar) -> Bool {
+    scalar == "\n" || scalar == "\r"
+  }
+
+  private var hashes: String {
+    String(repeating: "#", count: text[at...].prefix { $0 == "#" }.count)
   }
 
   private mutating func skip(_ count: Int) {
@@ -20,28 +28,28 @@ struct SwiftSource {
   }
 
   private mutating func read(untilParenthesis: Bool) -> String {
-    var code = ""
+    var code = String.UnicodeScalarView()
     var depth = 0
     while at < text.count {
-      if sees("//") {
-        while at < text.count, !text[at].isNewline { at += 1 }
+      if skipRegex(after: code) || skipString() {
+        code.append(contentsOf: "\"\"".unicodeScalars)
+      } else if sees("//") {
+        while at < text.count, !isNewline(text[at]) { at += 1 }
       } else if sees("/*") {
         skipComment()
         code.append(" ")
-      } else if skipString() {
-        code.append("\"\"")
       } else {
-        let character = text[at]
+        let scalar = text[at]
         at += 1
         if untilParenthesis {
-          if character == ")", depth == 0 { return code }
-          if character == "(" { depth += 1 }
-          if character == ")" { depth -= 1 }
+          if scalar == ")", depth == 0 { return String(code) }
+          if scalar == "(" { depth += 1 }
+          if scalar == ")" { depth -= 1 }
         }
-        code.append(character)
+        code.append(scalar)
       }
     }
-    return code
+    return String(code)
   }
 
   private mutating func skipComment() {
@@ -59,16 +67,43 @@ struct SwiftSource {
     } while depth > 0 && at < text.count
   }
 
+  private mutating func skipRegex(after code: String.UnicodeScalarView) -> Bool {
+    let hashes = hashes
+    let start = at + hashes.count
+    guard start + 1 < text.count, text[start] == "/" else { return false }
+    if hashes.isEmpty {
+      let first = text[start + 1]
+      guard first != "/", first != "*", !first.properties.isWhitespace, opensRegex(code) else { return false }
+    }
+    var next = start + 1
+    while next < text.count, !hashes.isEmpty || !isNewline(text[next]) {
+      if sees("/" + hashes, at: next) {
+        at = next + 1 + hashes.count
+        return true
+      }
+      next += text[next] == "\\" ? 2 : 1
+    }
+    return false
+  }
+
+  private func opensRegex(_ code: String.UnicodeScalarView) -> Bool {
+    guard let end = code.lastIndex(where: { !$0.properties.isWhitespace }) else { return true }
+    if code[code.index(after: end)...].contains(where: isNewline) { return true }
+    if "(,=:[{&|!?;~".unicodeScalars.contains(code[end]) { return true }
+    let word = String(String.UnicodeScalarView(code[...end].reversed().prefix { $0.properties.isAlphabetic }.reversed()))
+    return ["return", "in", "case", "try", "await"].contains(word)
+  }
+
   private mutating func skipString() -> Bool {
-    let hashes = String(text[at...].prefix { $0 == "#" })
-    guard text[(at + hashes.count)...].first == "\"" else { return false }
+    let hashes = hashes
+    guard sees(hashes + "\"") else { return false }
     skip(hashes.count)
-    let isBlock = sees("\"\"\"") && text[(at + 3)...].first { $0 != " " && $0 != "\t" }?.isNewline == true
+    let isBlock = sees("\"\"\"") && text[(at + 3)...].first { $0 != " " && $0 != "\t" }.map(isNewline) == true
     let quote = isBlock ? "\"\"\"" : "\""
     let end = quote + hashes
     let escape = "\\" + hashes
     skip(quote.count)
-    while at < text.count, !sees(end), isBlock || !text[at].isNewline {
+    while at < text.count, !sees(end), isBlock || !isNewline(text[at]) {
       guard sees(escape) else {
         skip(1)
         continue
