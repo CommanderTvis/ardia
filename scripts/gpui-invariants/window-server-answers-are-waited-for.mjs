@@ -24,8 +24,13 @@ function judgedTooEarly(home) {
 }
 
 function missingIsNotKnown(home) {
-  const body = functionBody(home, "not_listed_yet") ?? "";
-  return /\bmatch layer_now\(window\) \{/.test(body) && /\bOk\(None\) => Ok\(\(\)\),/.test(body) && matches(body, /=>\s*(Ok\(\(\)\))/g).length === 1 ? [] : ["it passes without the window server saying that the window is missing"];
+  const passes = functionBody(home, "not_listed_yet") ?? "";
+  const asked = functionBody(home, "layer_now") ?? "";
+  const problems = [];
+  if (!/\bmatch layer_now\(window\) \{\s*Ok\(None\) => Ok\(\(\)\),/.test(passes) || (passes.match(/\bOk\s*\(\s*\(\s*\)\s*\)/g) ?? []).length !== 1) problems.push("not_listed_yet passes without the window server saying that the window is missing");
+  if (!/\bif list\.is_null\(\) \{\s*return Err\(/.test(asked)) problems.push("layer_now doesn't fail when the window server gives no list");
+  if (!/\bif count == 0 \{\s*Ok\(None\)\s*\}/.test(asked) || (asked.match(/\bNone\b/g) ?? []).length !== 1) problems.push("layer_now calls a window missing for another reason than an empty list");
+  return problems;
 }
 
 test("macOS tests ask the window server only through helpers that can't judge too early (#17588)", () => {
@@ -37,7 +42,7 @@ test("macOS tests ask the window server only through helpers that can't judge to
   assert.deepEqual(matches(home, /^\s*pub(?:\([^)]*\))? (?:unsafe )?(\w+ \w+)/gm), ["fn layer_once_listed", "fn not_listed_yet"],
     "every other way to ask could judge an answer that came too early");
   assert.deepEqual(judgedTooEarly(home), [], "layer_once_listed");
-  assert.deepEqual(missingIsNotKnown(home), [], "not_listed_yet");
+  assert.deepEqual(missingIsNotKnown(home), [], "a missing window");
   assert.ok(Number(/\bconst LISTED_WITHIN: u64 = (\d+);/.exec(home)?.[1]) >= 10, "a busy Mac needs seconds to list a window");
 });
 
@@ -73,6 +78,18 @@ test("the window server check rejects a helper that judges its first answer or t
     ["a new answer hides the last one", edit(last, `let answer = Ok(0);\n    ${last}`)],
     ["it asks only once", edit("            answer = listed_layer(window);\n", "")],
   ]) assert.notDeepEqual(judgedTooEarly(edited), [], what);
-  assert.notDeepEqual(missingIsNotKnown(edit("Ok(None) => Ok(()),", "Ok(None) | Err(_) => Ok(()),")), []);
-  assert.notDeepEqual(missingIsNotKnown(home.replace(/Err\(problem\) => Err\([^;]*?\)\),/, "Err(_) => Ok(()),")), []);
+  const failed = /Err\(problem\) => Err\([^;]*?\)\),/;
+  const noList = 'return Err("the window server gave no list".into());';
+  for (const [what, edited] of [
+    ["a failed lookup passes beside a missing window", edit("Ok(None) => Ok(()),", "Ok(None) | Err(_) => Ok(()),")],
+    ["a failed lookup passes", home.replace(failed, "Err(_) => Ok(()),")],
+    ["a failed lookup passes from a block", home.replace(failed, "Err(_) => { Ok(()) }")],
+    ["a failed lookup returns early", home.replace(failed, "Err(_) => return Ok(()),")],
+    ["no list counts as a missing window", edit(noList, "return Ok(None);")],
+    ["no list is read as an empty one", edit(noList, "")],
+    ["a window without a layer counts as missing", home.replace(/Err\(format!\(\s*"the window server lists window \{number\} without a layer"\s*\)\)/, "Ok(None)")],
+  ]) {
+    assert.notEqual(edited, home, what);
+    assert.notDeepEqual(missingIsNotKnown(edited), [], what);
+  }
 });
