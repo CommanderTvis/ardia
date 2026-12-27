@@ -15,10 +15,10 @@ pub use crate::platform::browser_settings::{
 mod browser;
 
 pub fn settings_can_change_system() -> bool {
-    !is_login_item_isolated() && !is_flatpak() && browser_registered()
+    !is_login_item_isolated() && !is_flatpak() && browser_settings_tool().is_some()
 }
 
-pub(crate) fn browser_registered() -> bool {
+pub(crate) fn browser_settings_tool() -> Option<PathBuf> {
     browser::installed()
 }
 
@@ -96,6 +96,8 @@ fn a_flatpak_neither_offers_nor_changes_the_default_browser() {
 
 #[test]
 fn the_default_browser_needs_a_desktop_entry_and_xdg_settings() {
+    crate::platform::browser_settings::check_browser_settings("absolute-entry", None);
+    crate::platform::browser_settings::check_browser_settings("relative-tool", None);
     crate::platform::browser_settings::check_browser_settings("other-copy", None);
     crate::platform::browser_settings::check_browser_settings("missing-entry", None);
     crate::platform::browser_settings::check_browser_settings("missing-tool", None);

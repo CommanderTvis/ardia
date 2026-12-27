@@ -7,34 +7,40 @@ use crate::platform::linux_login::{
     autostart_fs::read_desktop_entry, is_executable_file, parse_exec,
 };
 
-pub(super) fn installed() -> bool {
+pub(super) fn installed() -> Option<PathBuf> {
     let Some(home) = data_home(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     ) else {
         warn_about_search_paths();
-        return false;
+        return None;
     };
     let dirs = std::env::var_os("XDG_DATA_DIRS")
         .filter(|dirs| !dirs.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
     let Some(path) = std::env::var_os("PATH") else {
         warn_about_search_paths();
-        return false;
+        return None;
     };
-    let Some(exe) = crate::control_peer::own_executable().map(PathBuf::from) else {
-        return false;
-    };
-    let Some(launch) = crate::platform::relaunch::program(&exe) else {
-        return false;
-    };
-    matches_installation(
+    let exe = PathBuf::from(crate::control_peer::own_executable()?);
+    let launch = crate::platform::relaunch::program(&exe)?;
+    if !matches_installation(
         Some(&home),
         std::env::split_paths(&dirs),
         &path,
         &exe,
         &launch,
-    )
+    ) {
+        return None;
+    }
+    let tool = std::env::split_paths(&path)
+        .map(|dir| dir.join("xdg-settings"))
+        .find(|candidate| is_executable_file(candidate))?;
+    if !tool.is_absolute() {
+        warn_about_search_paths();
+        return None;
+    }
+    Some(tool)
 }
 
 fn data_home(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
@@ -49,7 +55,7 @@ fn warn_about_search_paths() {
     static WARNED: std::sync::Once = std::sync::Once::new();
     WARNED.call_once(|| {
         log::warn!(
-            "[system] Default browser unavailable. Use absolute directories in PATH, XDG_DATA_HOME and XDG_DATA_DIRS. Remove empty components and XDG wildcards."
+            "[system] Default browser unavailable. Use absolute directories in PATH, XDG_DATA_HOME and XDG_DATA_DIRS. Remove empty components, XDG wildcards and colons in XDG_DATA_HOME."
         );
     });
 }
@@ -145,7 +151,6 @@ fn matches_installation(
         return read_desktop_entry(&file)
             .and_then(|text| browser_command(&text, path, Some(dir.as_path()) == home))
             .is_some_and(|command| launches_copy(&command, exe, launch, nix))
-            && program("xdg-settings", path).is_some()
             && earlier
                 .iter()
                 .all(|root| unshadowed(root, &id, 32, &mut remaining));
@@ -355,7 +360,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let missing = dir.join("missing");
-        for name in ["ardia", "xdg-settings"] {
+        for name in ["ardia", "try-exec"] {
             let exe = dir.join(name);
             executable(&exe, "");
             for component in ["", ".", "relative"] {

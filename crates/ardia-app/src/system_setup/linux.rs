@@ -14,6 +14,7 @@ pub(crate) fn set_default_from_settings() -> DefaultRequest {
 }
 
 pub mod desktop {
+    use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -27,8 +28,8 @@ pub mod desktop {
     const ANSWER_LIMIT: usize = 1 << 20;
     const WEB_SCHEMES: [&str; 2] = ["x-scheme-handler/http", "x-scheme-handler/https"];
 
-    pub fn xdg_settings_command(args: &[&str], current_desktop: &str) -> Command {
-        let mut command = Command::new("xdg-settings");
+    pub fn xdg_settings_command(tool: &Path, args: &[&str], current_desktop: &str) -> Command {
+        let mut command = Command::new(tool);
         command.args(args);
         if xdg_settings_has_no_backend_for(current_desktop) {
             command
@@ -40,10 +41,6 @@ pub mod desktop {
 
     fn current_desktop() -> String {
         std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()
-    }
-
-    fn xdg_settings(args: &[&str]) -> Option<Vec<u8>> {
-        ask(xdg_settings_command(args, &current_desktop()))
     }
 
     fn desktop_link_handler(scheme: &str) -> Option<Vec<u8>> {
@@ -66,7 +63,10 @@ pub mod desktop {
         keeps_output: bool,
         expired: impl FnMut() -> bool,
     ) -> Option<Vec<u8>> {
-        let program = command.get_program().to_string_lossy().into_owned();
+        let program = Path::new(command.get_program())
+            .file_name()?
+            .to_string_lossy()
+            .into_owned();
         let answer = answer(
             &mut command,
             Keeps {
@@ -85,21 +85,28 @@ pub mod desktop {
         answer.status.success().then_some(answer.stdout)
     }
 
-    fn registered_id() -> Option<String> {
+    fn registered_browser() -> Option<(String, PathBuf)> {
         let id = desktop_id(std::env::var("FLATPAK_ID").ok().as_deref());
-        (id != desktop_id(None) || crate::platform::system_probe::browser_registered())
-            .then_some(id)
+        let tool = if id == desktop_id(None) {
+            crate::platform::system_probe::browser_settings_tool()?
+        } else {
+            PathBuf::from("xdg-settings")
+        };
+        Some((id, tool))
     }
 
     pub(super) fn set_default() -> bool {
-        let Some(id) = registered_id() else {
+        let Some((id, tool)) = registered_browser() else {
             log::warn!(
                 "[system] Check xdg-utils and the active Ardia installation. For a custom registration use the full Exec and MimeType lines in the Linux guide."
             );
             return false;
         };
-        let command =
-            xdg_settings_command(&["set", "default-web-browser", &id], &current_desktop());
+        let command = xdg_settings_command(
+            &tool,
+            &["set", "default-web-browser", &id],
+            &current_desktop(),
+        );
         let start = Instant::now();
         let set = run(command, false, || set_timed_out(start.elapsed())).is_some();
         if !set {
@@ -112,10 +119,15 @@ pub mod desktop {
 
     impl SystemCalls for DesktopSystem {
         fn is_default_browser(&self) -> bool {
-            let Some(id) = registered_id() else {
+            let Some((id, tool)) = registered_browser() else {
                 return false;
             };
-            xdg_settings(&["check", "default-web-browser", &id]).is_some_and(|out| says_yes(&out))
+            let command = xdg_settings_command(
+                &tool,
+                &["check", "default-web-browser", &id],
+                &current_desktop(),
+            );
+            ask(command).is_some_and(|out| says_yes(&out))
                 && (!xdg_settings_has_no_backend_for(&current_desktop())
                     || links_open_in(&id, &WEB_SCHEMES.map(desktop_link_handler), |resolver| {
                         ask(Command::new(resolver))
@@ -205,14 +217,18 @@ pub(crate) mod tests {
     #[test]
     fn xdg_settings_drops_the_desktop_hint_and_browser_only_on_generic_desktops() {
         let removed = |current: &str| -> Vec<String> {
-            desktop::xdg_settings_command(
+            let tool = std::path::Path::new("/prefix/bin/xdg-settings");
+            let command = desktop::xdg_settings_command(
+                tool,
                 &["check", "default-web-browser", "ardia.desktop"],
                 current,
-            )
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| key.to_string_lossy().into_owned())
-            .collect()
+            );
+            assert_eq!(command.get_program(), tool);
+            command
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(key, _)| key.to_string_lossy().into_owned())
+                .collect()
         };
         assert_eq!(removed("Hyprland"), ["BROWSER", "XDG_CURRENT_DESKTOP"]);
         assert!(removed("ubuntu:GNOME").is_empty());

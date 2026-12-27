@@ -171,7 +171,7 @@ fn settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows()
         }
         return;
     }
-    let offered = case == "normal";
+    let offered = matches!(case.as_str(), "normal" | "absolute-entry");
     assert_eq!(settings_can_change_system(), offered, "{case}");
     assert!(!default_browser_probed());
     let (heard, answers) = std::sync::mpsc::channel();
@@ -244,10 +244,14 @@ pub(crate) fn check_browser_settings(case: &str, environment: Option<(&str, &str
     }
     let original = std::env::var_os("PATH").unwrap_or_default();
     let mut path = vec![root.path().to_path_buf()];
+    if matches!(case, "absolute-entry" | "relative-tool") {
+        path.insert(0, ".".into());
+    }
     if case != "missing-tool" {
         path.extend(std::env::split_paths(&original));
     }
     let inside = std::process::Command::new(exe)
+        .current_dir(if case == "relative-tool" { root.path() } else { &applications })
         .env("XDG_DATA_HOME", root.path())
         .env("XDG_DATA_DIRS", root.path())
         .env("XDG_CONFIG_HOME", root.path())
