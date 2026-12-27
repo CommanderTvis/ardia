@@ -2628,15 +2628,17 @@ To make a particular installation the default from GPUI Settings, install `xdg-u
 For an extracted tarball, use the absolute path to its `bin/ardia` in the entry below.
 For an AppImage, keep the executable in a stable location. To register it for your account, save this as
 `applications/ardia.desktop` under `XDG_DATA_HOME` with the absolute path to your image. Back up any existing
-entry first. Replacing it redirects existing links associated with that desktop ID. Start that image and open
-Settings → General.
+entry first. Replacing it redirects existing links associated with that desktop ID. Use an unquoted absolute
+path without spaces. The generic backend in `xdg-settings` 1.2.1 treats quotes as part of the executable
+name. If the path contains spaces, point the entry at a symlink whose path has none. Start the image and
+open Settings → General.
 
 ```ini
 [Desktop Entry]
 Type=Application
 Name=Ardia
-Exec="/home/alex/Applications/Ardia.AppImage" %U
-MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+Exec=/home/alex/Applications/Ardia.AppImage %U
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/about;x-scheme-handler/unknown;
 ```
 
 In the engine implementation, `ac_linux_desktop_core.cc` holds the logic, with no Chromium in it, and `ac_linux_system.cc` the threads, the

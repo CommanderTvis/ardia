@@ -21,26 +21,19 @@ impl PeerToken {
     }
 }
 
-static OWN_EXECUTABLE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static OWN_EXECUTABLE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 
 pub fn remember_own_executable() {
-    own_executable();
+    OWN_EXECUTABLE.get_or_init(|| std::fs::read_link("/proc/self/exe").ok());
 }
 
 pub(crate) fn remembered_executable() -> Option<&'static std::path::Path> {
-    OWN_EXECUTABLE.get()?.as_deref().map(std::path::Path::new)
+    OWN_EXECUTABLE.get()?.as_deref()
 }
 
 pub(crate) fn own_executable() -> Option<String> {
-    OWN_EXECUTABLE
-        .get_or_init(|| {
-            std::fs::read_link("/proc/self/exe")
-                .ok()?
-                .into_os_string()
-                .into_string()
-                .ok()
-        })
-        .clone()
+    remember_own_executable();
+    Some(remembered_executable()?.to_str()?.to_owned())
 }
 
 pub fn launched_from_own_install(own_executable: &str, peer: &str) -> bool {

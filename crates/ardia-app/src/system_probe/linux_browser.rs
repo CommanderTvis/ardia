@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::linux_update_kind::{MARKER_NAME, PackageManager, read_marker};
 use crate::platform::linux_login::{
     autostart_fs::read_desktop_entry, is_executable_file, parse_exec,
 };
@@ -54,8 +55,8 @@ fn matches_installation(
     let entry = Path::new("applications").join(crate::system_setup::desktop_id(None));
     let nix = exe.ancestors().nth(3).filter(|prefix| {
         prefix.join("lib/ardia/ardia") == exe
-            && read_desktop_entry(&exe.with_file_name("package-manager"))
-                .is_some_and(|marker| marker.trim_end() == "nix")
+            && read_desktop_entry(&exe.with_file_name(MARKER_NAME))
+                .is_some_and(|marker| read_marker(Some(marker.as_bytes())) == PackageManager::Nix)
     });
     let private_share = nix.map(|prefix| prefix.join("share"));
     for dir in dirs.filter(|dir| dir.is_absolute() && Some(dir) != private_share.as_ref()) {
@@ -116,8 +117,11 @@ fn browser_command(text: &str, path: &OsStr) -> Option<PathBuf> {
     if let Some(try_exec) = fields.get("TryExec") {
         program(try_exec, path)?;
     }
-    let exe = parse_exec(fields.get("Exec")?, web_arguments)?;
-    if exe != "ardia" && !Path::new(&exe).is_absolute() {
+    let raw = fields.get("Exec")?;
+    let exe = parse_exec(raw, web_arguments)?;
+    if raw.split_ascii_whitespace().next()? != exe
+        || (exe != "ardia" && !Path::new(&exe).is_absolute())
+    {
         return None;
     }
     program(&exe, path)
@@ -197,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quoted_browser_name_still_uses_the_first_executable_on_path() {
+    fn the_desktop_and_xdg_settings_must_resolve_the_same_first_word() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let other = dir.join("other");
@@ -205,13 +209,15 @@ mod tests {
         executable(&other.join("ardia"), "");
         executable(&dir.join("ardia"), "");
         let path = std::env::join_paths([&other, dir]).unwrap();
-        for name in ["ardia", r#""ardia""#] {
-            assert_eq!(
-                browser_command(&entry(name), &path),
-                Some(other.join("ardia"))
-            );
+        let first = other.join("ardia");
+        assert_eq!(browser_command(&entry("ardia"), &path), Some(first.clone()));
+        for name in [
+            r#""ardia""#,
+            r#""ardia"extra"#,
+            &format!(r#""{}""#, first.display()),
+        ] {
+            assert_eq!(browser_command(&entry(name), &path), None);
         }
-        assert_eq!(browser_command(&entry(r#""ardia"extra"#), &path), None);
     }
 
     #[test]
@@ -298,10 +304,10 @@ mod tests {
         let user = base.join("user");
         let launcher = crate::platform::ardia_launcher::fixtures::runtime(&store);
         let exe = launcher.with_file_name("ardia");
-        fs::write(exe.with_file_name("package-manager"), "nix\n").unwrap();
+        let marker = exe.with_file_name("package-manager");
         fs::create_dir(store.join("bin")).unwrap();
         let wrapper = store.join("bin/ardia");
-        executable(&wrapper, "generated wrapper");
+        executable(&wrapper, packaged_stub());
         executable(&store.join("bin/xdg-settings"), "");
         let register = |dir: &Path, target: &Path| {
             fs::create_dir_all(dir.join("applications")).unwrap();
@@ -320,6 +326,13 @@ mod tests {
                 &launcher,
             )
         };
+        assert!(eligible());
+        for contents in ["pacman\n", "nix  \n"] {
+            fs::write(&marker, contents).unwrap();
+            assert!(eligible(), "{contents:?}");
+        }
+        fs::write(&marker, "nix\n").unwrap();
+        executable(&wrapper, "generated wrapper");
         assert!(!eligible());
         symlink(&injected, &profile).unwrap();
         assert!(eligible());
@@ -370,8 +383,11 @@ mod tests {
         assert!(matches(&launcher, &exe));
         assert!(!matches(&image, &wrapper));
         assert!(!matches(&image, &exe));
-        assert!(matches(&image, &image));
-        assert!(!matches(&launcher, &image));
+        assert!(!matches(&image, &image));
+        let plain = prefix.join("Ardia.AppImage");
+        symlink(&image, &plain).unwrap();
+        assert!(matches(&image, &plain));
+        assert!(!matches(&launcher, &plain));
         executable(&wrapper, "#!/bin/sh\nexec /other/ardia \"$@\"\n");
         assert!(!matches(&launcher, &wrapper));
         let marker = exe.with_file_name("package-manager");
@@ -384,7 +400,7 @@ mod tests {
             ),
         );
         assert!(matches(&launcher, &wrapper));
-        assert!(!matches(&launcher, &image));
+        assert!(!matches(&launcher, &plain));
         let moved = prefix.join("lib/ardia.old-42");
         fs::rename(exe.parent().unwrap(), &moved).unwrap();
         assert!(!matches(&launcher, &wrapper));
@@ -393,6 +409,6 @@ mod tests {
         assert!(matches(&launcher, &wrapper));
         assert!(!matches(&moved.join("ardia-launch"), &wrapper));
         fs::remove_file(&image).unwrap();
-        assert!(!matches(&image, &image));
+        assert!(!matches(&image, &plain));
     }
 }

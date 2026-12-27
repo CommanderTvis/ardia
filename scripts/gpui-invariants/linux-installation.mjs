@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { app, functionBody, production, read } from "../lib/gpui-source.mjs";
 
+test("Linux keeps the startup path lossless for the updater (#18112)", () => {
+  const source = production(read(`${app}/control_peer/linux.rs`));
+  assert.match(source, /OWN_EXECUTABLE: .*OnceLock<Option<(?:std::path::)?PathBuf>>/);
+});
+
+test("xdg-settings can resolve the AppImage guide's executable as a plain first word (#18112)", () => {
+  const guide = read("scripts/linux/linux-port.md");
+  assert.match(guide, /^Exec=\/[^\s"']+\.AppImage %U$/m);
+});
+
 test("both Unix platform roots expose the package launcher to program discovery", () => {
   for (const root of ["mod", "macos"]) {
     assert.match(read(`${app}/platform/${root}.rs`), /\bmod ardia_launcher;/, root);

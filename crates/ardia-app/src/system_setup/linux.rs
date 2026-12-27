@@ -94,7 +94,7 @@ pub mod desktop {
     pub(super) fn set_default() -> bool {
         let Some(id) = registered_id() else {
             log::warn!(
-                "[system] Check that xdg-utils is installed. Run install.sh for this copy or register its absolute path in applications/ardia.desktop for HTTP and HTTPS."
+                "[system] Check that xdg-utils is installed. Add Ardia to your Nix profile, run the tarball's install.sh or register an unquoted absolute path without spaces in applications/ardia.desktop for HTTP and HTTPS."
             );
             return false;
         };
