@@ -1291,11 +1291,25 @@ test("desktop default shortcuts and native menu actions are registered in GPUI",
   const rustSpecs = [...rustCatalog.matchAll(/\bspec\(\s*Command::(\w+),([\s\S]*?)(?=\bspec\(\s*Command::|^\];)/gm)];
   const nativeKeys = new Set(rustSpecs.flatMap(([, id, spec]) => matches(spec, /\.keys\(\s*&\[([\s\S]*?)\]\)/g).flatMap(quoted).map((key) => `${ids.get(id)} ${key}`)));
   const nativeMenus = production(read("crates/ardia-engine/src/macos/menu.rs"));
-  const menuCommand = /\bcommand\(\s*(?:&?format!\((?:[^\n]+?|(?:[^()]|\((?:[^()]|\([^()]*\))*\))+)\)|&entry\.title|"[^"]+")\s*,\s*"([^"]+)"/g;
-  assert.deepEqual(matches('command(\n    &format!(\n        "Quit {}",\n        title(app.name()),\n    ),\n    "quit",\n)', menuCommand), ["quit"]);
-  assert.deepEqual(matches('command(&format!("Quit {}", title(normalize(app.name()))), "quit")\ncommand(&format!("Quit 1) {app}"), "quit")', menuCommand), ["quit", "quit"]);
-  assert.deepEqual(matches('command(&format!("Open {app}"), id).item(),\nstandard(&format!("Hide {app}"), "hide:")', menuCommand), []);
-  const actions = new Set(matches(nativeMenus, menuCommand));
+  const menuActions = (source) => {
+    const actions = matches(source, /\bcommand\(\s*(?:&entry\.title|"[^"]+")\s*,\s*"([^"]+)"/g);
+    const masked = maskLiterals(source);
+    for (const match of masked.matchAll(/\bcommand\(\s*&?format!\(/g)) {
+      const start = match.index + match[0].length - 1;
+      const end = closingParen(masked, start);
+      const id = source.slice(end + 1).match(/^\s*,\s*"([^"]+)"/)?.[1];
+      if (id) actions.push(id);
+    }
+    return actions;
+  };
+  assert.deepEqual(menuActions('command(\n    &format!(\n        "Quit {}",\n        title(app.name()),\n    ),\n    "quit",\n)'), ["quit"]);
+  assert.deepEqual(menuActions('command(&format!("Quit {}", title(normalize(app.name()))), "quit")\ncommand(&format!("Quit 1) {app}"), "quit")'), ["quit", "quit"]);
+  assert.deepEqual(menuActions('command(&format!("Open {app}"), id).item(),\nstandard(&format!("Hide {app}"), "hide:")'), []);
+  assert.deepEqual(menuActions('command(&format!(\n    "Quit {}", title(normalize(app.name())),\n), "quit")'), ["quit"]);
+  assert.deepEqual(menuActions('command(&format!(\n    "Quit 1) {app}",\n), "quit")'), ["quit"]);
+  assert.deepEqual(menuActions('command(&format!("{} {}", app.name(), "title"), "quit")'), ["quit"]);
+  assert.deepEqual(menuActions('command(&format!("Open {app}"), id).item(), standard(&format!("Hide {app}"), "hide:")'), []);
+  const actions = new Set(menuActions(nativeMenus));
   for (const id of matches(nativeMenus, /\bentries\(\s*&context\.\w+\s*,\s*"([^"]+)"/g)) actions.add(id);
   const menuBridge = production(read(`${app}/menu_bridge.rs`));
   const appMenuActions = matches(menuBridge, /^\s*"([^"]+)"(?:\s*\|\s*"[^"]+")*\s*=>/gm);
@@ -1316,7 +1330,7 @@ test("lint rules that read a cfg see one wrapped over several lines", () => {
     const regex = value.replace(/^'|'$/g, "").replace(/^"(.*)"$/, (_, text) => text.replaceAll("\\\\", "\\"));
     return stopsAtNewline(regex) ? [`${path}:${at + 1}`] : [];
   }));
-  assert.deepEqual(found, [], "start the regex with (?s): `.` stops at the line break rustfmt puts in a long cfg");
+  assert.deepEqual(found, [], "match cfg tokens or use (?s) because `.` stops at the line break rustfmt puts in a long cfg");
 });
 
 function expressionAt(source, start) {
