@@ -381,7 +381,8 @@ struct SearchQueryTests {
     #expect(SearchInput.suggestable("example.com", isAddress: true) == "example.com")
     #expect(SearchInput.suggestable("github.com/apple/swift", isAddress: true) == "github.com/apple/swift")
     #expect(SearchInput.suggestable("  swift tutorials ", isAddress: false) == "swift tutorials")
-    #expect(SearchInput.suggestable("? example.com", isAddress: false) == "example.com")
+    #expect(SearchInput.suggestable("? example.com", isAddress: false) == "?example.com")
+    #expect(SearchInput.suggestable("?https://example.com", isAddress: false) == "?https://example.com")
     #expect(SearchInput.suggestable("!w swift", isAddress: false) == nil)
     #expect(SearchInput.suggestable("swift !w", isAddress: false) == nil)
     #expect(SearchInput.suggestable("javascript:alert(1)", isAddress: false) == nil)
@@ -830,6 +831,36 @@ struct SearchGeometryTests {
     #expect(!SearchMorph.reselectsOnLanding(landed: true, editsPage: true, opened: "", typed: ""))
   }
 
+  @Test func `only a selection the person changed after focus and the first select all counts as a move`() {
+    var watch = CursorWatch()
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(!watch.moved)
+    watch.arm(focused: false)
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(!watch.moved)
+    watch.focusBegan()
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(!watch.moved)
+    watch.arm(focused: true)
+    watch.selectionChanged(coversText: true, ours: false)
+    watch.selectionChanged(coversText: false, ours: true)
+    #expect(!watch.moved)
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(watch.moved)
+  }
+
+  @Test func `a cursor moved before the search closed does not stop the reselect after it reopens`() {
+    var watch = CursorWatch()
+    watch.focusBegan()
+    watch.arm(focused: true)
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(watch.moved)
+    watch.focusBegan()
+    #expect(!watch.moved && !watch.armed)
+    watch.arm(focused: true)
+    #expect(!watch.moved)
+  }
+
   @Test func `clear and voice accessories share one slot width and center distance to incognito`() throws {
     #expect(SearchGeometry.accessorySlot == HitTarget.minimum)
     #expect(SearchGeometry.accessoryLead == Spacing.small)
@@ -853,6 +884,13 @@ struct SearchGeometryTests {
     #expect(!accessoriesBlock.contains(".padding(.trailing,"))
     #expect(toggle.contains("SearchFieldAccessoryButton("))
     #expect(toggle.contains(#"title: "Voice Search""#))
+  }
+
+  @Test func `the app switcher follows the Incognito switch inside search`() throws {
+    let stage = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/ArdiaSearch/Stage/SearchStage.swift").standardizedFileURL
+    let text = try String(contentsOf: stage, encoding: .utf8)
+    #expect(text.contains("private var incognito: Bool { query.incognito }"))
+    #expect(text.contains(".hidesInAppSwitcher(whileShowingIncognito: incognito)"))
   }
 
   @Test func `a result row is rebuilt when its stage is handed another search`() {

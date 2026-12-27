@@ -92,6 +92,7 @@ struct FakeState {
     displays: Vec<LogicalRect>,
     key_occlusion: Option<KeyWindowOcclusion>,
     caller_app: Option<CallerApp>,
+    behind_an_engine_window: bool,
 }
 
 pub struct FakeHostWindowBridge {
@@ -109,6 +110,7 @@ impl FakeHostWindowBridge {
                 displays: vec![LogicalRect::new(0.0, 0.0, 1440.0, 900.0)],
                 key_occlusion: None,
                 caller_app: None,
+                behind_an_engine_window: false,
             }),
         })
     }
@@ -147,6 +149,10 @@ impl FakeHostWindowBridge {
         self.state.lock().caller_app = caller;
     }
 
+    pub fn set_behind_an_engine_window(&self, behind: bool) {
+        self.state.lock().behind_an_engine_window = behind;
+    }
+
     pub fn set_title_text(&self, window: &WindowId, title: impl Into<String>) {
         if let Some(entry) = self.state.lock().windows.get_mut(window) {
             entry.accessibility_title = Some(title.into());
@@ -178,6 +184,20 @@ impl HostWindowBridge for FakeHostWindowBridge {
             .windows
             .get(window)
             .map(|entry| entry.geometry.clone())
+    }
+
+    fn is_visible(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool {
+        self.geometry(coordinator, window)
+            .is_some_and(|geometry| geometry.is_visible_on_screen())
+    }
+
+    fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
+        self.geometry(coordinator, window)
+            .map(|geometry| geometry.is_key())
+    }
+
+    fn behind_an_engine_window(&self, _: &AppCoordinator, _: &WindowId) -> bool {
+        self.state.lock().behind_an_engine_window
     }
 
     fn set_frame(

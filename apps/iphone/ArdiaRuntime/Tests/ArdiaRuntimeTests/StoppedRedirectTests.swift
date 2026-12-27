@@ -6,7 +6,7 @@ import WebKit
 @testable import ArdiaRuntime
 @testable import ArdiaWeb
 
-@Suite("Stop ends a load that a redirect moved to another site", .serialized, .timeLimit(.minutes(2)))
+@Suite("Stop ends a load that a redirect moved to another site", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct StoppedRedirectTests {
   static func waitUntil(_ what: String, seconds: Double = 30, _ isTrue: () -> Bool) async throws {
     let deadline = Date.now.addingTimeInterval(seconds)
@@ -53,6 +53,34 @@ struct StoppedRedirectTests {
     try await Self.waitUntil("the stopped address to open") { tab.lastCommittedURL == other && !tab.state.isLoading }
     #expect(tab.state.loadGeneration == loads + 1)
     #expect(tab.state.url == other)
+  }
+
+  @Test("Back within the page during the redirect ends the load and shows that step's address", arguments: [false, true])
+  func stepWithinThePage(stopsFirst: Bool) async throws {
+    let server = try await SiteServer()
+    let session = ClearOnLeavingTests.session(in: nil)
+    let tab = WebTab(id: "stepped", isPrivate: false, url: nil, title: "", session: session)
+    tab.makeLive()
+    defer {
+      withExtendedLifetime(session) { tab.discard() }
+      server.stop()
+    }
+    let view = try #require(tab.webView)
+    let home = try server.address("/untitled"), moved = try server.address("/moved"), other = try server.address("/late", host: "localhost")
+    tab.load(home)
+    try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
+    _ = try await view.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
+    try await Self.waitUntil("the moved address") { tab.lastCommittedURL == moved }
+
+    server.redirects["/redirect"] = other
+    tab.load(try server.address("/redirect"))
+    try await Self.waitUntil("WebKit to hand the redirect over") { view.url == other && view.estimatedProgress == 1 }
+    if stopsFirst { tab.stopLoading() }
+    tab.goBack()
+    try await Task.sleep(for: .seconds(1))
+    #expect(!tab.state.isLoading)
+    #expect(tab.state.url == home)
+    #expect(StepWhileWaitingTests.history(view) == [[], [home], [moved]])
   }
 
   @Test("Unloading the tab then keeps the page on screen and its Back history", arguments: [(false, false), (true, false), (true, true)])

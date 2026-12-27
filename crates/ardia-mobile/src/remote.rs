@@ -1,6 +1,6 @@
 use ardia_mobile_store::bookmarks::{Bookmark, BookmarkKind};
 use ardia_mobile_store::downloads::{
-    DownloadCursor, DownloadRecord, DownloadState, DownloadsChange,
+    DownloadCursor, DownloadRecord, DownloadState, DownloadsChange, StoredFile,
 };
 use ardia_mobile_store::hidden_elements::HiddenElement;
 use ardia_mobile_store::history::{
@@ -384,6 +384,13 @@ pub struct Bookmark {
     pub updated_ms: i64,
 }
 
+#[uniffi::remote(Record)]
+pub struct StoredFile {
+    pub name: String,
+    pub made_ms: i64,
+    pub bytes: Option<i64>,
+}
+
 #[uniffi::remote(Enum)]
 pub enum DownloadState {
     Running,
@@ -416,6 +423,7 @@ pub struct DownloadCursor {
 pub enum DownloadsChange {
     Put { record: DownloadRecord },
     Removed { ids: Vec<String> },
+    Reset,
 }
 
 #[uniffi::remote(Enum)]

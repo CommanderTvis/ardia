@@ -56,10 +56,21 @@ const holdSwipeBack = (label) => [
   },
 ];
 
+const tabListAt = { x: 130, y: 360 };
+const sidebarSwipe = (phase, dx) => ({ type: "scroll", native: true, ...tabListAt, dx, phase });
+const swipeProfile = (label, dx, moves, holdMs) => [
+  { type: "rpc", method: "input", params: { actions: [sidebarSwipe("mayBegin", 0), sidebarSwipe("began", dx)] }, label: `${label}-touch` },
+  ...Array.from({ length: moves }, (_, n) => [
+    { type: "wait", ms: 30, label: `${label}-hold-${n}` },
+    { type: "rpc", method: "input", params: { actions: [sidebarSwipe("changed", dx)] }, label: `${label}-move-${n}` },
+  ]).flat(),
+  { type: "wait", ms: holdMs, label: `${label}-held`, capture: `${label}-held` },
+  { type: "rpc", method: "input", params: { actions: [sidebarSwipe("ended", 0)] }, label: `${label}-lift` },
+];
+
 const MEDIA_PAGE = new URL("./film-flow-media.html", import.meta.url).href;
 const PEEK_PAGE = new URL("./film-flow-peek.html", import.meta.url).href;
 const FORK_PAGE = new URL("./film-flow-fork.html", import.meta.url).href;
-const tabListAt = { x: 130, y: 360 };
 const listStep = (phase, dy) => ({ type: "scroll", native: true, ...tabListAt, dx: 0, dy, phase });
 const scrollTabList = (label) => [
   { type: "rpc", method: "input", params: { actions: [listStep("mayBegin", 0), listStep("began", -4)] }, label: `${label}-touch` },
@@ -640,6 +651,64 @@ export const SCENARIOS = Object.freeze({
       { label: "resized", atSec: 1.2 },
     ],
   },
+  "profile-switch": {
+    name: "profile-switch",
+    description: "Switch between two profiles with different theme gradients, then swipe the sidebar part way, hold it and let go so it settles on the first profile, then pull past that profile and let it spring back, so the window's color blend can be compared",
+    route: "https://example.com/",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "sidebar" },
+      profileTheme: {
+        stops: [
+          { color: { r: 0.15, g: 0.35, b: 0.95 }, x: 0.2, y: 0.3 },
+          { color: { r: 0.3, g: 0.8, b: 0.95 }, x: 0.8, y: 0.7 },
+        ],
+        intensity: 0.8,
+        translucency: 0,
+      },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", ...tabListAt }] }, label: "rest-pointer" },
+      { type: "rpc", method: "profiles.create", params: { name: "Work" }, saveAs: "work", label: "create-work" },
+      {
+        type: "rpc",
+        method: "profiles.setLook",
+        params: {
+          profile: "$work.id",
+          theme: {
+            stops: [
+              { color: { r: 0.95, g: 0.45, b: 0.1 }, x: 0.2, y: 0.3 },
+              { color: { r: 0.9, g: 0.15, b: 0.4 }, x: 0.8, y: 0.7 },
+            ],
+            intensity: 0.8,
+            translucency: 0,
+          },
+        },
+        label: "theme-work",
+      },
+      { type: "rpc", method: "windows.switchProfile", params: { window: "w1", profile: "$work.id" }, label: "show-work" },
+      { type: "rpc", method: "new_tab", params: { url: "https://example.org/" }, label: "open-work-page" },
+      { type: "wait", ms: 2500, label: "settle-work-page" },
+      { type: "rpc", method: "windows.switchProfile", params: { window: "w1", profile: "default" }, label: "show-personal" },
+      { type: "wait", ms: 1500, label: "settle-personal", capture: "personal" },
+      { type: "rpc", method: "windows.switchProfile", params: { window: "w1", profile: "$work.id" }, label: "switch-to-work" },
+      { type: "wait", ms: 1200, label: "settle-switch", capture: "work" },
+      ...swipeProfile("part-way", 20, 4, 900),
+      { type: "wait", ms: 1000, label: "settle-landing", capture: "landed" },
+      ...swipeProfile("past-the-end", 30, 14, 60),
+      { type: "wait", ms: 1200, label: "settle-spring-back", capture: "sprung-back" },
+    ],
+    keyframes: [
+      { label: "personal", atSec: 4.3 },
+      { label: "work", atSec: 5.5 },
+      { label: "part-way-held", atSec: 6.6 },
+      { label: "landed", atSec: 7.6 },
+      { label: "sprung-back", atSec: 9.6 },
+    ],
+  },
   "swipe-history": {
     name: "swipe-history",
     description: "Hold a two-finger swipe back until the history list opens and never lift, as when macOS drops the gesture's end, then press Escape; hold it open again and switch tabs",
@@ -822,6 +891,31 @@ export const SCENARIOS = Object.freeze({
       { label: "loaded", atSec: 11.0 },
     ],
   },
+  "page-loading-bursts": {
+    name: "page-loading-bursts",
+    description: "Open a page whose stylesheets all start at once and then arrive in uneven bursts with quiet gaps between them (Chromium leaves images out of its load progress), so the address-field load fill gets progress reports the way a busy site sends them",
+    route: "ardia://newtab",
+    fixture: "bursty-page",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar" },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1500, label: "settle-start" },
+      { type: "rpc", method: "new_tab", params: { url: "$fixture.url", background: false }, label: "open-bursty-page" },
+      { type: "wait", ms: 1200, label: "first-bursts", capture: "early" },
+      { type: "wait", ms: 2300, label: "later-bursts", capture: "late" },
+      { type: "wait", ms: 2500, label: "settle-loaded", capture: "loaded" },
+    ],
+    keyframes: [
+      { label: "early", atSec: 2.4 },
+      { label: "late", atSec: 4.4 },
+      { label: "loaded", atSec: 6.8 },
+    ],
+  },
   "tab-clone": {
     name: "tab-clone",
     description: "An agent forks the person's scrolled tab and clicks in its copy: tabs.clone keeps the person's tab active and untouched while the copy carries the same session storage and scroll; before, tabs.duplicate took over the person's view",
@@ -993,7 +1087,7 @@ export const SCENARIOS = Object.freeze({
 
 export const SLOW_PAGE = Object.freeze({ headerDelayMs: 1500, chunks: 30, chunkMs: 200 });
 
-export function serveSlowPage({ headerDelayMs, chunks, chunkMs, schedule = setTimeout } = SLOW_PAGE) {
+function delays(schedule) {
   const timers = new Set();
   const later = (ms, run) => {
     const timer = schedule(() => {
@@ -1002,6 +1096,32 @@ export function serveSlowPage({ headerDelayMs, chunks, chunkMs, schedule = setTi
     }, ms);
     timers.add(timer);
   };
+  const cancel = () => {
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+  };
+  return { later, cancel };
+}
+
+function listenLocally(server, cancel) {
+  return new Promise((done, fail) => {
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      done({
+        url: `http://127.0.0.1:${port}/`,
+        close: () => {
+          cancel();
+          server.closeAllConnections();
+          server.close();
+        },
+      });
+    });
+  });
+}
+
+export function serveSlowPage({ headerDelayMs, chunks, chunkMs, schedule = setTimeout } = SLOW_PAGE) {
+  const { later, cancel } = delays(schedule);
   const server = createServer((_request, response) => {
     later(headerDelayMs, () => {
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
@@ -1014,24 +1134,45 @@ export function serveSlowPage({ headerDelayMs, chunks, chunkMs, schedule = setTi
       stream(chunks);
     });
   });
-  return new Promise((done, fail) => {
-    server.once("error", fail);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      done({
-        url: `http://127.0.0.1:${port}/`,
-        close: () => {
-          for (const timer of timers) clearTimeout(timer);
-          timers.clear();
-          server.closeAllConnections();
-          server.close();
-        },
-      });
-    });
-  });
+  return listenLocally(server, cancel);
 }
 
-const FIXTURES = Object.freeze({ "slow-page": serveSlowPage });
+export const BURSTY_PAGE = Object.freeze([300, 360, 440, 520, 640, 700, 1500, 1580, 1640, 1760, 2500, 2560, 2640, 2700, 2820, 3400, 3460, 3540]);
+
+const BURSTY_SHEETS = 6;
+
+export function serveBurstyPage({ arrivals = BURSTY_PAGE, now = Date.now, schedule = setTimeout } = {}) {
+  const { later, cancel } = delays(schedule);
+  const piece = 40_000;
+  const [head, tail] = ["/*", "*/"];
+  const shares = Array.from({ length: BURSTY_SHEETS }, (_, sheet) => arrivals.filter((_, n) => n % BURSTY_SHEETS === sheet));
+  let opened = now();
+  const server = createServer((request, response) => {
+    const sheet = request.url.match(/^\/sheet-(\d+)\.css$/);
+    const share = sheet && shares[Number(sheet[1])];
+    if (request.url === "/") {
+      opened = now();
+      const sheets = shares.map((_, n) => `<link rel="stylesheet" href="/sheet-${n}.css">`).join("");
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      return response.end(`<!doctype html><title>Bursty page</title>${sheets}<body style="font:16px system-ui;margin:32px"><h1>Bursty page</h1></body>`);
+    }
+    if (!share) return response.writeHead(404).end();
+    response.writeHead(200, {
+      "Content-Type": "text/css",
+      "Content-Length": head.length + share.length * piece + tail.length,
+      "Cache-Control": "no-store",
+    });
+    response.write(head);
+    if (!share.length) return response.end(tail);
+    share.forEach((arrival, n) => later(Math.max(0, opened + arrival - now()), () => {
+      response.write("x".repeat(piece));
+      if (n === share.length - 1) response.end(tail);
+    }));
+  });
+  return listenLocally(server, cancel);
+}
+
+const FIXTURES = Object.freeze({ "slow-page": serveSlowPage, "bursty-page": serveBurstyPage });
 
 export class UsageError extends Error {
   constructor(message) {
@@ -1233,10 +1374,6 @@ export function pickScratchSpec({ scratchRoot, home = homedir(), runId }) {
     }
   }
   throw new Error(`cannot allocate a private scratch directory <= ${MAX_DATA_DIR_BYTES} bytes under ${realHome}`);
-}
-
-export function pickScratchBase({ scratchRoot, home = homedir(), runId }) {
-  return pickScratchSpec({ scratchRoot, home, runId }).runScratch;
 }
 
 export function assertOutputsOutsideDir(outputPaths, containerDir, label = "scratch run directory") {
@@ -1745,6 +1882,7 @@ const FONT_5X7 = {
   N: [17, 25, 21, 19, 17, 17, 17],
   O: [14, 17, 17, 17, 17, 17, 14],
   P: [30, 17, 17, 30, 16, 16, 16],
+  Q: [14, 17, 17, 17, 21, 18, 13],
   R: [30, 17, 17, 30, 20, 18, 17],
   S: [15, 16, 16, 14, 1, 1, 30],
   T: [31, 4, 4, 4, 4, 4, 4],

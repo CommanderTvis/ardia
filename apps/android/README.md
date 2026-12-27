@@ -1,7 +1,8 @@
 # Ardia for Android
 
 The native app uses Compose, WebView and the Rust mobile core. The default build installs as Ardia Rust
-(`com.shivamhwp.ardiarust`) alongside Expo. The release workflow still ships Expo.
+(`com.shivamhwp.ardiarust`), beside the released app. `android-release.yml` ships this app as
+`com.ardia.browser.android`, in place of the older Expo app.
 
 ## Build
 
@@ -96,6 +97,41 @@ A page counts as using the camera or microphone from the moment it is allowed to
 after a call is over, because WebView doesn't report when a page stops capturing (`PagesInUse`, #13855). Such a page, or one
 playing an audio or video element aloud, is also never unloaded for memory (#14406). Sound made only with Web Audio
 isn't heard (#13833).
+
+## Pictures of tabs
+
+A tab's picture is a file in `files/pictures`. Pictures of Incognito tabs stay in memory (`PictureShelf`), and every
+start deletes picture files that no open or archived tab owns.
+
+## Retrying a download
+
+Retry opens the address in a background tab. `DownloadRetries` remembers which failed download the tab is for. Once the
+tab asks for the file it closes again and leaves the Archive, unless it showed a page before. The failed row goes when the
+retried download starts, not at the tap, so a declined retry can be tried again. iPhone does the same (`DownloadRetry.swift`),
+but keeps the last Incognito tab open: closing it ends Incognito, which deletes its downloads.
+
+## Finding a download's file
+
+A Downloads row finds its file by name, then size, then the time it was made (`saved_file` in
+`crates/ardia-mobile-store/src/downloads.rs`, shared with the iPhone). The size counts only if every listed row with that
+name has the same number in `received_bytes` and `expected_bytes`. Two rare cases are accepted (#17898), since telling them
+apart would need a new saved field:
+
+- Rows from before #17898 can hold a length the server announced wrongly. If such a row's file is exactly as long as another
+  row with its name says, the other row opens it, whether that row's own length is right or wrong.
+- A file that was edited to exactly the size of another download with its name opens from that download's row.
+
+## Download addresses
+
+Clearing history or Clear Data on Exit blanks the addresses of the downloads it covers, and a finished download keeps only
+its site. A blanked address stays blank when that download ends, so Retry on it only says to download the file again from its
+page (#15935).
+
+## Deleting a site from History
+
+"Delete All Visits to This Site" deletes every page whose host is the one the row shows, in all Spaces: `www.`, http or
+https and the port make no difference, and other subdomains stay (`urls_of_site` in `crates/ardia-mobile-store`).
+`deleteUrls` takes exact addresses and is only for removals that come from sync (#16480).
 
 ## System entry points
 

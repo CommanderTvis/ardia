@@ -346,6 +346,7 @@ impl Tx<'_> {
             return handed_over;
         };
         let focused = self.s.focus_order.first() == Some(window);
+        let pins = self.pins_with_a_history(&w, &left);
         match w.kind {
             WindowKind::Main => {
                 let last = self.is_last_main_window(window);
@@ -433,6 +434,7 @@ impl Tx<'_> {
             self.hand_over_pins(heir);
         }
         self.record_left_pages(left);
+        self.keep_left_histories(&pins);
         handed_over
     }
 
@@ -588,7 +590,7 @@ impl Tx<'_> {
                         history_lookup.as_mut(),
                         t,
                         group_id,
-                        true,
+                        !left_histories::has_only_left_histories(t),
                     )
                 })
                 .collect();
@@ -1154,21 +1156,12 @@ impl Tx<'_> {
         focus: bool,
     ) -> (WindowId, ProfileId) {
         let id = self.ids.window();
-        let focused = (kind != WindowKind::LittleArdia)
-            .then(|| self.s.focus_order.first())
-            .flatten()
-            .and_then(|f| self.s.windows.get(f))
-            .map(|w| {
-                if w.profile_id.is_incognito() {
-                    w.profile_id.incognito_original()
-                } else {
-                    w.profile_id.clone()
-                }
-            });
-        let base = profile
-            .or(focused)
-            .filter(|p| self.s.profiles.contains_key(p))
-            .unwrap_or_else(|| self.s.last_active_profile());
+        let base = match profile {
+            None if kind != WindowKind::LittleArdia => self.s.new_window_profile(),
+            named => named
+                .filter(|p| self.s.profiles.contains_key(p))
+                .unwrap_or_else(|| self.s.last_active_profile()),
+        };
         if focus && kind != WindowKind::LittleArdia {
             self.s.last_profile_id = Some(base.clone());
         }
@@ -1269,8 +1262,12 @@ impl Tx<'_> {
             .and_then(|_| crate::pin_share::swap_pin_page(self.s, &active));
         let active = match swapped {
             Some(swapped) => {
+                let replaced = self.s.tabs.get(&active).cloned();
                 self.out.changes.note_settled(self.s, &swapped.state);
                 *self.s = swapped.state;
+                if let Some(replaced) = replaced {
+                    self.record_replaced_page(replaced);
+                }
                 swapped.holder
             }
             None => active,
@@ -1385,12 +1382,7 @@ impl Tx<'_> {
                 created
             }
         };
-        let index = {
-            let tw = self.require_window(&target)?;
-            let t = self.require_tab(&tab)?;
-            self.insertion_index(&tw, &t, false)
-        };
-        self.move_tab(&tab, &target, index)?;
+        self.move_in_as_new_tab(&tab, &target)?;
         if self.s.windows.contains_key(window) {
             self.close_window(window, false);
         }

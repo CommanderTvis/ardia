@@ -28,6 +28,7 @@ pub struct NewTab {
     pub opens_split: bool,
     pub container: Option<ContainerId>,
     pub by_page: bool,
+    pub source: NewTabSource,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,6 +151,11 @@ pub enum Action {
         index: usize,
     },
     MoveTabs {
+        tabs: Vec<TabId>,
+        window: WindowId,
+        before: Option<TabId>,
+    },
+    MoveTabsBehind {
         tabs: Vec<TabId>,
         window: WindowId,
         before: Option<TabId>,
@@ -561,6 +567,9 @@ pub enum Action {
     RemoveDownload {
         id: String,
     },
+    RemoveDownloads {
+        ids: Vec<crate::ids::DownloadId>,
+    },
     NoteEngineDownloadsListed(crate::downloads::EngineListing),
     ForgetEngineRemovals {
         ids: Vec<String>,
@@ -568,6 +577,13 @@ pub enum Action {
     ClearDownloads {
         window: Option<WindowId>,
     },
+    ClearDownloadAddresses {
+        engine_profile: String,
+        since: Option<Millis>,
+        until: Option<Millis>,
+    },
+    KeepDownloadAddresses(String, Option<Millis>),
+    SettleDownloadAddresses(Vec<String>),
     RecordVisit {
         profile: ProfileId,
         url: String,
