@@ -1,6 +1,7 @@
 use crate::common::{World, check_invariants};
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::groups::ancestors;
+use ardia_state::splits::SplitSide;
 use ardia_state::{GroupId, TabId, WindowId};
 use std::collections::BTreeSet;
 
@@ -183,4 +184,82 @@ fn a_folder_with_a_new_tab_page_joins_its_copy_in_the_window_it_moves_to() {
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+fn page(scene: &Scene, name: &str, window: usize) -> TabId {
+    let s = &scene.w.state;
+    let url = format!("https://{name}.example/");
+    let mut listed = s.windows[&scene.windows[window]].tab_ids.iter();
+    let found = listed.find(|t| s.tabs[*t].url == url);
+    found.expect("the page is listed").clone()
+}
+
+fn joined_in_the_second_window(scene: &mut Scene) {
+    let blank = scene.new_tab();
+    let group = scene.named(OUTER, 0);
+    scene.w.act(Action::AddToGroup {
+        group,
+        tabs: vec![blank],
+    });
+    let copy = scene.named(OUTER, 1);
+    scene.move_folder(Case {
+        nested: false,
+        moved: OUTER,
+        from: 0,
+        how: How::Menu,
+    });
+    assert!(!scene.w.state.groups.contains_key(&copy), "the copy joined");
+}
+
+fn is_back_in(scene: &Scene, name: &str, folders: &[&str]) {
+    check_invariants(&scene.w.state);
+    let twice = scene.folders_listed_twice();
+    assert!(twice.is_empty(), "{twice:?} twice");
+    let url = format!("https://{name}.example/");
+    let rows = scene.rows(1);
+    let row = rows.iter().find(|(listed, _)| *listed == url);
+    assert_eq!(row.expect("the page is back").1, folders, "{rows:?}");
+}
+
+#[test]
+fn a_nested_folder_closed_in_the_copy_comes_back_inside_the_joined_folder() {
+    let mut scene = Scene::new(true, None);
+    let group = scene.named(INNER, 1);
+    scene.w.act(Action::CloseGroup { group });
+    joined_in_the_second_window(&mut scene);
+    scene.w.act(Action::ReopenClosed { window: None });
+    is_back_in(&scene, "three", &[INNER, OUTER]);
+    is_back_in(&scene, "four", &[INNER, OUTER]);
+}
+
+#[test]
+fn a_tab_closed_in_the_copy_comes_back_in_the_joined_folder() {
+    let mut scene = Scene::new(false, None);
+    let two = page(&scene, "two", 1);
+    scene.w.act(Action::CloseTabs {
+        tabs: vec![two],
+        last_closes_window: false,
+    });
+    joined_in_the_second_window(&mut scene);
+    let window = Some(scene.windows[1].clone());
+    scene.w.act(Action::ReopenClosed { window });
+    is_back_in(&scene, "two", &[OUTER]);
+}
+
+#[test]
+fn a_tab_split_out_of_the_copy_goes_back_to_the_joined_folder() {
+    let mut scene = Scene::new(false, None);
+    let two = page(&scene, "two", 1);
+    scene.w.act(Action::ActivateTab { tab: two });
+    let (tab, anchor) = (page(&scene, "two", 1), page(&scene, "last", 1));
+    scene.w.act(Action::DropIntoSplit {
+        tab,
+        anchor,
+        side: SplitSide::Left,
+    });
+    joined_in_the_second_window(&mut scene);
+    let mut splits = scene.w.state.splits.keys();
+    let split = splits.next().expect("the split is still there").clone();
+    scene.w.act(Action::Unsplit { split });
+    is_back_in(&scene, "two", &[OUTER]);
 }
