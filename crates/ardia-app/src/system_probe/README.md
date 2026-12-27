@@ -27,6 +27,6 @@ Use Unix line endings and a newline at the end of the `Exec=` line. Otherwise th
 
 Set `XDG_DATA_HOME` and each `XDG_DATA_DIRS` component to a literal absolute path. The shell helpers split on colons, expand wildcards and resolve relative paths from the caller's working directory. Ardia stops at an ambiguous path before a match. An unset or empty data home still defaults to `$HOME/.local/share` (#18548).
 
-An empty component before a match in `XDG_DATA_DIRS` makes generic `xdg-open` search `/applications`. Ardia checks that directory for conflicting launchers and never uses the empty component to register a copy (#18548).
+Ardia declines a registration after an empty component in `XDG_DATA_DIRS` (#18548). The generic opener searches `/applications` there, while GIO can search the calling app's working directory. Remove leading or doubled colons to make the result independent of the caller. Leaving the entire variable unset or empty still uses the standard system directories.
 
 When a direct entry is missing, generic `xdg-open` searches non-hidden subdirectories before moving to the next XDG data directory (#18548). Ardia declines a later registration if an earlier folder contains a nested `ardia.desktop` or the search cannot finish within 32 directory levels and 8,192 entries. The limits bound work on the probe thread even when directory symlinks form a loop.

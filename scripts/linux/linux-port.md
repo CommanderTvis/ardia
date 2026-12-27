@@ -2635,8 +2635,9 @@ For an AppImage, keep the executable in a stable location. To register it for yo
 entry first. Replacing it redirects existing links associated with that desktop ID. Start the image and
 open Settings → General.
 
-Use absolute paths for the XDG data directories. Avoid wildcards and use colons only to separate
-entries in `XDG_DATA_DIRS`. Leave `XDG_DATA_HOME` unset to use `~/.local/share`.
+Use absolute paths for the XDG data directories. Avoid wildcards and remove leading or doubled
+colons in `XDG_DATA_DIRS`. An empty component can make GNOME or XFCE open links with a copy
+from the calling app's working directory. Leave `XDG_DATA_HOME` unset to use `~/.local/share`.
 Save the file with Unix line endings and no spaces around group headers. Start the command line
 with `Exec=` exactly as shown and end it with a newline. Use plain spaces between arguments.
 Otherwise `xdg-open` can misread the command or launch a different copy.

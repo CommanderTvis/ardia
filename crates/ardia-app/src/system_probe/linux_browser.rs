@@ -32,7 +32,6 @@ pub(super) fn installed() -> bool {
         &path,
         &exe,
         &launch,
-        Path::new("/"),
     )
 }
 
@@ -97,7 +96,6 @@ fn matches_installation(
     path: &OsStr,
     exe: &Path,
     launch: &Path,
-    empty_root: &Path,
 ) -> bool {
     let id = crate::system_setup::desktop_id(None);
     let mut remaining = 8192;
@@ -110,10 +108,6 @@ fn matches_installation(
     let private_share = nix.map(|prefix| prefix.join("share"));
     let shared = dirs.filter(|dir| Some(dir) != private_share.as_ref());
     for dir in home.map(Path::to_owned).into_iter().chain(shared) {
-        if dir.as_os_str().is_empty() {
-            earlier.insert(empty_root.join("applications"));
-            continue;
-        }
         if !dir.is_absolute()
             || dir
                 .as_os_str()
@@ -315,27 +309,14 @@ mod tests {
         executable(&base.join("xdg-settings"), "");
         fs::create_dir(base.join("applications")).unwrap();
         fs::write(base.join("applications/ardia.desktop"), entry("ardia")).unwrap();
-        let empty_root = base.join("root");
-        let eligible = |dirs: [PathBuf; 2]| {
-            matches_installation(
-                None,
-                dirs.into_iter(),
-                base.as_os_str(),
-                &exe,
-                &exe,
-                &empty_root,
-            )
+        let eligible = |dirs: &[PathBuf]| {
+            matches_installation(None, dirs.iter().cloned(), base.as_os_str(), &exe, &exe)
         };
-        assert!(eligible([PathBuf::new(), base.clone()]));
-        fs::create_dir_all(empty_root.join("applications")).unwrap();
-        fs::write(
-            empty_root.join("applications/ardia.desktop"),
-            entry("/other/ardia"),
-        )
-        .unwrap();
-        assert!(!eligible([PathBuf::new(), base.clone()]));
-        assert!(eligible([base.clone(), PathBuf::new()]));
+        let missing = base.join("missing");
+        assert!(eligible(&[missing.clone(), base.clone()]));
+        assert!(!eligible(&[missing, PathBuf::new(), base.clone()]));
         for ambiguous in [
+            PathBuf::new(),
             PathBuf::from("relative"),
             base.join("one:two"),
             base.join("share?"),
@@ -343,10 +324,10 @@ mod tests {
             base.join("share[12]"),
         ] {
             assert!(
-                !eligible([ambiguous.clone(), base.clone()]),
+                !eligible(&[ambiguous.clone(), base.clone()]),
                 "{ambiguous:?}"
             );
-            assert!(eligible([base.clone(), ambiguous]));
+            assert!(eligible(&[base.clone(), ambiguous]));
         }
     }
 
@@ -473,7 +454,6 @@ mod tests {
                 &std::env::join_paths(paths).unwrap(),
                 &running,
                 &running,
-                Path::new("/"),
             )
         };
         let valid = entry("ardia");
@@ -566,7 +546,6 @@ mod tests {
                     later.as_os_str(),
                     &exe,
                     &exe,
-                    Path::new("/"),
                 )
             };
             executable(&later.join("xdg-settings"), "");
@@ -624,7 +603,6 @@ mod tests {
                 store.join("bin").as_os_str(),
                 &exe,
                 &launcher,
-                Path::new("/"),
             )
         };
         assert!(eligible());
@@ -669,7 +647,6 @@ mod tests {
                 prefix.join("bin").as_os_str(),
                 &exe,
                 target,
-                Path::new("/"),
             )
         };
         symlink("../lib/ardia/ardia-launch", &wrapper).unwrap();
