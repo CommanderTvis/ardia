@@ -95,7 +95,7 @@ fn is_loaded(member: &Member) -> bool {
 pub fn site_name(members: &[Member]) -> String {
     let host = members
         .iter()
-        .map(|m| host_of(m.url))
+        .map(|m| crate::omnibox::readable::readable_host(m.url))
         .find(|h| !h.is_empty())
         .unwrap_or_default();
     let titles: Vec<&str> = members

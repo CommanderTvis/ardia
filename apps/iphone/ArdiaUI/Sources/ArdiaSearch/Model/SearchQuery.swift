@@ -251,7 +251,7 @@ public final class SearchQuery {
     case .browseForMe(let query):
       return .browseForMe(query)
     case .currentPage(let url, _):
-      return .fillField(url)
+      return .fillField(core.readableUrl(url))
     }
   }
 
