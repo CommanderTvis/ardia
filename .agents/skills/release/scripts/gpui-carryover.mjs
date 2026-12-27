@@ -163,8 +163,8 @@ for (const [key, value] of Object.entries(report.pages)) {
 if (!Object.keys(report.pages).length) console.log(`INFO  no carried-over page was loaded at launch, so its cookies were checked on disk only (${report.targets.length} page targets)`);
 
 const used = { read: { ...created } };
+if (page3Saved) used.read.tabs = [...(created.tabs ?? []), `Personal ${origin}/page3.html`].sort();
 if (gpuiEraOk) {
-  used.read.tabs = [...(created.tabs ?? []), `Personal ${origin}/page3.html`].sort();
   used.read["New build page"] = gpuiEra;
   if (typeof created["Personal page"] === "string") used.read["Personal page"] = created["Personal page"].replace("; localStorage", "; n_persist=yes; n_session=yes; localStorage");
 }

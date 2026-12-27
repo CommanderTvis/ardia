@@ -266,7 +266,7 @@ test("opening a tab in a browser that went silent leaves time to quit and to wri
   assert.match(script, /await Promise\.race\(\[saveInNewTab\(\)\.catch\(.*\), newTabEnd\]\)/);
   const after = script.slice(script.indexOf("await tryLogin("));
   assert.doesNotMatch(after.replace(/async function saveInNewTab\(\) \{[\s\S]*?\n\}\n/, ""), /fetch\(|new WebSocket|\.send\(|pageValue\(|instance\.browser\(/, "nothing else asks the browser after the logins");
-  assert.match(script, /if \(gpuiEraOk\) \{\n  used\.read\.tabs = [^\n]*\n  used\.read\["New build page"\] = gpuiEra;\n  if [^\n]*n_persist[^\n]*\n\}\nfs\.writeFileSync\(usedFile/, "the build before is asked only for what the new one saved");
+  assert.match(script, /if \(page3Saved\) used\.read\.tabs = [^\n]*\nif \(gpuiEraOk\) \{\n  used\.read\["New build page"\] = gpuiEra;\n  if [^\n]*n_persist[^\n]*\n\}\nfs\.writeFileSync\(usedFile/, "the build before is asked only for what the new one saved");
 });
 
 test("trouble while the previous build prepares the login is told apart from a fault in the new build", () => {
