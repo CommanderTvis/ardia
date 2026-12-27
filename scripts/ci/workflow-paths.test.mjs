@@ -6066,7 +6066,7 @@ test("mobile-core compiles the simulator tests while the simulator boots and bes
       '  printf "nice:%s:%s:%s\\n" "$1" "$scheme" "$(sh -c "ps -o nice= -p \\$\\$" | tr -d " ")" >> "$EVENTS"',
       '  sleep 0.05',
       '  printf "end:%s:%s\\n" "$1" "$scheme" >> "$EVENTS"',
-      '  if [ "${FAIL:-}" = "$1:$scheme" ]; then echo "failed $scheme"; return 1; fi',
+      '  if [ "${FAIL:-}" = "$1:$scheme" ]; then echo "Probe.swift:1:1: error: failed $scheme"; for line in $(seq 300); do echo "$line"; done; return 1; fi',
       '  if [ "$1" = test-without-building ]; then echo "✔ Test run with ${RAN:-2} tests in 1 suite passed after 0.1 seconds."; fi',
       '}',
     ].join("\n");
@@ -6124,6 +6124,7 @@ test("mobile-core compiles the simulator tests while the simulator boots and bes
     for (const action of ["build-for-testing", "test-without-building"]) {
       const failSim = runCase({ FAIL: `${action}:${scheme}` });
       assert.notEqual(failSim.res.status, 0, `${action} ${scheme}`);
+      assert.match(failSim.res.stdout, new RegExp(`Probe\\.swift:1:1: error: failed ${scheme}`), "an error far above the end of the log is shown");
       assert.ok(failSim.events.includes("xcrun:simctl shutdown SIM-1"));
       assert.ok(failSim.events.includes("end:build:Ardia"));
     }

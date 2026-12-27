@@ -617,7 +617,7 @@ jobs:
           if [ "$rc_sim" = 0 ]; then
             grep -E '(Suite .*|Test run with .*) passed after|tests passed$' "$sim_log"
           else
-            grep -nE '✘|recorded an issue' "$sim_log" || true
+            grep -nE '✘|recorded an issue|: error: ' "$sim_log" || true
             tail -200 "$sim_log"
           fi
           echo "::endgroup::"

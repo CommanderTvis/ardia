@@ -26,8 +26,8 @@ private final class LosesKeptPage: NSObject, WKNavigationDelegate {
     return await tab.webView(webView, decidePolicyFor: navigationAction, preferences: preferences)
   }
 
-  override func responds(to selector: Selector!) -> Bool { super.responds(to: selector) || tab.responds(to: selector) }
-  override func forwardingTarget(for selector: Selector!) -> Any? { tab }
+  nonisolated override func responds(to selector: Selector!) -> Bool { super.responds(to: selector) || tab.responds(to: selector) }
+  nonisolated override func forwardingTarget(for selector: Selector!) -> Any? { tab }
 }
 
 @Suite("Back and Forward show the page after WebKit lost the copy it kept", .serialized, .clearsWebsiteData, .timeLimit(.minutes(5)))
