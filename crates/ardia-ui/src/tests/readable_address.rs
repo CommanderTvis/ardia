@@ -110,6 +110,7 @@ fn an_address_pasted_into_a_site_search_is_searched_as_pasted(cx: &mut TestAppCo
     });
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(READABLE.to_owned()));
     browser.keys(cx, "cmd-v");
+    assert_eq!(copied(cx).as_deref(), Some(READABLE));
     assert_eq!(field(&browser, cx).0, READABLE);
     let searched = browser.view(cx, |view| {
         let items = view.panel.result.items.iter();

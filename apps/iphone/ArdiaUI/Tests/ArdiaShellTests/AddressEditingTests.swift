@@ -23,15 +23,20 @@ struct AddressEditingTests {
 
   @Test func `every page address reaches search through editAddress`() throws {
     let iphone = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../..").standardizedFileURL
-    var queries: Set<String> = []
+    var queries: [String] = []
     for folder in ["ArdiaUI/Sources", "ArdiaRuntime/Sources"] {
       let files = try #require(FileManager.default.enumerator(at: iphone.appending(path: folder), includingPropertiesForKeys: nil))
       for case let file as URL in files where file.pathExtension == "swift" {
         for match in try String(contentsOf: file, encoding: .utf8).matches(of: /SearchSession\(anchor: [^,]+, query: ([^,]+),/) {
-          queries.insert(String(match.1))
+          queries.append("\(file.lastPathComponent): \(match.1)")
         }
       }
     }
-    #expect(queries == ["core.readableUrl(url)", "query", "search.query", "String(text.prefix(2048))"])
+    #expect(queries.sorted() == [
+      "AppModel.swift: core.readableUrl(url)",
+      "AppModel.swift: query",
+      "AppModel.swift: search.query",
+      "BrowsingRoot.swift: String(text.prefix(2048))",
+    ])
   }
 }
