@@ -87,57 +87,61 @@ function structBoolCounts(path, code) {
   });
 }
 
-export function overOnMain({ cwd = root, event } = {}) {
-  const git = gitIn(cwd);
-  const { base } = changeBase({ cwd, event });
-  if (!base || base === git("rev-parse", "HEAD")?.trim()) return () => false;
-  const show = (path) => git("show", `${base}:${path}`);
-  return (key, count, allowed) => {
-    const [path, struct] = key.split("::");
-    const text = show(path);
-    if (text === null) return false;
-    const limits = JSON.parse(show(`${splitBaselines.STRUCTURE}/${path}.json`) ?? "{}");
-    const [before, limit] = struct
-      ? [Math.max(0, ...structBoolCounts(path, maskLiterals(withoutComments(text))).filter(([name]) => name === key).map(([, bools]) => bools)), limits.structBools?.[struct] ?? BOOL_LIMIT]
-      : [productionLineCount(text), limits.productionLines ?? LINE_LIMIT];
-    return count <= before && allowed >= limit;
-  };
-}
-
-export function checkRustStructure(paths, ceilings, source = read, wasOver = () => false) {
-  const changes = [];
+function structureCounts(paths, source) {
   const testRoots = [];
-  const already = [];
-  const oversized = new Map();
-  const productionLines = { ...ceilings.productionLines };
-  const structBools = { ...ceilings.structBools };
-  const structs = new Set();
-  function check(remaining, key, count, limit) {
-    if (count <= limit) return;
-    const allowed = remaining[key] ?? limit;
-    if (count > allowed) (wasOver(key, count, allowed) ? already : changes).push(`${key} ${count} exceeds ${allowed}`);
-  }
+  const oversized = [];
+  const structs = [];
   for (const path of paths) {
     const text = source(path);
     const uncommented = withoutComments(text);
     const code = maskLiterals(uncommented);
     if (!/\/(?:tests|race_lab|fixtures)\/|[/_]tests?\.rs$/.test(path) && !/^\s*#!\[cfg\(test\)\]/.test(text)) {
       const lines = productionLineCount(text);
-      if (lines > LINE_LIMIT) oversized.set(path, lines);
+      if (lines > LINE_LIMIT) oversized.push([path, lines]);
       testRoots.push(...outOfLineTestRoots(path, uncommented, code));
     }
-    for (const [name, bools] of structBoolCounts(path, code)) {
-      structs.add(name);
-      check(structBools, name, bools, BOOL_LIMIT);
-    }
+    structs.push(...structBoolCounts(path, code));
   }
-  for (const [path, lines] of oversized) {
-    if (!testRoots.some((root) => path === `${root}.rs` || path.startsWith(`${root}/`))) {
-      check(productionLines, path, lines, LINE_LIMIT);
-    }
+  const inTests = (path) => testRoots.some((root) => path === `${root}.rs` || path.startsWith(`${root}/`));
+  return { structs, files: oversized.filter(([path]) => !inTests(path)) };
+}
+
+export function overOnMain({ cwd = root, event, source = read } = {}) {
+  const git = gitIn(cwd);
+  const { base } = changeBase({ cwd, event });
+  if (!base || base === git("rev-parse", "HEAD")?.trim()) return () => false;
+  const list = (...args) => git(...args, "--", "crates")?.split("\0").filter((path) => path.endsWith(".rs"));
+  const show = (path) => git("show", `${base}:${path}`);
+  let counts;
+  const countsOnMain = () => {
+    const changed = new Set(list("diff", "--name-only", "--no-renames", "-z", base) ?? []);
+    const { structs, files } = structureCounts(list("ls-tree", "-r", "--name-only", "-z", base) ?? [], (path) => changed.has(path) ? show(path) ?? "" : source(path));
+    return [...structs, ...files];
+  };
+  return (key, count, allowed) => {
+    counts ??= countsOnMain();
+    const [path, struct] = key.split("::");
+    const limits = JSON.parse(show(`${splitBaselines.STRUCTURE}/${path}.json`) ?? "{}");
+    const limit = struct ? limits.structBools?.[struct] ?? BOOL_LIMIT : limits.productionLines ?? LINE_LIMIT;
+    return allowed >= limit && counts.some(([name, before]) => name === key && before >= count);
+  };
+}
+
+export function checkRustStructure(paths, ceilings, source = read, wasOver = () => false) {
+  const changes = [];
+  const already = [];
+  const { structs, files } = structureCounts(paths, source);
+  function check(remaining, [key, count], limit) {
+    if (count <= limit) return;
+    const allowed = remaining[key] ?? limit;
+    if (count > allowed) (wasOver(key, count, allowed) ? already : changes).push(`${key} ${count} exceeds ${allowed}`);
   }
+  const { productionLines = {}, structBools = {} } = ceilings;
+  for (const struct of structs) check(structBools, struct, BOOL_LIMIT);
+  for (const file of files) check(productionLines, file, LINE_LIMIT);
   assert.deepEqual(changes, [], "split growing files or structs so they stay within their file in scripts/gpui-invariants/structure-baselines");
-  const gone = [...Object.keys(productionLines).filter((path) => !paths.includes(path)), ...Object.keys(structBools).filter((name) => !structs.has(name))];
+  const names = new Set(structs.map(([name]) => name));
+  const gone = [...Object.keys(productionLines).filter((path) => !paths.includes(path)), ...Object.keys(structBools).filter((name) => !names.has(name))];
   assert.deepEqual(gone, [], "delete the scripts/gpui-invariants/structure-baselines entries of files and structs that no longer exist");
   return already;
 }
