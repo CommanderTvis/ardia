@@ -743,6 +743,7 @@ impl Tx<'_> {
         let pinned = patch.pinned.filter(|_| g.parent_id.is_none());
         patch.apply_to(g);
         let window = g.window_id.clone();
+        self.share_look(&group);
         let tree: Vec<GroupId> = std::iter::once(group.clone())
             .chain(groups::descendants(&self.s.groups, group.as_str()))
             .collect();

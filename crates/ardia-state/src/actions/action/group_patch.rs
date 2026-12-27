@@ -66,9 +66,35 @@ fn rejoin(group: &mut TabGroup, key: &str, open: &OpenCopies, ids: &IdGen) {
         group.pin_key = Some(ids.group().to_string());
     } else {
         group.pin_key = key_field(group.id.as_str(), copy.pin_key());
-        group.name = copy.name.clone();
-        group.icon = copy.icon.clone();
-        group.color = copy.color;
+        take_look(group, copy);
+    }
+}
+
+fn take_look(group: &mut TabGroup, from: &TabGroup) {
+    group.name = from.name.clone();
+    group.icon = from.icon.clone();
+    group.color = from.color;
+}
+
+impl Tx<'_> {
+    pub(in crate::actions) fn share_look(&mut self, group: &GroupId) {
+        let edited = self.s.groups.get(group).filter(|g| !g.pinned).cloned();
+        let Some(edited) = edited.filter(|_| crate::tab_share::shares_tabs(self.s)) else {
+            return;
+        };
+        let is_copy = |g: &&Arc<TabGroup>| {
+            !g.pinned
+                && g.id != edited.id
+                && g.profile_id == edited.profile_id
+                && g.pin_key() == edited.pin_key()
+        };
+        let copies = self.s.groups.values().filter(is_copy);
+        let copies: Vec<GroupId> = copies.map(|g| g.id.clone()).collect();
+        for id in copies {
+            if let Some(copy) = self.group_mut(&id) {
+                take_look(copy, &edited);
+            }
+        }
     }
 }
 

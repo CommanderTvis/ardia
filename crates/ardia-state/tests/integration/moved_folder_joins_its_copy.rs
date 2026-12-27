@@ -94,6 +94,21 @@ impl Scene {
         s.tabs.keys().filter(blank).count()
     }
 
+    fn homes_of_blanks(&self) -> Vec<Vec<String>> {
+        let s = &self.w.state;
+        let blanks = s.tabs.values().filter(|t| t.url.is_empty());
+        let mut homes: Vec<Vec<String>> = blanks
+            .filter_map(|t| s.group_of(t.id.as_str()))
+            .map(|g| {
+                let above = ancestors(&s.groups, g.id.as_str());
+                let path = std::iter::once(g.id.clone()).chain(above);
+                path.map(|id| s.groups[&id].name.clone()).collect()
+            })
+            .collect();
+        homes.sort();
+        homes
+    }
+
     fn rows(&self, window: usize) -> Vec<Row> {
         let s = &self.w.state;
         let listed = s.windows[&self.windows[window]].tab_ids.iter();
@@ -328,9 +343,16 @@ fn reopened_pages_go_back_to_the_folder_a_window_still_has() {
                     );
                     let mut scene = Scene::new(nested, None);
                     scene.keep_a_new_tab_page_in(blank_in_folder, blank_in);
-                    let blanks = scene.blanks_in_folders();
+                    let homes = |scene: &Scene| {
+                        let mut homes = scene.homes_of_blanks();
+                        if !matches!(closed, Closed::WholeFolder) {
+                            homes.iter_mut().for_each(|path| path.truncate(1));
+                        }
+                        homes
+                    };
+                    let blanks = homes(&scene);
                     scene.close_and_reopen(closed, from);
-                    if scene.blanks_in_folders() != blanks {
+                    if homes(&scene) != blanks {
                         wrong.push(format!("{case}: the New Tab page left its folder"));
                     }
                     let twice = scene.folders_listed_twice();
@@ -616,4 +638,57 @@ fn a_folder_that_joins_its_copy_keeps_the_copys_engine_group() {
     });
     let joined = &scene.w.state.groups[&scene.named(OUTER, 0)];
     assert_eq!(joined.chromium_group_id(), Some("engine-group"));
+}
+
+#[test]
+fn a_new_name_reaches_every_window_that_still_has_the_folder() {
+    for renamed_in in [0, 2] {
+        let mut scene = Scene::new(false, None);
+        let third = scene.w.open();
+        let windows = [&scene.windows[0], &scene.windows[1], &third].map(WindowId::clone);
+        let folder_in = |scene: &Scene, window: usize| {
+            let mut groups = scene.w.state.groups.values();
+            let found = groups.find(|g| g.window_id == windows[window]);
+            found.expect("the folder is there").id.clone()
+        };
+        for window in [0, 2] {
+            let made = scene.w.act(Action::NewTab {
+                window: windows[window].clone(),
+                tab: NewTab::default(),
+            });
+            let group = folder_in(&scene, window);
+            scene.w.act(Action::AddToGroup {
+                group,
+                tabs: vec![made.tab.expect("a New Tab page")],
+            });
+        }
+        for name in ["one", "two"] {
+            let tabs = vec![page(&scene, name, 1)];
+            scene.w.act(Action::CloseTabs {
+                tabs,
+                last_closes_window: false,
+            });
+        }
+        let look = GroupPatch {
+            name: Some("Renamed".into()),
+            icon: Some(Some("star".into())),
+            color: Some(Some(GroupColor::Red)),
+            ..GroupPatch::default()
+        };
+        let group = folder_in(&scene, renamed_in);
+        update(&mut scene, group, look);
+        for open_in in [2, 3, 3] {
+            let folders = scene.w.state.groups.values();
+            let looks: Vec<_> = folders
+                .map(|g| (g.name.as_str(), g.icon.as_deref(), g.color))
+                .collect();
+            let renamed = ("Renamed", Some("star"), Some(GroupColor::Red));
+            assert_eq!(looks, vec![renamed; open_in], "renamed in {renamed_in}");
+            if !scene.w.state.closed.tabs.is_empty() {
+                let window = Some(windows[1].clone());
+                scene.w.act(Action::ReopenClosed { window });
+                check_invariants(&scene.w.state);
+            }
+        }
+    }
 }
