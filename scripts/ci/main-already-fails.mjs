@@ -13,7 +13,8 @@ const inOrder = (failures) => JSON.stringify([...failures].sort((a, b) => a.name
 
 export function touches(changed, { file, failures }) {
   const findings = failures.flatMap(({ actual, expected }) => [...actual, ...expected]);
-  return changed.some((path) => path === file || findings.some((finding) => finding.includes(path) || path.endsWith(`/${finding}`)));
+  const words = findings.flatMap((finding) => finding.split(/[\s:,;'"`()]+/)).filter(Boolean);
+  return changed.some((path) => path === file || findings.some((finding) => finding.includes(path)) || words.some((word) => `/${path}`.endsWith(`/${word}`)));
 }
 
 export async function withoutMainsFailures(failed, { cwd = process.cwd(), event, run, rules = RULES, log = console.log }) {
