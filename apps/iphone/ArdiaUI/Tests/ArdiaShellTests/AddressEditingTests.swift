@@ -22,10 +22,11 @@ struct AddressEditingTests {
   }
 
   static func queries(in source: String) -> [String] {
-    source.matches(of: /(?:SearchSession|\.init)\s*\(\s*anchor\s*:/).compactMap { call in
+    let code = source.replacing(#/"(?:\\.|[^"\\])*"|/\*(?s:.*?)\*/|//[^\n]*/#) { $0.output.hasPrefix("\"") ? "\"\"" : " " }
+    return code.matches(of: /(?:SearchSession|\.init)\s*\(\s*anchor\s*:/).compactMap { call in
       var depth = 0
       var arguments = [""]
-      for character in source[call.range.upperBound...] {
+      for character in code[call.range.upperBound...] {
         if depth == 0, character == ")" { break }
         if depth == 0, character == "," {
           arguments.append("")
@@ -50,6 +51,12 @@ struct AddressEditingTests {
     ("SearchSession(anchor: pick(a, b), query: core.readableUrl(url))", ["core.readableUrl(url)"]),
     ("SearchSession(anchor: nil, query: String(text.prefix(max(1, 2))), incognito: false)", ["String(text.prefix(max(1, 2)))"]),
     ("SearchSession(anchor: nil, query: a) + SearchSession(anchor: nil, query: b)", ["a", "b"]),
+    ("SearchSession(anchor: .address, /* current page */ query: url)", ["url"]),
+    ("SearchSession(/* a) */ anchor: .address, // b)\n  query: url)", ["url"]),
+    ("SearchSession(anchor: SearchAnchorID(rawValue: \")\"), query: url, incognito: false)", ["url"]),
+    ("SearchSession(anchor: id(\"\\\"(, query: no\"), query: url)", ["url"]),
+    ("load(\"https://a.example\"); SearchSession(anchor: .address, query: url)", ["url"]),
+    ("// SearchSession(anchor: .address, query: url)", []),
     ("SearchSession(anchor: nil)\nfind(in: page, query: url)", []),
     ("SearchSession(anchor: nil, incognito: true)", []),
     ("public init(anchor: SearchAnchorID?, query: String = \"\", incognito: Bool = false)", []),
