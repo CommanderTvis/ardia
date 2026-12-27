@@ -29,6 +29,7 @@ mod macos {
     use raw_window_handle::RawWindowHandle;
 
     use crate::common::native::{drain_main_queue, pump_until};
+    use crate::common::window_server::{layer_once_listed, not_listed_yet};
 
     type Check = fn() -> Result<(), String>;
 
@@ -77,61 +78,6 @@ mod macos {
     unsafe impl objc2::Encode for Extent {
         const ENCODING: objc2::Encoding =
             objc2::Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
-    }
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut AnyObject;
-    }
-
-    fn window_server_layer(window: &AnyObject) -> Result<i64, String> {
-        unsafe {
-            let _: () = msg_send![class!(CATransaction), flush];
-            let number: isize = msg_send![window, windowNumber];
-            let id = u32::try_from(number).map_err(|_| format!("its number is {number}"))?;
-            let list = CGWindowListCopyWindowInfo(1 << 3, id);
-            if list.is_null() {
-                return Err("the window server gave no list".into());
-            }
-            let count: usize = msg_send![list, count];
-            let layer = if count == 0 {
-                Err(format!("the window server doesn't list window {number}"))
-            } else {
-                let info: *mut AnyObject = msg_send![list, objectAtIndex: 0usize];
-                let key = ns_string(c"kCGWindowLayer");
-                let value: *mut AnyObject = msg_send![info, objectForKey: &*key];
-                if value.is_null() {
-                    Err(format!(
-                        "the window server lists window {number} without a layer"
-                    ))
-                } else {
-                    let layer: i64 = msg_send![value, longLongValue];
-                    Ok(layer)
-                }
-            };
-            let _: () = msg_send![list, release];
-            layer
-        }
-    }
-
-    const LISTED_WITHIN: u64 = 30;
-
-    fn layer_once_listed(window: &AnyObject, seconds: u64) -> Result<i64, String> {
-        let asked = std::time::Instant::now();
-        let mut answer = window_server_layer(window);
-        if let Err(problem) = &answer {
-            println!("waiting, because {problem}");
-        }
-        pump_until(seconds, || {
-            if answer.is_err() {
-                answer = window_server_layer(window);
-                if answer.is_ok() {
-                    println!("the window server listed it after {:?}", asked.elapsed());
-                }
-            }
-            answer.is_ok()
-        });
-        answer.map_err(|problem| format!("{problem}, {seconds} s after it was shown"))
     }
 
     fn text_of(string: *mut AnyObject) -> String {
@@ -1485,7 +1431,7 @@ mod macos {
         unsafe {
             let _: () = msg_send![&*unguarded, orderBack: ptr::null_mut::<AnyObject>()];
         }
-        let normal = layer_once_listed(&unguarded, LISTED_WITHIN)?;
+        let normal = layer_once_listed(&unguarded)?;
         ensure(
             normal == 0,
             format!("without the guard a window sits at layer {normal}, not the normal one"),
@@ -1502,7 +1448,7 @@ mod macos {
             shown.as_bool()
         });
         ensure(visible, "activating the hosted window ordered it in")?;
-        let layer = layer_once_listed(&host, LISTED_WITHIN);
+        let layer = layer_once_listed(&host);
         ensure(
             layer.as_ref().is_ok_and(|layer| *layer < 0),
             match &layer {
@@ -1530,16 +1476,13 @@ mod macos {
             let _: () = msg_send![&*host, orderBack: ptr::null_mut::<AnyObject>()];
         }
         let shown: Bool = unsafe { msg_send![&*host, isVisible] };
-        let without_a_wait = layer_once_listed(&host, 0);
+        let early = not_listed_yet(&host);
         dispatch2::DispatchQueue::main().exec_async(|| unsafe {
             let _: () = msg_send![class!(CATransaction), commit];
         });
-        let layer = layer_once_listed(&host, LISTED_WITHIN);
+        let layer = layer_once_listed(&host);
         ensure(shown.as_bool(), "AppKit calls the window shown")?;
-        ensure(
-            without_a_wait.is_err(),
-            format!("the window isn't handed over yet: {without_a_wait:?}"),
-        )?;
+        early?;
         layer.map(drop)
     }
 
