@@ -8,10 +8,10 @@ use crate::platform::linux_login::{
 };
 
 pub(super) fn installed() -> bool {
-    let home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|dir| PathBuf::from(dir).join(".local/share")));
+    let home = data_home(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    );
     let dirs = std::env::var_os("XDG_DATA_DIRS")
         .filter(|dirs| !dirs.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -31,6 +31,16 @@ pub(super) fn installed() -> bool {
         &exe,
         &launch,
     )
+}
+
+fn data_home(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    xdg.map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| {
+            home.map(Path::new)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(".local/share"))
+        })
 }
 
 fn program(name: &str, path: &OsStr) -> Option<PathBuf> {
@@ -80,7 +90,7 @@ fn browser_command(text: &str, path: &OsStr, local: bool) -> Option<PathBuf> {
         return None;
     }
     let mut lines = text
-        .lines()
+        .split_terminator('\n')
         .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
     if lines.next()?.trim() != "[Desktop Entry]" {
         return None;
@@ -88,7 +98,7 @@ fn browser_command(text: &str, path: &OsStr, local: bool) -> Option<PathBuf> {
     let mut fields = std::collections::HashMap::new();
     let mut in_entry = true;
     for raw in lines {
-        let line = raw.trim_matches([' ', '\t']);
+        let line = raw.trim_matches([' ', '\t', '\r']);
         if line.starts_with('[') {
             if line == "[Desktop Entry]" || !line.ends_with(']') {
                 return None;
@@ -97,9 +107,12 @@ fn browser_command(text: &str, path: &OsStr, local: bool) -> Option<PathBuf> {
         } else if in_entry {
             let (key, value) = line.split_once('=')?;
             let key = key.trim();
-            let value = value.trim_matches([' ', '\t']);
+            let value = if local && key == "MimeType" {
+                raw.strip_prefix("MimeType=")?
+            } else {
+                value.trim_matches([' ', '\t'])
+            };
             if (key == "Exec" && !raw.starts_with("Exec="))
-                || (local && key == "MimeType" && raw.strip_prefix("MimeType=") != Some(value))
                 || (raw.starts_with("Exec[") && !fields.contains_key("Exec"))
                 || fields.insert(key, value).is_some()
             {
@@ -218,6 +231,22 @@ mod tests {
     }
 
     #[test]
+    fn desktop_registration_never_depends_on_the_working_directory() {
+        for relative in ["", "relative"] {
+            let invalid = Some(OsStr::new(relative));
+            assert_eq!(data_home(invalid, invalid), None);
+            assert_eq!(
+                data_home(invalid, Some(OsStr::new("/home/me"))),
+                Some("/home/me/.local/share".into())
+            );
+            assert_eq!(
+                data_home(Some(OsStr::new("/data")), invalid),
+                Some("/data".into())
+            );
+        }
+    }
+
+    #[test]
     fn the_desktop_and_xdg_settings_must_resolve_the_same_first_word() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
@@ -317,8 +346,12 @@ mod tests {
         );
         fs::write(file(&home), &complete).unwrap();
         assert!(matches(&[&system]));
+        let crlf = complete.replace('\n', "\r\n");
+        fs::write(file(&home), &crlf).unwrap();
+        assert!(matches(&[&system]));
         for unsafe_entry in [
             action,
+            crlf.replace("https;\r", "https\r"),
             valid.replace("MimeType=", "MimeType ="),
             valid.replace("MimeType=", " MimeType="),
             complete.replace("MimeType=", "MimeType= "),
