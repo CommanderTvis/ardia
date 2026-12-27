@@ -78,14 +78,14 @@ fn browser_command(text: &str, path: &OsStr) -> Option<PathBuf> {
     }
     let mut lines = text
         .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'));
-    if lines.next()? != "[Desktop Entry]" {
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
+    if lines.next()?.trim() != "[Desktop Entry]" {
         return None;
     }
     let mut fields = std::collections::HashMap::new();
     let mut in_entry = true;
-    for line in lines {
+    for raw in lines {
+        let line = raw.trim();
         if line.starts_with('[') {
             if line == "[Desktop Entry]" || !line.ends_with(']') {
                 return None;
@@ -93,7 +93,11 @@ fn browser_command(text: &str, path: &OsStr) -> Option<PathBuf> {
             in_entry = false;
         } else if in_entry {
             let (key, value) = line.split_once('=')?;
-            if fields.insert(key.trim(), value.trim()).is_some() {
+            let key = key.trim();
+            if (key == "Exec" && !raw.starts_with("Exec="))
+                || (raw.starts_with("Exec[") && !fields.contains_key("Exec"))
+                || fields.insert(key, value.trim()).is_some()
+            {
                 return None;
             }
         }
@@ -218,6 +222,12 @@ mod tests {
         ] {
             assert_eq!(browser_command(&entry(name), &path), None);
         }
+        for key in [" Exec=", "Exec =", "Exec[de]=/bin/sh %U\nExec="] {
+            let text = entry("ardia").replace("Exec=", key);
+            assert_eq!(browser_command(&text, &path), None, "{key:?}");
+        }
+        let action = entry("ardia") + "[Desktop Action New]\nExec=/other/ardia\n";
+        assert_eq!(browser_command(&action, &path), Some(first));
     }
 
     #[test]

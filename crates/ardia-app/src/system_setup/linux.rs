@@ -53,12 +53,12 @@ pub mod desktop {
     }
 
     fn ask(command: Command) -> Option<Vec<u8>> {
-        run(command, true, out_of_time())
+        let start = Instant::now();
+        run(command, true, || start.elapsed() >= XDG_SETTINGS_WAIT)
     }
 
-    fn out_of_time() -> impl FnMut() -> bool {
-        let deadline = Instant::now() + XDG_SETTINGS_WAIT;
-        move || Instant::now() >= deadline
+    pub(super) fn set_timed_out(elapsed: Duration) -> bool {
+        elapsed >= XDG_SETTINGS_WAIT + Duration::from_secs(3 * 4)
     }
 
     pub(super) fn run(
@@ -94,13 +94,14 @@ pub mod desktop {
     pub(super) fn set_default() -> bool {
         let Some(id) = registered_id() else {
             log::warn!(
-                "[system] Check that xdg-utils is installed. Add Ardia to your Nix profile, run the tarball's install.sh or register an unquoted absolute path without spaces in applications/ardia.desktop for HTTP and HTTPS."
+                "[system] Check xdg-utils and the active Ardia installation. For a custom registration use the full Exec and MimeType lines in the Linux guide."
             );
             return false;
         };
         let command =
             xdg_settings_command(&["set", "default-web-browser", &id], &current_desktop());
-        let set = run(command, false, out_of_time()).is_some();
+        let start = Instant::now();
+        let set = run(command, false, || set_timed_out(start.elapsed())).is_some();
         if !set {
             log::warn!("[system] xdg-settings couldn't set Ardia as the default browser");
         }
@@ -149,6 +150,16 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use super::desktop;
+
+    #[test]
+    fn a_browser_write_allows_three_mime_repairs_and_still_times_out() {
+        for repairs in 0..=3 {
+            assert!(!desktop::set_timed_out(Duration::from_secs(
+                4 * repairs + 1
+            )));
+        }
+        assert!(desktop::set_timed_out(Duration::from_secs(22)));
+    }
 
     #[test]
     fn onboarding_leaves_another_installations_registration_alone() {

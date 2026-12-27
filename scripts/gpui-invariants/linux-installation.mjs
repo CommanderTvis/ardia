@@ -7,6 +7,12 @@ test("Linux keeps the startup path lossless for the updater (#18112)", () => {
   assert.match(source, /OWN_EXECUTABLE: .*OnceLock<Option<(?:std::path::)?PathBuf>>/);
 });
 
+test("hosted startup saves the installation path before opening the profile (#18112)", () => {
+  const start = functionBody(production(read(`${app}/hosted_desktop/mod.rs`)), "start");
+  const remember = start.indexOf("platform::remember_own_executable()");
+  assert.ok(remember >= 0 && remember < start.indexOf("prepare_profile("));
+});
+
 test("xdg-settings can resolve the AppImage guide's executable as a plain first word (#18112)", () => {
   const guide = read("scripts/linux/linux-port.md");
   assert.match(guide, /^Exec=\/[^\s"']+\.AppImage %U$/m);

@@ -2625,13 +2625,18 @@ To make a particular installation the default from GPUI Settings, install `xdg-u
 `<prefix>/share` in `XDG_DATA_DIRS`. Check for an older `applications/ardia.desktop` under `XDG_DATA_HOME`
 (default `~/.local/share`) before updating it. It takes precedence over the system entry.
 
-For an extracted tarball, use the absolute path to its `bin/ardia` in the entry below.
+For an extracted tarball, use the absolute path to its `bin/ardia` in the entry below. The launcher looks
+for the runtime relative to its own directory. If you need a simpler path, symlink the whole extracted
+folder and use `<link>/bin/ardia`. A symlink to the wrapper alone loses that directory layout.
 For an AppImage, keep the executable in a stable location. To register it for your account, save this as
 `applications/ardia.desktop` under `XDG_DATA_HOME` with the absolute path to your image. Back up any existing
-entry first. Replacing it redirects existing links associated with that desktop ID. Use an unquoted absolute
-path without spaces. The generic backend in `xdg-settings` 1.2.1 treats quotes as part of the executable
-name. If the path contains spaces, point the entry at a symlink whose path has none. Start the image and
+entry first. Replacing it redirects existing links associated with that desktop ID. Start the image and
 open Settings → General.
+
+Start the command line with `Exec=` exactly as shown. Use a plain absolute path with no spaces, quotes
+or special characters such as `%` and parentheses. The executable lookup in `xdg-settings` 1.2.1 treats
+quotes literally. For an AppImage with a more complex path, use a symlink to the image. Keep the full
+`MimeType` line to avoid delays while the desktop fills in missing associations.
 
 ```ini
 [Desktop Entry]
