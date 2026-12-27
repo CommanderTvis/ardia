@@ -69,7 +69,7 @@ fn text_node(cx: &mut TestAppContext, window: AnyWindowHandle) -> NodeId {
 fn ask(cx: &mut TestAppContext, window: AnyWindowHandle, action: Action, data: ActionData) {
     let node = text_node(cx, window);
     window.with_view(cx, |_, window, cx| {
-        window.perform_a11y_request_for_tests(node, action, Some(data), cx);
+        window.perform_a11y_action_with_data_for_tests(node, action, Some(data), cx);
     });
     cx.run_until_parked();
 }
@@ -81,9 +81,17 @@ fn set_value(cx: &mut VisualTestContext, text: &str) {
 
 fn select(cx: &mut VisualTestContext, anchor: usize, focus: usize) {
     let window = cx.window_handle();
-    let node = text_node(cx, window);
+    let field = text_node(cx, window);
+    let tree = cx.update(|window, _| window.a11y_tree_for_tests()).unwrap();
+    let node = |id: NodeId| &tree.nodes.iter().find(|(at, _)| *at == id).unwrap().1;
+    let text = node(field)
+        .text_selection()
+        .expect("a selection")
+        .anchor
+        .node;
+    assert_eq!(node(text).role(), Role::TextRun);
     let at = |character_index| TextPosition {
-        node,
+        node: text,
         character_index,
     };
     let selection = TextSelection {

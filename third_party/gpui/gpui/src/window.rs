@@ -12448,12 +12448,11 @@ impl Window {
         action: accesskit::Action,
         cx: &mut App,
     ) {
-        self.perform_a11y_request_for_tests(node, action, None, cx);
+        self.perform_a11y_action_with_data_for_tests(node, action, None, cx);
     }
 
-    /// Performs an accessibility action that carries data, such as a new value.
     #[cfg(all(any(test, feature = "test-support"), not(target_family = "wasm")))]
-    pub fn perform_a11y_request_for_tests(
+    pub fn perform_a11y_action_with_data_for_tests(
         &mut self,
         node: accesskit::NodeId,
         action: accesskit::Action,
