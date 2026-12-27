@@ -89,6 +89,23 @@ struct MotionClock {
     carried: i64,
 }
 
+impl super::ToastTimers {
+    pub fn first_painted(
+        &mut self,
+        toasts: &[u64],
+        host: &dyn crate::host::UiHost,
+        window: &ardia_state::WindowId,
+        visible: bool,
+    ) {
+        for id in toasts {
+            self.forget(*id);
+        }
+        if visible {
+            host.toasts_shown(window, toasts);
+        }
+    }
+}
+
 pub const MAX_FRAME_STEP_MS: i64 = 34;
 
 impl ToastStack {

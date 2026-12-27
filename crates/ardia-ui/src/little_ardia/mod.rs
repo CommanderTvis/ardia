@@ -1261,9 +1261,9 @@ impl LittleArdiaWindowView {
             .toast_stack
             .note_painted(&shown_toasts, toasts_now, still);
         if !first_painted.is_empty() {
-            for id in &first_painted {
-                self.toast_timers.forget(*id);
-            }
+            let (host, visible) = (self.host.as_ref(), window.is_visible());
+            self.toast_timers
+                .first_painted(&first_painted, host, &self.window_id, visible);
             self.schedule_toasts(cx);
         }
         let toast_motion =

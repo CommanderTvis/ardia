@@ -353,6 +353,7 @@ struct Recorded {
     window_corner: Option<crate::host::WindowCorner>,
     window_sight: Sighting,
     window_sights_asked: usize,
+    toasts_shown: Vec<(WindowId, u64)>,
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
@@ -2793,6 +2794,11 @@ impl UiHost for MockUiHost {
             .open_when_done
             .iter()
             .any(|id| id == download_id)
+    }
+
+    fn toasts_shown(&self, window_id: &WindowId, toasts: &[u64]) {
+        let shown = toasts.iter().map(|id| (window_id.clone(), *id));
+        self.recorded.lock().toasts_shown.extend(shown);
     }
 
     fn run_app_command(&self, window_id: WindowId, command: &str) {

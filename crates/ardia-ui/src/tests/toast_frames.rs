@@ -229,3 +229,45 @@ fn under_reduce_motion_a_pushed_out_toast_goes_at_once(cx: &mut TestAppContext) 
     cx.update(|cx| cx.set_reduce_motion(false));
     assert!(lingering.is_none());
 }
+
+#[gpui::test]
+fn a_window_reports_a_toast_once_and_only_when_it_is_on_screen(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, WindowVisibility};
+
+    let browser = Browser::open(cx);
+    let host = crate::mock::MockUiHost::fresh();
+    let (little, _) = super::little_ardia_counts::little_ardia(cx, &host, false);
+    cx.run_until_parked();
+    let little_id = host.store().snapshot().focus_order[0].clone();
+    for (host, window, handle) in [
+        (&browser.host, &browser.window, browser.handle.into()),
+        (&host, &little_id, little.into()),
+    ] {
+        let mut show = |visibility: WindowVisibility, id: u64| {
+            cx.simulate_window_visibility_change(handle, visibility);
+            host.dispatch(Action::PushToast {
+                window: window.clone(),
+                toast: Toast {
+                    id,
+                    ..toast(
+                        format!("Toast {id}"),
+                        ToastKind::Info,
+                        None,
+                        motion_clock::now_ms(),
+                    )
+                },
+            });
+            for _ in 0..3 {
+                cx.update_window(handle, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                })
+                .expect("an open window");
+                cx.run_until_parked();
+            }
+            host.toasts_seen_in(window)
+        };
+        assert!(show(WindowVisibility::Hidden, 71).is_empty(), "{window}");
+        assert_eq!(show(WindowVisibility::Visible, 72), [72], "{window}");
+    }
+}

@@ -13,29 +13,51 @@ pub(crate) const SECOND_PRESS: Duration = Duration::from_millis(
     (HINT_MS + ardia_ui::popovers::toast_motion::LEAVE_MS + HINT_PAINT_SLACK_MS) as u64,
 );
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LastHint {
+    Gone,
+    Unseen,
+    Showing,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ShownHint {
+struct PushedHint {
     window: WindowId,
     toast: u64,
-    until: Instant,
+    shown_until: Option<Instant>,
+}
+
+impl PushedHint {
+    fn state(&self, now: Instant, in_window: bool) -> LastHint {
+        match self.shown_until {
+            None => LastHint::Unseen,
+            Some(until) if in_window && now <= until => LastHint::Showing,
+            Some(_) => LastHint::Gone,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct QuitPresses {
-    hint: Option<ShownHint>,
+    hint: Option<PushedHint>,
 }
 
 impl QuitPresses {
-    fn show(&mut self, window: WindowId, toast: u64, now: Instant) {
-        self.hint = Some(ShownHint {
+    fn push(&mut self, window: WindowId, toast: u64) {
+        self.hint = Some(PushedHint {
             window,
             toast,
-            until: now + SECOND_PRESS,
+            shown_until: None,
         });
     }
 
-    fn take_showing(&mut self, showing: impl FnOnce(&ShownHint) -> bool) -> Option<ShownHint> {
-        self.hint.take().filter(showing)
+    fn shown(&mut self, window: &WindowId, toasts: &[u64], now: Instant) {
+        if let Some(hint) = &mut self.hint
+            && hint.window == *window
+            && toasts.contains(&hint.toast)
+        {
+            hint.shown_until.get_or_insert(now + SECOND_PRESS);
+        }
     }
 }
 
@@ -56,25 +78,35 @@ impl AppCoordinator {
         true
     }
 
-    pub(crate) fn withdraw_quit_hint(&self) -> Option<Instant> {
-        let state = self.store().snapshot();
-        let hint = self.quit_presses.lock().take_showing(|hint| {
-            state
-                .window(hint.window.as_str())
-                .is_some_and(|window| window.chrome.toasts.iter().any(|t| t.id == hint.toast))
-        })?;
-        self.dispatch_quietly(Action::DismissToast {
-            window: hint.window,
-            id: hint.toast,
-        });
-        Some(hint.until)
+    pub(crate) fn note_quit_hint_shown(&self, window: &WindowId, toasts: &[u64]) {
+        let now = self.clock_now();
+        self.quit_presses.lock().shown(window, toasts, now);
+    }
+
+    pub(crate) fn withdraw_quit_hint(&self) -> LastHint {
+        let Some(hint) = self.quit_presses.lock().hint.take() else {
+            return LastHint::Gone;
+        };
+        let in_window = self
+            .store()
+            .snapshot()
+            .window(hint.window.as_str())
+            .is_some_and(|window| window.chrome.toasts.iter().any(|t| t.id == hint.toast));
+        let state = hint.state(self.clock_now(), in_window);
+        if in_window {
+            self.dispatch_quietly(Action::DismissToast {
+                window: hint.window,
+                id: hint.toast,
+            });
+        }
+        state
     }
 
     pub(crate) fn quit_shortcut_pressed(&self) {
-        let now = self.clock_now();
-        let confirmed = self.withdraw_quit_hint().is_some_and(|until| now <= until);
+        let last = self.withdraw_quit_hint();
         let state = self.store().snapshot();
-        let can_hint = state.settings.warn_before_quitting
+        let can_hint = last != LastHint::Unseen
+            && state.settings.warn_before_quitting
             && !self.is_shutting_down()
             && !self.has_key_utility()
             && !self.settings_is_key()
@@ -87,20 +119,18 @@ impl AppCoordinator {
         let Some((window, keys)) = hint_in else {
             return self.request_quit_from_user();
         };
-        if confirmed {
+        if last == LastHint::Showing {
             ardia_telemetry::counts::count("quit_shortcut_second_presses");
             return self.request_quit();
         }
         let toast = hint(&keys, ardia_state::store::now_ms());
-        let id = toast.id;
-        let shown = self.dispatch_quietly(Action::PushToast {
-            window: window.clone(),
-            toast,
-        });
-        if shown.is_none() {
+        self.quit_presses.lock().push(window.clone(), toast.id);
+        if self
+            .dispatch_quietly(Action::PushToast { window, toast })
+            .is_none()
+        {
             return self.request_quit_from_user();
         }
-        self.quit_presses.lock().show(window, id, now);
         ardia_telemetry::counts::count("quit_shortcut_hints_shown");
     }
 }
@@ -112,70 +142,95 @@ mod tests {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Step {
         Press,
+        HintPaints,
         HintLeaves,
         ShortWait,
         WaitForTheHint,
     }
 
-    const STEPS: [Step; 4] = [
+    const STEPS: [Step; 5] = [
         Step::Press,
+        Step::HintPaints,
         Step::HintLeaves,
         Step::ShortWait,
         Step::WaitForTheHint,
     ];
     const SHORT_WAIT: Duration = Duration::from_millis(1_000);
 
-    fn quits_after(steps: &[Step]) -> bool {
-        let mut waited_since_hint = None;
-        let mut quits = false;
-        for step in steps {
-            quits = false;
-            match step {
-                Step::Press => {
-                    quits = waited_since_hint.is_some_and(|waited| waited <= SECOND_PRESS);
-                    waited_since_hint = (!quits).then_some(Duration::ZERO);
-                }
-                Step::HintLeaves => waited_since_hint = None,
-                Step::ShortWait => {
-                    waited_since_hint = waited_since_hint.map(|waited| waited + SHORT_WAIT);
-                }
-                Step::WaitForTheHint => {
-                    waited_since_hint = waited_since_hint.map(|waited| waited + SECOND_PRESS);
-                }
-            }
+    fn expected(steps: &[Step]) -> LastHint {
+        let Some(pushed) = steps.iter().rposition(|step| *step == Step::Press) else {
+            return LastHint::Gone;
+        };
+        let since = &steps[pushed + 1..];
+        let left = since.iter().position(|step| *step == Step::HintLeaves);
+        let painted = since.iter().position(|step| *step == Step::HintPaints);
+        let Some(painted) = painted.filter(|at| left.is_none_or(|left| *at < left)) else {
+            return LastHint::Unseen;
+        };
+        let waited: Duration = since[painted..]
+            .iter()
+            .map(|step| match step {
+                Step::ShortWait => SHORT_WAIT,
+                Step::WaitForTheHint => SECOND_PRESS,
+                _ => Duration::ZERO,
+            })
+            .sum();
+        if left.is_none() && waited <= SECOND_PRESS {
+            LastHint::Showing
+        } else {
+            LastHint::Gone
         }
-        quits
     }
 
     #[test]
-    fn only_a_second_press_while_the_hint_shows_quits_in_every_order_of_steps() {
-        const LENGTH: u32 = 8;
+    fn only_a_hint_that_was_seen_and_still_shows_confirms_in_every_order_of_steps() {
+        const LENGTH: u32 = 7;
         let start = Instant::now();
+        let window = WindowId::from("w");
         for plan in 0..STEPS.len().pow(LENGTH) {
             let mut presses = QuitPresses::default();
-            let mut on_screen = None;
+            let mut in_window = None;
             let mut now = start;
             let mut done = Vec::with_capacity(LENGTH as usize);
             for at in 0..LENGTH {
                 let step = STEPS[plan / STEPS.len().pow(at) % STEPS.len()];
-                done.push(step);
-                let mut quits = false;
                 match step {
                     Step::Press => {
-                        quits = presses
-                            .take_showing(|hint| on_screen == Some(hint.toast))
-                            .is_some_and(|hint| now <= hint.until);
-                        on_screen = (!quits).then_some(u64::from(at));
-                        if let Some(toast) = on_screen {
-                            presses.show(WindowId::from("w"), toast, now);
-                        }
+                        let toast = u64::from(at);
+                        presses.push(window.clone(), toast);
+                        in_window = Some(toast);
                     }
-                    Step::HintLeaves => on_screen = None,
+                    Step::HintPaints => {
+                        let painted: Vec<u64> = in_window.into_iter().collect();
+                        presses.shown(&window, &painted, now);
+                    }
+                    Step::HintLeaves => in_window = None,
                     Step::ShortWait => now += SHORT_WAIT,
                     Step::WaitForTheHint => now += SECOND_PRESS,
                 }
-                assert_eq!(quits, quits_after(&done), "{done:?}");
+                done.push(step);
+                let state = presses.hint.as_ref().map_or(LastHint::Gone, |hint| {
+                    hint.state(now, in_window == Some(hint.toast))
+                });
+                assert_eq!(state, expected(&done), "{done:?}");
             }
+        }
+    }
+
+    #[test]
+    fn only_the_hints_own_window_and_toast_count_as_seeing_it() {
+        let now = Instant::now();
+        for (window, toasts, state) in [
+            ("w", vec![7], LastHint::Showing),
+            ("w", vec![6, 7], LastHint::Showing),
+            ("w", vec![6], LastHint::Unseen),
+            ("other", vec![7], LastHint::Unseen),
+        ] {
+            let mut presses = QuitPresses::default();
+            presses.push(WindowId::from("w"), 7);
+            presses.shown(&WindowId::from(window), &toasts, now);
+            let hint = presses.hint.expect("a hint");
+            assert_eq!(hint.state(now, true), state, "{window} {toasts:?}");
         }
     }
 

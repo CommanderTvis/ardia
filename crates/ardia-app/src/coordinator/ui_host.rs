@@ -178,6 +178,10 @@ impl UiHost for AppCoordinator {
         self.replace_note_of(tab)
     }
 
+    fn toasts_shown(&self, window: &WindowId, toasts: &[u64]) {
+        self.note_quit_hint_shown(window, toasts);
+    }
+
     fn run_app_command(&self, window: WindowId, command: &str) {
         self.run_window_command(window, command);
     }
