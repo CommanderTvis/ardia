@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { app, functionBody, production, read } from "../lib/gpui-source.mjs";
 
+test("only the XDG write gets extra time for MIME repairs (#18564)", () => {
+  const source = production(read(`${app}/system_setup/linux.rs`));
+  const ask = functionBody(source, "ask");
+  assert.match(ask, /elapsed\(\)\s*>=\s*XDG_SETTINGS_WAIT/);
+  assert.doesNotMatch(ask, /set_timed_out/);
+  assert.match(functionBody(source, "set_default"), /set_timed_out\(start\.elapsed\(\)\)/);
+});
+
 test("Linux keeps the startup path lossless for the updater (#18112)", () => {
   const source = production(read(`${app}/control_peer/linux.rs`));
   assert.match(source, /OWN_EXECUTABLE: .*OnceLock<Option<(?:std::path::)?PathBuf>>/);

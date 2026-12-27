@@ -2636,7 +2636,8 @@ open Settings → General.
 Start the command line with `Exec=` exactly as shown. Use a plain absolute path with no spaces, quotes
 or special characters such as `%` and parentheses. The executable lookup in `xdg-settings` 1.2.1 treats
 quotes literally. For an AppImage with a more complex path, use a symlink to the image. Keep the full
-`MimeType` line to avoid delays while the desktop fills in missing associations.
+`MimeType=` line in the main group exactly as shown, especially if you add desktop actions. On a local
+entry with multiple groups, `xdg-settings` can move an incomplete list into the last group during repair.
 
 ```ini
 [Desktop Entry]

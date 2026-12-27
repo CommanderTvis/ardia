@@ -25,7 +25,8 @@ pub(super) fn installed() -> bool {
         return false;
     };
     matches_installation(
-        home.into_iter().chain(std::env::split_paths(&dirs)),
+        home.as_deref(),
+        std::env::split_paths(&dirs),
         &path,
         &exe,
         &launch,
@@ -47,6 +48,7 @@ fn program(name: &str, path: &OsStr) -> Option<PathBuf> {
 }
 
 fn matches_installation(
+    home: Option<&Path>,
     dirs: impl Iterator<Item = PathBuf>,
     path: &OsStr,
     exe: &Path,
@@ -59,20 +61,21 @@ fn matches_installation(
                 .is_some_and(|marker| read_marker(Some(marker.as_bytes())) == PackageManager::Nix)
     });
     let private_share = nix.map(|prefix| prefix.join("share"));
-    for dir in dirs.filter(|dir| dir.is_absolute() && Some(dir) != private_share.as_ref()) {
+    let shared = dirs.filter(|dir| dir.is_absolute() && Some(dir) != private_share.as_ref());
+    for dir in home.map(Path::to_owned).into_iter().chain(shared) {
         let file = dir.join(&entry);
         if std::fs::symlink_metadata(&file).is_err_and(|err| err.kind() == ErrorKind::NotFound) {
             continue;
         }
         return read_desktop_entry(&file)
-            .and_then(|text| browser_command(&text, path))
+            .and_then(|text| browser_command(&text, path, Some(dir.as_path()) == home))
             .is_some_and(|command| launches_copy(&command, exe, launch, nix))
             && program("xdg-settings", path).is_some();
     }
     false
 }
 
-fn browser_command(text: &str, path: &OsStr) -> Option<PathBuf> {
+fn browser_command(text: &str, path: &OsStr, local: bool) -> Option<PathBuf> {
     if text.contains('\0') {
         return None;
     }
@@ -85,7 +88,7 @@ fn browser_command(text: &str, path: &OsStr) -> Option<PathBuf> {
     let mut fields = std::collections::HashMap::new();
     let mut in_entry = true;
     for raw in lines {
-        let line = raw.trim();
+        let line = raw.trim_matches([' ', '\t']);
         if line.starts_with('[') {
             if line == "[Desktop Entry]" || !line.ends_with(']') {
                 return None;
@@ -94,27 +97,37 @@ fn browser_command(text: &str, path: &OsStr) -> Option<PathBuf> {
         } else if in_entry {
             let (key, value) = line.split_once('=')?;
             let key = key.trim();
+            let value = value.trim_matches([' ', '\t']);
             if (key == "Exec" && !raw.starts_with("Exec="))
+                || (local && key == "MimeType" && raw.strip_prefix("MimeType=") != Some(value))
                 || (raw.starts_with("Exec[") && !fields.contains_key("Exec"))
-                || fields.insert(key, value.trim()).is_some()
+                || fields.insert(key, value).is_some()
             {
                 return None;
             }
+        } else if local && raw.starts_with("MimeType=") {
+            return None;
         }
     }
+    let types = fields.get("MimeType")?;
+    let handles = |mime: &str| types.split(';').any(|item| item == mime);
     if fields.get("Type") != Some(&"Application")
         || ["Hidden", "DBusActivatable"].iter().any(|key| {
             fields
                 .get(key)
                 .is_some_and(|value| !value.eq_ignore_ascii_case("false"))
         })
-        || !["x-scheme-handler/http", "x-scheme-handler/https"]
-            .iter()
-            .all(|scheme| {
-                fields
-                    .get("MimeType")
-                    .is_some_and(|types| types.split(';').any(|item| item == *scheme))
-            })
+        || !handles("x-scheme-handler/http")
+        || !handles("x-scheme-handler/https")
+        || (local
+            && !in_entry
+            && ![
+                "text/html",
+                "x-scheme-handler/about",
+                "x-scheme-handler/unknown",
+            ]
+            .into_iter()
+            .all(handles))
     {
         return None;
     }
@@ -214,20 +227,44 @@ mod tests {
         executable(&dir.join("ardia"), "");
         let path = std::env::join_paths([&other, dir]).unwrap();
         let first = other.join("ardia");
-        assert_eq!(browser_command(&entry("ardia"), &path), Some(first.clone()));
+        assert_eq!(
+            browser_command(&entry("ardia"), &path, true),
+            Some(first.clone())
+        );
         for name in [
+            "\u{a0}ardia",
             r#""ardia""#,
             r#""ardia"extra"#,
             &format!(r#""{}""#, first.display()),
         ] {
-            assert_eq!(browser_command(&entry(name), &path), None);
+            assert_eq!(browser_command(&entry(name), &path, true), None);
         }
         for key in [" Exec=", "Exec =", "Exec[de]=/bin/sh %U\nExec="] {
             let text = entry("ardia").replace("Exec=", key);
-            assert_eq!(browser_command(&text, &path), None, "{key:?}");
+            assert_eq!(browser_command(&text, &path, true), None, "{key:?}");
         }
         let action = entry("ardia") + "[Desktop Action New]\nExec=/other/ardia\n";
-        assert_eq!(browser_command(&action, &path), Some(first));
+        assert_eq!(browser_command(&action, &path, false), Some(first));
+    }
+
+    #[test]
+    fn a_local_entry_survives_each_xdg_mime_repair() {
+        let root = tempfile::tempdir().unwrap();
+        let browser = root.path().join("ardia");
+        executable(&browser, "");
+        let mut text = entry("ardia");
+        for extra in [
+            "text/html",
+            "x-scheme-handler/about",
+            "x-scheme-handler/unknown",
+        ] {
+            let (header, types) = text.split_once("MimeType=").unwrap();
+            text = format!("{header}MimeType={extra};{types}");
+            assert_eq!(
+                browser_command(&text, root.path().as_os_str(), true).as_ref(),
+                Some(&browser)
+            );
+        }
     }
 
     #[test]
@@ -262,16 +299,33 @@ mod tests {
         let running = system.join("ardia");
         let matches = |paths: &[&Path]| {
             matches_installation(
-                [home.clone(), system.clone()].into_iter(),
+                Some(&home),
+                std::iter::once(system.clone()),
                 &std::env::join_paths(paths).unwrap(),
                 &running,
                 &running,
             )
         };
         let valid = entry("ardia");
-        fs::write(file(&system), &valid).unwrap();
+        let action = valid.clone() + "[Desktop Action New]\nExec=/other/ardia\n";
+        fs::write(file(&system), &action).unwrap();
         assert!(matches(&[&system]));
         assert!(!matches(&[&home, &system]));
+        let complete = action.replace(
+            "MimeType=",
+            "MimeType=text/html;x-scheme-handler/about;x-scheme-handler/unknown;",
+        );
+        fs::write(file(&home), &complete).unwrap();
+        assert!(matches(&[&system]));
+        for unsafe_entry in [
+            action,
+            valid.replace("MimeType=", "MimeType ="),
+            valid.replace("MimeType=", " MimeType="),
+            complete.replace("MimeType=", "MimeType= "),
+        ] {
+            fs::write(file(&home), &unsafe_entry).unwrap();
+            assert!(!matches(&[&system]), "{unsafe_entry}");
+        }
         let absolute = entry(&linux_escape_exec(running.to_str().unwrap()).unwrap());
         for good in [&absolute, &valid] {
             let flags = "--ozone-platform=wayland --disable-gpu --enable-wayland-ime --wayland-text-input-version=3 --password-store=gnome-libsecret %u";
@@ -330,7 +384,8 @@ mod tests {
         register(&injected, &wrapper);
         let eligible = || {
             matches_installation(
-                [user.clone(), injected.clone(), profile.clone()].into_iter(),
+                Some(&user),
+                [injected.clone(), profile.clone()].into_iter(),
                 store.join("bin").as_os_str(),
                 &exe,
                 &launcher,
@@ -373,6 +428,7 @@ mod tests {
             let exec = linux_escape_exec(command.to_str().unwrap()).unwrap();
             fs::write(prefix.join("applications/ardia.desktop"), entry(&exec)).unwrap();
             matches_installation(
+                None,
                 std::iter::once(prefix.to_owned()),
                 prefix.join("bin").as_os_str(),
                 &exe,

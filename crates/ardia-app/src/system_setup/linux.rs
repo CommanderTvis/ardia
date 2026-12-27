@@ -158,6 +158,7 @@ pub(crate) mod tests {
                 4 * repairs + 1
             )));
         }
+        assert!(!desktop::set_timed_out(Duration::from_millis(21_999)));
         assert!(desktop::set_timed_out(Duration::from_secs(22)));
     }
 
