@@ -291,11 +291,11 @@ with `ok: false`; only a request that fails the up-front check is an `error` rep
 
 `tab.activate` on a pinned tab whose page is in another window brings the page over. Its result's `tabs` then names the
 one tab that has the page, which can be another id than the one sent; the reply's `tabs` and `windows` list both sides
-of the move. For the rest of the batch, `$N` means the tab with the page. So does the id that was sent, as long as both
-tabs stay in their windows; once a step moves or closes one of them, and in the next `apply`, it means the copy again.
-The page has moved before the next operation runs. When the last operation is the `tab.activate`, the reply waits for
-the move, at most 1 s. When control is turned off during that wait, the reply shows everything as it was right after the
-operations.
+of the move. For the rest of the batch, its `$N` means the tab with the page. So does the id that was sent, and the `$N`
+of an earlier step that named it. That ends for good once a step moves or closes one of the two tabs, and with the
+batch; then it means the copy again. The page has moved before the next operation runs. When the last operation is the
+`tab.activate`, the reply waits for the move, at most 1 s. When control is turned off during that wait, the reply shows
+everything as it was right after the operations.
 
 Ids may be `$N` (N less than the operation's own index): what operation N made, its group in a group field, its
 tabs in a tab field (one tab where only one fits). A group field (`group`, `parent`) also takes a group's name, as a

@@ -79,7 +79,6 @@ pub struct OpResult {
     pub icon: Option<Value>,
     pub outcomes: Option<Map<String, Value>>,
     left: Option<TabId>,
-    places: [Option<(WindowId, ProfileId)>; 2],
 }
 
 impl OpResult {
@@ -309,8 +308,11 @@ struct Expect {
     patch: GroupPatch,
 }
 
+type Places = [Option<(WindowId, ProfileId)>; 2];
+
 pub struct Runner<'a> {
     c: &'a AppCoordinator,
+    stand_ins: Vec<(TabId, TabId, Places)>,
     pub results: Vec<OpResult>,
     more_to_come: bool,
     folders: Option<Arc<crate::shared_folders::SharedFolders>>,
@@ -320,6 +322,7 @@ impl<'a> Runner<'a> {
     pub fn new(c: &'a AppCoordinator) -> Self {
         Runner {
             c,
+            stand_ins: Vec::new(),
             results: Vec::new(),
             more_to_come: false,
             folders: crate::sync_engine::ui_bridge::shared_folders(c),
@@ -395,24 +398,31 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
-    fn places(&self, copy: &str, page: &str) -> [Option<(WindowId, ProfileId)>; 2] {
+    fn places(&self, copy: &TabId, page: &TabId) -> Places {
         let state = self.s();
         [copy, page].map(|id| {
-            let tab = state.tab(id)?;
+            let tab = state.tab(id.as_str())?;
             Some((tab.window_id.clone(), tab.profile_id.clone()))
         })
     }
 
+    fn ran(&mut self, result: OpResult) {
+        let mut notes = std::mem::take(&mut self.stand_ins);
+        notes.retain(|(copy, page, places)| self.places(copy, page) == *places);
+        let page = result.tabs.iter().flatten().next().map(TabId::new);
+        if let Some((copy, page)) = result.left.clone().zip(page) {
+            let places = self.places(&copy, &page);
+            notes.push((copy, page, places));
+        }
+        self.stand_ins = notes;
+        self.results.push(result);
+    }
+
     fn brought_over(&self, named: &str) -> TabId {
-        let is_it = |left: &TabId| left.as_str() == named;
-        let mut moves = self.results.iter().rev();
-        moves
-            .find(|result| result.left.as_ref().is_some_and(is_it))
-            .and_then(|result| {
-                let page = result.tabs.as_ref()?.first()?;
-                (self.places(named, page) == result.places).then_some(page)
-            })
-            .map_or_else(|| TabId::new(named), TabId::new)
+        let mut notes = self.stand_ins.iter().rev();
+        notes
+            .find(|(copy, ..)| copy.as_str() == named)
+            .map_or_else(|| TabId::new(named), |(_, page, _)| page.clone())
     }
 
     fn tab_refs(&self, refs: &[String]) -> Done<Vec<TabId>> {
@@ -427,7 +437,7 @@ impl<'a> Runner<'a> {
                         .and_then(|res| res.tabs.as_ref())
                         .filter(|t| !t.is_empty())
                         .ok_or_else(|| err("bad_request", format!("{r} made no tabs.")))?;
-                    ids.extend(tabs.iter().map(|t| TabId::new(t.as_str())));
+                    ids.extend(tabs.iter().map(|t| self.brought_over(t)));
                 }
             }
         }
@@ -2393,7 +2403,6 @@ impl<'a> Runner<'a> {
                 }
                 let shown = page_tab_of(&self.s(), &id);
                 Ok(OpResult {
-                    places: self.places(id.as_str(), shown.as_str()),
                     left: (shown != id).then_some(id),
                     ..OpResult::tabs(std::slice::from_ref(&shown))
                 })

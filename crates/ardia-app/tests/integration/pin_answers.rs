@@ -682,3 +682,81 @@ fn the_sent_id_means_the_copy_again_once_the_tab_with_the_page_is_closed() {
     let close = json!({ "op": "tab.close", "tabs": ["$0"] });
     renamed_after(&[unpin, close], "pin-b");
 }
+
+#[test]
+fn the_sent_id_stays_with_the_copy_after_the_page_was_away_and_came_back() {
+    for in_view in [true, false] {
+        let pins = Pins::open(true);
+        let first = pins.window_of("pin-a");
+        let copy = if in_view {
+            pins.copy_in_view()
+        } else {
+            pins.copy_out_of_view()
+        };
+        pins.hold_the_page();
+        let answer = pins.apply(json!([
+            { "op": "tab.activate", "tab": copy },
+            { "op": "tab.unpin", "tabs": ["$0"] },
+            { "op": "tab.move", "tabs": ["$0"], "window": first },
+            { "op": "tab.move", "tabs": ["$0"], "window": "w-third" },
+            { "op": "tab.close", "tabs": [copy] },
+        ]));
+        assert_eq!(answer["applied"], 5, "{answer}");
+        assert_eq!(answer["results"][4]["tabs"], json!(["pin-b"]), "{answer}");
+        assert_eq!(pins.window_of("pin-a"), "w-third", "{answer}");
+        let state = pins.app.store().snapshot();
+        assert!(!state.tabs.contains_key(&TabId::new("pin-b")));
+    }
+}
+
+#[test]
+fn the_sent_id_stays_with_the_copy_after_the_copy_was_away_and_came_back() {
+    let pins = Pins::open(true);
+    let first = pins.window_of("pin-a");
+    pins.act(Action::GroupTabs {
+        tabs: vec![TabId::new("pin-a")],
+        name: "Box".into(),
+        pinned: true,
+    });
+    let state = pins.app.store().snapshot();
+    let group = state.group_of("pin-a").expect("a group").id.to_string();
+    let key = state.tabs[&TabId::new("pin-a")].pin_key().to_owned();
+    let mut copies = state
+        .tabs
+        .values()
+        .filter(|t| t.pin_key() == key && t.window_id.as_str() == "w-third");
+    let copy = copies.next().expect("a copy in the group").id.to_string();
+    pins.hold_the_page();
+    let to = |window: &str| json!({ "op": "group.move", "group": group, "window": window });
+    let answer = pins.apply(json!([
+        { "op": "tab.activate", "tab": copy },
+        { "op": "group.move", "group": group, "pinned": false },
+        to("w-second"),
+        to(&first),
+        { "op": "tab.rename", "tab": copy, "title": "Post" },
+    ]));
+    assert_eq!(answer["applied"], 5, "{copy}: {answer}");
+    assert_eq!(pins.window_of(&copy), first, "{answer}");
+    assert_eq!(answer["results"][4]["tabs"], json!([copy]), "{answer}");
+}
+
+#[test]
+fn an_earlier_step_that_named_the_copy_means_the_page_that_came() {
+    for in_view in [true, false] {
+        let pins = Pins::open(true);
+        let copy = if in_view {
+            pins.copy_in_view()
+        } else {
+            pins.copy_out_of_view()
+        };
+        pins.hold_the_page();
+        let answer = pins.apply(json!([
+            { "op": "tab.rename", "tab": copy, "title": "Post" },
+            { "op": "tab.activate", "tab": "$0" },
+            { "op": "tab.move", "tabs": ["$0"], "after": "third" },
+        ]));
+        assert_eq!(answer["applied"], 3, "{answer}");
+        assert_eq!(answer["results"][2]["tabs"], json!(["pin-a"]), "{answer}");
+        assert_eq!(pins.window_of("pin-a"), "w-third", "{answer}");
+    }
+}

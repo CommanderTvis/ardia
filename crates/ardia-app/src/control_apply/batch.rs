@@ -102,7 +102,7 @@ impl AppCoordinator {
                 break;
             }
             match runner.run_op(op) {
-                Ok(result) => runner.results.push(result),
+                Ok(result) => runner.ran(result),
                 Err(problem) => {
                     let mut detail = json!({
                         "index": index,
