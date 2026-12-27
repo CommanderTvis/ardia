@@ -30,7 +30,7 @@ use crate::window::layout::Rect;
 mod stack;
 
 pub use ardia_state::windows::{TOAST_ACTION_MS, next_toast_id};
-pub use stack::{MAX_FRAME_STEP_MS, ToastStack};
+pub use stack::{MAX_FRAME_STEP_MS, ToastStack, report_shown};
 pub const TOAST_MS: i64 = 2_600;
 
 pub const NEW_TAB_ACTION: &str = ardia_state::windows::NEW_TAB_TOAST_ACTION;

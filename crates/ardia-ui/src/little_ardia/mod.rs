@@ -1261,11 +1261,13 @@ impl LittleArdiaWindowView {
             .toast_stack
             .note_painted(&shown_toasts, toasts_now, still);
         if !first_painted.is_empty() {
-            let (host, visible) = (self.host.as_ref(), window.is_visible());
-            self.toast_timers
-                .first_painted(&first_painted, host, &self.window_id, visible);
+            for id in &first_painted {
+                self.toast_timers.forget(*id);
+            }
             self.schedule_toasts(cx);
         }
+        let host = self.host.as_ref();
+        crate::popovers::toast::report_shown(&toast_ids, host, &self.window_id, window);
         let toast_motion =
             self.toast_stack
                 .moving(&shown_toasts, toasts_now, still, toasts_sliding);
