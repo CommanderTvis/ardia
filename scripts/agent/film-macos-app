@@ -85,7 +85,8 @@ def in_place(sha, name):
 
 
 def header_of(release):
-    film.output(film.GIT_FETCH, "--quiet", "--depth=1", "origin", f"refs/tags/{release}")
+    tag = f"v{release}" if release[0].isdigit() else release
+    film.output(film.GIT_FETCH, "--quiet", "--depth=1", "origin", f"refs/tags/{tag}")
     return film.output("git", "show", f"FETCH_HEAD:{HEADER}")
 
 

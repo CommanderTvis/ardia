@@ -274,6 +274,18 @@ test("the newest engine isn't used by an app whose engine calls have changed sin
   assert.equal(films.built().length, builds, "nothing was built with it");
 });
 
+test("the newest engine is also checked when a numbered release holds it", (t) => {
+  const films = lab(t);
+  const table = join(films.repo, "packages/ardiacore/prebuilt-engines.tsv");
+  writeFileSync(table, `${readFileSync(table, "utf8")}${OTHER}\t0.2.43-nightly.3\tsum-numbered\n`);
+  films.git("commit", "-qam", "a numbered release");
+  films.git("tag", "v0.2.43-nightly.3");
+  writeFileSync(join(films.dir, "key"), SHA);
+  const after = films.run(["after", "--out", films.out]);
+  assert.equal(after.status, 0, after.stderr);
+  assert.match(readFileSync(join(films.dir, "engine"), "utf8"), /\t0\.2\.43-nightly\.3\t/);
+});
+
 test("the after app bundles the engine of a run only when it is whole and built from this checkout's engine sources", (t) => {
   const films = lab(t);
   const folder = join(films.dir, "downloads/9/engine-dev-mac-arm64");
