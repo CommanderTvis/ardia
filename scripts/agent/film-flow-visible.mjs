@@ -56,9 +56,24 @@ export function filmedPart({ corner, seconds, goneMs, endMs }) {
   return { from, length, firstFrameMs: goneMs };
 }
 
-export function cropTo(windows, screen) {
-  const [main] = [...windows].sort((a, b) => b.width * b.height - a.width * a.height);
-  if (!main) throw new Error("Ardia shows no window on this screen");
+const largest = (windows) => [...windows].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+
+export function windowToShow(windowKind, atStart, atEnd) {
+  if (windowKind === "main") return largest(atStart);
+  const before = new Set(atStart.map(({ id }) => id));
+  const opened = largest(atEnd.filter(({ id }) => !before.has(id)));
+  if (!opened) throw new Error(`the scenario is about the ${windowKind} window, but no new window was open at its end`);
+  return opened;
+}
+
+export async function endsWithin(child, ms, what) {
+  if (exited(child)) return;
+  let timer;
+  const late = new Promise((_, fail) => { timer = setTimeout(() => fail(new Error(`${what} didn't end within ${Math.round(ms / 1000)} s`)), ms); });
+  await Promise.race([new Promise((done) => child.once("exit", done)), late]).finally(() => clearTimeout(timer));
+}
+
+export function cropTo(main, screen) {
   const scale = screen.pixels / screen.points;
   const even = (value) => Math.floor((value * scale) / 2) * 2;
   return `crop=${even(main.width)}:${even(main.height)}:${even(Math.max(0, main.x))}:${even(Math.max(0, main.y))}`;
@@ -68,15 +83,16 @@ const run = (command, args, options = {}) => execFileSync(command, args.map(Stri
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const about = (before, after) => before.length === after.length && before.reduce((count, value, at) => count + (Math.abs(value - after[at]) > 12), 0) < 8;
 
-function refuse() {
-  const why = whyNotVisible();
+function refuse(env) {
+  const why = whyNotVisible({ env });
   if (why) throw new Error(why);
-  if (!holdsPointer()) throw new Error("a visible film needs scripts/agent/locked pointer: start scripts/agent/film-flow --visible, which takes it");
+  if (!holdsPointer(env)) throw new Error("a visible film needs scripts/agent/locked pointer: start scripts/agent/film-flow --visible, which takes it");
 }
 
-export function visibleDeps(actions) {
+export function visibleDeps(actions, host = process.env) {
   const recordings = new Map();
   let desk = null;
+  const windowsOf = ({ app }) => JSON.parse(run(desk, ["windows", app.pid]));
   const grab = (tapDir) => {
     const picture = join(tapDir, "look.png");
     run("screencapture", ["-x", picture]);
@@ -84,7 +100,7 @@ export function visibleDeps(actions) {
   };
   return {
     async launchApp({ appCopy, env, logPath, windowKind }) {
-      refuse();
+      refuse(host);
       if (run("ioreg", ["-n", "Root", "-d1"]).includes("CGSSessionScreenIsLocked")) throw new Error("the screen is locked, so nothing can be filmed");
       if (!desk) {
         desk = join(mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "film-flow-desk-")), "desk");
@@ -99,11 +115,11 @@ export function visibleDeps(actions) {
     },
     async waitUntilDrawn(tapDir, deadlineMs) {
       const recording = recordings.get(tapDir);
-      const windows = () => JSON.parse(run(desk, ["windows", recording.app.pid]));
+      const windows = () => windowsOf(recording);
       let previous = null;
       for (let still = 0; still < 3; ) {
         if (Date.now() >= deadlineMs) throw new Error("Ardia's window never came to rest in front");
-        const [main] = windows().sort((a, b) => b.width * b.height - a.width * a.height);
+        const main = largest(windows());
         const inFront = main && JSON.parse(run(desk, ["front"])).pid === recording.app.pid;
         if (main && !inFront) run(desk, ["write", main.x + 95, main.y + main.height - 90, ""]);
         const shown = inFront ? grab(tapDir) : null;
@@ -123,19 +139,21 @@ export function visibleDeps(actions) {
       recording.goneMs = Date.now();
     },
     async stopFilming(tapDir) {
-      recordings.get(tapDir).endMs = Date.now();
+      const recording = recordings.get(tapDir);
+      recording.endMs = Date.now();
+      recording.windowsAtEnd = windowsOf(recording);
     },
     async pickTapVideo(tapDir) {
-      const { recorder, movie, goneMs, endMs, windows, windowKind } = recordings.get(tapDir);
-      if (!exited(recorder)) await new Promise((done) => recorder.once("exit", done));
+      const { recorder, movie, goneMs, endMs, windows, windowsAtEnd, windowKind } = recordings.get(tapDir);
+      await endsWithin(recorder, (recordingSeconds(actions) + 30) * 1000, "screencapture");
       if (!existsSync(movie)) throw new Error("screencapture wrote no film");
       const corner = run("ffmpeg", ["-v", "error", "-i", movie, "-vf", `fps=${VISIBLE_FPS},crop=16:16:iw-24:ih-24,scale=1:1:flags=area`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { encoding: "buffer" });
       const [pixels, seconds] = run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,duration", "-of", "csv=p=0", movie]).trim().split(",").map(Number);
       const { from, length, firstFrameMs } = filmedPart({ corner: markerFrames(corner), seconds, goneMs, endMs });
       const points = Number(run("osascript", ["-l", "JavaScript", "-e", 'ObjC.import("AppKit"); $.NSScreen.screens.js[0].frame.size.width']));
       const video = join(tapDir, "window-0-0.mp4");
-      const crop = windowKind === "main" ? `,${cropTo(windows, { pixels, points })}` : "";
-      run("ffmpeg", ["-v", "error", "-y", "-i", movie, "-vf", `fps=${VISIBLE_FPS},trim=start=${from.toFixed(3)}:duration=${length.toFixed(3)},setpts=PTS-STARTPTS${crop}`, "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "12", "-pix_fmt", "yuv420p", video]);
+      const crop = cropTo(windowToShow(windowKind, windows, windowsAtEnd), { pixels, points });
+      run("ffmpeg", ["-v", "error", "-y", "-i", movie, "-vf", `fps=${VISIBLE_FPS},trim=start=${from.toFixed(3)}:duration=${length.toFixed(3)},setpts=PTS-STARTPTS,${crop}`, "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "12", "-pix_fmt", "yuv420p", video]);
       writeFileSync(join(tapDir, "window-0-0.frames.txt"), `0.000 slot 0 dropped 0 capture_unix_ms ${firstFrameMs}\n`);
       return video;
     },

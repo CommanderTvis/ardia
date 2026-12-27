@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { SCENARIOS, UsageError, assertHostedMac, buildPlan, checkScenarioFits, executePlan, inspectFootage } from "./film-flow-lib.mjs";
-import { VISIBLE_FPS, cropTo, filmedPart, recordingSeconds, visibleDeps, visibleEnvironment, whyNotVisible } from "./film-flow-visible.mjs";
-import { onHostedRunner } from "./film-flow-windows.mjs";
+import { VISIBLE_FPS, cropTo, endsWithin, filmedPart, recordingSeconds, visibleDeps, visibleEnvironment, whyNotVisible, windowToShow } from "./film-flow-visible.mjs";
 
 const script = fileURLToPath(new URL("./film-flow", import.meta.url));
 const HOSTED = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
-const elsewhere = { skip: process.platform === "darwin" && onHostedRunner() && "this is one of the Macs it may film on" };
 
 test("a visible film runs only on GitHub's own Macs", () => {
   assert.equal(whyNotVisible({ platform: "darwin", env: HOSTED }), null);
@@ -21,7 +19,7 @@ test("a visible film runs only on GitHub's own Macs", () => {
   }
 });
 
-test("on any other machine --visible ends before it copies, builds or opens anything", { ...elsewhere }, async (t) => {
+test("on any other machine --visible ends before it copies, builds or opens anything", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "film-visible-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "bin"));
@@ -32,8 +30,9 @@ test("on any other machine --visible ends before it copies, builds or opens anyt
     assert.equal(ran.status, 64, ran.stderr);
     assert.match(ran.stderr, /only on GitHub's own Macs/);
   }
-  const deps = visibleDeps([]);
-  await assert.rejects(deps.launchApp({ appCopy: join(dir, "a.app"), env: {}, logPath: join(dir, "log"), windowKind: "main" }), /only on GitHub's own Macs/, "also for a caller that skips the command line");
+  const launch = (host) => visibleDeps([], host).launchApp({ appCopy: join(dir, "a.app"), env: {}, logPath: join(dir, "log"), windowKind: "main" });
+  await assert.rejects(launch(env), /only on GitHub's own Macs/, "also for a caller that skips the command line");
+  if (process.platform === "darwin") await assert.rejects(launch({ ...env, ...HOSTED, AC_LOCKED_HELD: "" }), /needs scripts\/agent\/locked pointer/);
   assert.equal(existsSync(join(dir, "ran")), false);
 });
 
@@ -67,13 +66,25 @@ test("the film starts when the marker goes, ends with the scenario and refuses a
   }
 });
 
-test("the picture is cut to Ardia's largest window, in the screen's own pixels and even sizes", () => {
-  const small = { x: 5, y: 5, width: 60, height: 60 };
-  const main = { x: 80, y: 80, width: 1281, height: 800 };
-  assert.equal(cropTo([small, main], { pixels: 1920, points: 1920 }), "crop=1280:800:80:80");
-  assert.equal(cropTo([main, small], { pixels: 3840, points: 1920 }), "crop=2562:1600:160:160");
-  assert.equal(cropTo([{ ...main, x: -4 }], { pixels: 1920, points: 1920 }), "crop=1280:800:0:80");
-  assert.throws(() => cropTo([], { pixels: 1, points: 1 }), /no window/);
+test("the picture is cut to the window the scenario is about, in the screen's own pixels and even sizes", () => {
+  const small = { id: 1, x: 5, y: 5, width: 60, height: 60 };
+  const main = { id: 2, x: 80, y: 80, width: 1281, height: 800 };
+  const settings = { id: 3, x: 200, y: 100, width: 900, height: 600 };
+  assert.equal(windowToShow("main", [small, main], [small, main, settings]), main);
+  assert.equal(windowToShow("settings", [small, main], [main, small, settings, { ...small, id: 4 }]), settings);
+  assert.throws(() => windowToShow("settings", [main], [main]), /no new window was open at its end/);
+  assert.equal(cropTo(main, { pixels: 1920, points: 1920 }), "crop=1280:800:80:80");
+  assert.equal(cropTo(main, { pixels: 3840, points: 1920 }), "crop=2562:1600:160:160");
+  assert.equal(cropTo({ ...main, x: -4 }, { pixels: 1920, points: 1920 }), "crop=1280:800:0:80");
+});
+
+test("a recorder that never ends fails the film instead of holding the pointer lock", { skip: process.platform === "win32" && "drives sleep" }, async (t) => {
+  const stuck = spawn("sleep", ["600"], { stdio: "ignore" });
+  t.after(() => stuck.kill("SIGKILL"));
+  await assert.rejects(endsWithin(stuck, 200, "screencapture"), /screencapture didn't end within 0 s/);
+  const done = spawn("sleep", ["0"], { stdio: "ignore" });
+  await endsWithin(done, 30_000, "screencapture");
+  await endsWithin(done, 0, "screencapture");
 });
 
 test("a change of texture alone counts as movement only where the scenario is about texture", () => {
