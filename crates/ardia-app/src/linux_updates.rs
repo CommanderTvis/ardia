@@ -410,7 +410,7 @@ pub fn helper_env(read: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, S
 
 fn read_kind_with(helper: &Path, env: &[(&'static str, String)]) -> InstallKind {
     if !is_runnable_file(helper) {
-        return InstallKind::Unsupported("noHelper".to_owned());
+        return InstallKind::no_helper();
     }
     let mut command = Command::new(helper);
     command.arg("kind").env_clear().envs(env.iter().cloned());
@@ -446,7 +446,7 @@ fn repository_enabled_in(path: &str) -> bool {
 pub fn read_install(lib_dir: Option<&Path>, env: &[(&'static str, String)]) -> Install {
     let kind = match lib_dir {
         Some(dir) => read_kind_with(&dir.join(HELPER_NAME), env),
-        None => InstallKind::Unsupported("noHelper".to_owned()),
+        None => InstallKind::no_helper(),
     };
     let manager = match (&kind, lib_dir) {
         (InstallKind::Managed, Some(dir)) => kind::read_marker(
@@ -583,7 +583,7 @@ impl UpdateInstaller for LinuxInstaller {
             return known;
         }
         let read = read_install(self.lib_dir.as_deref(), &self.env);
-        if read.kind != InstallKind::HelperFailed {
+        if read.kind.stays_true() {
             *self.read.lock() = Some(read.clone());
         }
         read
