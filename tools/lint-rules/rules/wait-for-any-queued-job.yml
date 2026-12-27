@@ -11,8 +11,10 @@ rule:
       has:
         field: condition
         any:
-          - pattern: $APP.queued_jobs() <= $BEFORE
-          - pattern: $BEFORE >= $APP.queued_jobs()
+          - matches: queue-not-grown
+          - pattern: $LEFT && $RIGHT
+            has:
+              matches: queue-not-grown
           - matches: queue-still-empty
           - has:
               stopBy: end
@@ -24,6 +26,10 @@ rule:
         regex: ^poll_until$
       regex: '^\(\s*\|\|\s*[\w.]+\.queued_jobs\(\)\s*>\s*\w+\s*\)$'
 utils:
+  queue-not-grown:
+    any:
+      - pattern: $APP.queued_jobs() <= $BEFORE
+      - pattern: $BEFORE >= $APP.queued_jobs()
   queue-still-empty:
     all:
       - any:
