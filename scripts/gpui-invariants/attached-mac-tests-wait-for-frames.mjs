@@ -7,13 +7,18 @@ const helpers = ["drawn", "run_main_queue_until", "drain_window_teardown"];
 const timedFade = "own_window_fades_a_material_and_its_content_as_one_layer";
 const drawsWhenOneIsReady = /\bwait_for_drawable\(|\btarget_presented_at\.is_none\(\)\s*\{\s*return\b/;
 
+const drawsUnready = (body) => {
+  const pieces = body.split(/\.draw\(/);
+  return pieces.slice(0, -1).some((before) => /\blet drew = \w+$/.test(before) && !drawsWhenOneIsReady.test(before));
+};
+
 const guesses = (body) => [
   [/\n\s*\w+\.draw\(&?\w+\)\s*\}/, "return a draw's result through drawn()"],
-  [/\blet drew = \w+\.draw\(/, "keep a draw's result from drawn(), or wait_for_drawable() first"],
+  [{ test: drawsUnready }, "keep a draw's result from drawn(), or wait_for_drawable() first"],
   [/\bassert!\(\s*\w+\.draw_first_frame\(/, "assert a first frame through first_frame_drawn()"],
   [/\brun_main_queue\([\d.]+\);\s*assert!\(\s*[a-z]/, "wait for what the assert expects with run_main_queue_until(), not a fixed time"],
   [/\bwhile\b[^{;]*\b(?:pending|deferred_presents_pending)\b[^{;]*\{\s*run_main_queue\(/, "wait for submitted frames with wait_for_presents()"],
-].flatMap(([pattern, advice]) => (pattern.test(body) && !(advice.startsWith("keep") && drawsWhenOneIsReady.test(body)) ? [advice] : []));
+].flatMap(([pattern, advice]) => (pattern.test(body) ? [advice] : []));
 
 test("attached macOS tests wait for their frame and its drawable, never for a guessed time (#18502)", () => {
   for (const path of [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")]) {
@@ -28,6 +33,8 @@ test("the guessed-time check knows each pattern", () => {
   for (const body of [
     "{\n scene.finish();\n window.draw(&scene)\n }",
     "{ if options.target_presented_at.is_some() { let drew = window.draw(&scene); } }",
+    "{ let drew = window.draw(&scene); wait_for_drawable(&*window); }",
+    "{ wait_for_drawable(&*window); let drew = window.draw(&scene); let drew = window.draw(&scene); }",
     "{ assert!(window.draw_first_frame(&scene)); }",
     "{ stall.release(); run_main_queue(0.3);\n assert!(\n shows_layer(), \"\"); }",
     "{ while pending() > 0 && Instant::now() < deadline { run_main_queue(0.02); } }",
@@ -36,5 +43,6 @@ test("the guessed-time check knows each pattern", () => {
     "{ drawn(&*window, &scene)\n }",
     "{ if options.target_presented_at.is_none() { return; } let drew = window.draw(&scene); }",
     "{ wait_for_presents(&*window);\n assert!(shows_layer()); run_main_queue(0.3);\n assert!(!shown); }",
+    "{ wait_for_drawable(&*window); let started = Instant::now(); let drew = window.draw(&scene); }",
   ]) assert.deepEqual(guesses(body), [], body);
 });
