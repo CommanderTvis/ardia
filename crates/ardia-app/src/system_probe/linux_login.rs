@@ -126,6 +126,7 @@ pub(crate) fn linux_parse_exec_executable(raw: &str) -> Option<String> {
         tail.split([' ', '\t'])
             .all(|arg| arg.is_empty() || matches!(arg, "%u" | "%U" | "%f" | "%F"))
     })
+    .filter(|exe| exe.starts_with('/'))
 }
 
 pub(crate) fn parse_exec(raw: &str, accepts: impl FnOnce(&str) -> bool) -> Option<String> {
@@ -177,11 +178,7 @@ pub(crate) fn parse_exec(raw: &str, accepts: impl FnOnce(&str) -> bool) -> Optio
         return None;
     }
     let exe = unescape_exec_field_codes(&token)?;
-    if exe.is_empty()
-        || !exe.starts_with('/')
-        || exe.contains('=')
-        || exe.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
-    {
+    if exe.is_empty() || exe.contains('=') || exe.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         return None;
     }
     Some(exe)

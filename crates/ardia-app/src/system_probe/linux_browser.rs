@@ -116,38 +116,44 @@ fn browser_command(text: &str, path: &OsStr) -> Option<PathBuf> {
     if let Some(try_exec) = fields.get("TryExec") {
         program(try_exec, path)?;
     }
-    let raw = fields.get("Exec")?;
-    if let Some(tail) = raw.strip_prefix("ardia ") {
-        return web_arguments(tail)
-            .then(|| program("ardia", path))
-            .flatten();
+    let exe = parse_exec(fields.get("Exec")?, web_arguments)?;
+    if exe != "ardia" && !Path::new(&exe).is_absolute() {
+        return None;
     }
-    program(&parse_exec(raw, web_arguments)?, path)
+    program(&exe, path)
 }
 
 fn web_arguments(tail: &str) -> bool {
-    let mut args = tail.split_ascii_whitespace();
-    matches!(args.next_back(), Some("%u" | "%U"))
-        && args.all(|arg| {
-            matches!(
-                arg,
-                "--disable-gpu" | "--enable-wayland-ime" | "--enable-gpu-rasterization"
-            ) || arg.split_once('=').is_some_and(|(name, value)| {
-                matches!(
-                    name,
-                    "--ozone-platform"
-                        | "--ozone-platform-hint"
-                        | "--password-store"
-                        | "--wayland-text-input-version"
-                        | "--force-device-scale-factor"
-                        | "--enable-features"
-                        | "--disable-features"
-                ) && !value.is_empty()
-                    && value
-                        .bytes()
-                        .all(|ch| ch.is_ascii_alphanumeric() || b"_-.,:".contains(&ch))
-            })
-        })
+    let mut urls = 0;
+    for arg in tail.split_ascii_whitespace() {
+        if matches!(arg, "%u" | "%U") {
+            urls += 1;
+        } else if !browser_switch(arg) {
+            return false;
+        }
+    }
+    urls == 1
+}
+
+fn browser_switch(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--disable-gpu" | "--enable-wayland-ime" | "--enable-gpu-rasterization"
+    ) || arg.split_once('=').is_some_and(|(name, value)| {
+        matches!(
+            name,
+            "--ozone-platform"
+                | "--ozone-platform-hint"
+                | "--password-store"
+                | "--wayland-text-input-version"
+                | "--force-device-scale-factor"
+                | "--enable-features"
+                | "--disable-features"
+        ) && !value.is_empty()
+            && value
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || b"_-.,:".contains(&ch))
+    })
 }
 
 fn launches_copy(command: &Path, exe: &Path, launch: &Path, nix: Option<&Path>) -> bool {
@@ -188,6 +194,41 @@ mod tests {
         format!(
             "[Desktop Entry]\nType=Application\nName=Ardia\nExec={command} %U\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n"
         )
+    }
+
+    #[test]
+    fn a_quoted_browser_name_still_uses_the_first_executable_on_path() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let other = dir.join("other");
+        fs::create_dir(&other).unwrap();
+        executable(&other.join("ardia"), "");
+        executable(&dir.join("ardia"), "");
+        let path = std::env::join_paths([&other, dir]).unwrap();
+        for name in ["ardia", r#""ardia""#] {
+            assert_eq!(
+                browser_command(&entry(name), &path),
+                Some(other.join("ardia"))
+            );
+        }
+        assert_eq!(browser_command(&entry(r#""ardia"extra"#), &path), None);
+    }
+
+    #[test]
+    fn a_single_url_field_can_appear_on_either_side_of_display_switches() {
+        for args in [
+            "%U --ozone-platform=wayland",
+            "--disable-gpu %u --enable-wayland-ime",
+        ] {
+            assert!(web_arguments(args), "{args}");
+        }
+        for args in [
+            "%U --disable-gpu %u",
+            "%u --data-dir=/other",
+            "--disable-gpu",
+        ] {
+            assert!(!web_arguments(args), "{args}");
+        }
     }
 
     #[test]
