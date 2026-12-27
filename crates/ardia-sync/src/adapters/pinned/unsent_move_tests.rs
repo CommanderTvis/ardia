@@ -370,7 +370,7 @@ fn meet(rejoins: &Mac, stays: &Mac, folder: &tempfile::TempDir) -> Vec<String> {
 fn in_both_orders(
     shared: impl Fn(&Mac),
     own: impl Fn(&Mac),
-    check: impl Fn(bool, Vec<String>, &Mac),
+    check: impl Fn(bool, Vec<String>, [&Mac; 2]),
 ) {
     let now = ardia_state::store::now_ms();
     for own_is_later in [false, true] {
@@ -399,7 +399,7 @@ fn in_both_orders(
             change(&stays, true, &rejoins);
         }
         let found = meet(&rejoins, &stays, &folder);
-        check(own_is_later, found, &stays);
+        check(own_is_later, found, [&stays, &rejoins]);
     }
 }
 
@@ -444,10 +444,13 @@ fn of_a_removal_and_a_change_to_a_top_app_the_newer_one_wins() {
         edit(m, Action::SetPin { tab, pin: None });
     };
     let to_the_top_apps = |m: &Mac| set_pin(m, TabPin::TILE);
-    in_both_orders(remove, to_the_top_apps, |own_is_later, found, stays| {
+    in_both_orders(remove, to_the_top_apps, |own_is_later, found, macs| {
         let want = own_is_later.then_some("");
         assert_eq!(place_of_mail(&found), want, "{own_is_later}: {found:?}");
-        assert!(!own_is_later || is_top_app(stays), "{found:?}");
+        assert!(
+            !own_is_later || macs.iter().all(|m| is_top_app(m)),
+            "{found:?}"
+        );
     });
 }
 
@@ -563,4 +566,76 @@ fn of_two_pins_only_the_one_moved_after_the_ungrouping_brings_the_folder_back() 
             assert!(found.contains(&format!(" {older}")), "{case}: {found:?}");
         }
     }
+}
+
+#[test]
+fn a_folder_comes_back_without_the_one_around_it_that_was_ungrouped_later() {
+    const SECOND: &str = "https://second.example/";
+    let now = ardia_state::store::now_ms();
+    for second_is_first in [false, true] {
+        let ([stays, rejoins], folder) = two_computers();
+        let tab = open(&stays, SECOND);
+        let pin = Some(TabPin::Row);
+        edit(&stays, Action::SetPin { tab, pin });
+        let page = open(&stays, PLAN);
+        group(&stays, "Inner", vec![page]);
+        nest(&stays, "Inner", "Work");
+        settle(&[&stays, &rejoins]);
+        rejoins.engine.stop(false);
+        let ungroup = |name: &str| {
+            change_next(&stays, &rejoins, now);
+            let group = self::folder(&stays, name);
+            edit(&stays, Action::Ungroup { group });
+            stays.cycles(1);
+            change_next(&rejoins, &stays, now);
+        };
+        ungroup("Inner");
+        mail_in(&rejoins, "Inner");
+        ungroup("Work");
+        let tabs = vec![tab_at(&rejoins, SECOND)];
+        let group = self::folder(&rejoins, "Work");
+        edit(&rejoins, Action::DropIntoGroup { group, tabs });
+        if second_is_first {
+            let order = Action::MoveTabs {
+                tabs: vec![tab_at(&rejoins, SECOND)],
+                window: window(&rejoins),
+                before: Some(tab_at(&rejoins, DOCS)),
+            };
+            edit(&rejoins, order);
+        }
+        let own = pins(&rejoins.store.snapshot());
+        assert!(own.contains(&format!("Work/Inner {MAIL}")), "{own:?}");
+        assert!(own.contains(&format!("Work {SECOND}")), "{own:?}");
+        let found = meet(&rejoins, &stays, &folder);
+        assert!(
+            found.contains(&format!("Inner {MAIL}")),
+            "{second_is_first}: {found:?}"
+        );
+        assert!(
+            found.contains(&format!("Work {SECOND}")),
+            "{second_is_first}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_folder_and_the_one_around_it_come_back_together_for_a_newer_move() {
+    let ungroup_both = |m: &Mac| {
+        for name in ["Inner", "Work"] {
+            let group = folder(m, name);
+            edit(m, Action::Ungroup { group });
+        }
+    };
+    in_both_orders(
+        ungroup_both,
+        |m| mail_in(m, "Inner"),
+        |own_is_later, found, _| {
+            let want = if own_is_later { "Work/Inner" } else { "" };
+            assert_eq!(
+                place_of_mail(&found),
+                Some(want),
+                "{own_is_later}: {found:?}"
+            );
+        },
+    );
 }

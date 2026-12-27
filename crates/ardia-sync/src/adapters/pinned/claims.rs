@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ardia_state::actions::same_address;
@@ -131,35 +131,65 @@ pub(super) fn shared_rows<'v>(
 struct Folders<'a> {
     shared: &'a IndexMap<String, Value>,
     local: &'a IndexMap<String, Value>,
-    is_newer: &'a dyn Fn(&[String]) -> bool,
 }
 
-impl Folders<'_> {
-    fn root_shown(&self, view: &mut IndexMap<String, Value>, folder: &str) -> Option<String> {
-        let mut root = None;
-        let mut at = Some(folder.to_owned());
-        for _ in 0..=MAX_GROUP_DEPTH {
-            let Some(key) = at else { break };
-            let names = [PIN_GROUP, PIN_NEST_GROUP].map(|prefix| format!("{prefix}{key}"));
-            let is_shared = names.iter().any(|name| self.shared.contains_key(name));
-            if !is_shared {
-                let own = names
-                    .iter()
-                    .filter_map(|name| self.local.get_key_value(name));
-                let own: Vec<_> = own.filter(|_| (self.is_newer)(&names)).collect();
-                if own.is_empty() {
-                    break;
-                }
-                view.extend(
-                    own.into_iter()
-                        .map(|(name, look)| (name.clone(), look.clone())),
-                );
-            }
-            let parent = view.get(&names[1]).and_then(|look| text(look, "p"));
-            at = parent.map(str::to_owned);
-            root = Some(key);
+fn records_of(folder: &str) -> [String; 2] {
+    [PIN_GROUP, PIN_NEST_GROUP].map(|prefix| format!("{prefix}{folder}"))
+}
+
+fn root_in(view: &IndexMap<String, Value>, folder: &str) -> String {
+    let mut root = folder;
+    for _ in 0..=MAX_GROUP_DEPTH {
+        let look = view.get(&format!("{PIN_NEST_GROUP}{root}"));
+        let parent = look.and_then(|look| text(look, "p"));
+        let is_live = |parent: &&str| {
+            records_of(parent)
+                .iter()
+                .any(|name| view.contains_key(name))
+        };
+        let Some(parent) = parent.filter(is_live) else {
+            break;
+        };
+        root = parent;
+    }
+    root.to_owned()
+}
+
+impl<'a> Folders<'a> {
+    fn is_shared(&self, folder: &str) -> bool {
+        let names = records_of(folder);
+        names.iter().any(|name| self.shared.contains_key(name))
+    }
+
+    fn stays(&self, folder: &str, is_newer: &dyn Fn(&[String]) -> bool) -> bool {
+        let names = records_of(folder);
+        let is_here = names.iter().any(|name| self.local.contains_key(name));
+        self.is_shared(folder) || (is_here && is_newer(&names))
+    }
+
+    fn parent(&self, folder: &str) -> Option<&'a str> {
+        let looks = if self.is_shared(folder) {
+            self.shared
+        } else {
+            self.local
+        };
+        let look = looks.get(&format!("{PIN_NEST_GROUP}{folder}"))?;
+        text(look, "p")
+    }
+
+    fn brought_back(&self, folder: &str, keeps_parent: bool) -> Vec<(String, Value)> {
+        let [top, nested] = records_of(folder);
+        let own = |name: &String| self.local.get(name).cloned();
+        if keeps_parent {
+            let own = [top, nested].map(|name| own(&name).map(|look| (name, look)));
+            return own.into_iter().flatten().collect();
         }
-        root
+        let look = own(&top).or_else(|| {
+            let mut look = own(&nested)?;
+            look.as_object_mut()?.remove("p");
+            Some(look)
+        });
+        look.map(|look| (top, look)).into_iter().collect()
     }
 }
 
@@ -169,13 +199,18 @@ fn with_unsent_moves<'v>(
     visible: &'v IndexMap<String, Value>,
     records: &ApplyRecords,
 ) -> Cow<'v, IndexMap<String, Value>> {
-    let mut view = Cow::Borrowed(visible);
     let chosen = choices(s, profile);
     if chosen.is_empty() {
-        return view;
+        return Cow::Borrowed(visible);
     }
     let base = |key: &str| records.base(key);
     let local = super::extract::pinned_values(s, profile, &base, &HashMap::new(), records.now);
+    let folders = Folders {
+        shared: visible,
+        local: &local,
+    };
+    let mut moves = Vec::new();
+    let mut back: BTreeMap<&str, bool> = BTreeMap::new();
     for (k, here) in &local {
         let Some(key) = k.strip_prefix(PIN_TAB).filter(|_| records.known(k)) else {
             continue;
@@ -191,19 +226,32 @@ fn with_unsent_moves<'v>(
         if !is_newer(&places) && !(is_removed && is_after(key, &places)) {
             continue;
         }
-        let view = view.to_mut();
-        let folders = Folders {
-            shared: visible,
-            local: &local,
-            is_newer: &is_newer,
-        };
         let inner = local.get(&places[1]).and_then(|own| text(own, "g"));
-        let around = inner.into_iter().chain(text(here, "g"));
-        let mut shown = around.filter_map(|g| Some((g, folders.root_shown(view, g)?)));
-        let (folder, root) = shown.next().unzip();
+        let mut around = inner.into_iter().chain(text(here, "g"));
+        let folder = around.find(|folder| folders.stays(folder, &is_newer));
+        let mut at = folder;
+        for _ in 0..=MAX_GROUP_DEPTH {
+            let Some(folder) = at else { break };
+            let parent = folders.parent(folder);
+            at = parent.filter(|parent| folders.stays(parent, &is_newer));
+            if !folders.is_shared(folder) {
+                *back.entry(folder).or_default() |= at.is_some();
+            }
+        }
+        moves.push((k, here, places, folder));
+    }
+    if moves.is_empty() {
+        return Cow::Borrowed(visible);
+    }
+    let mut view = visible.clone();
+    for (folder, keeps_parent) in back {
+        view.extend(folders.brought_back(folder, keeps_parent));
+    }
+    for (k, here, [_, nested, _], folder) in moves {
+        let root = folder.map(|folder| root_in(&view, folder));
         match folder.filter(|folder| root.as_deref() != Some(*folder)) {
-            Some(folder) => view.insert(places[1].clone(), json!({ "g": folder })),
-            None => view.shift_remove(&places[1]),
+            Some(folder) => view.insert(nested, json!({ "g": folder })),
+            None => view.shift_remove(&nested),
         };
         let shared = visible.get(k).unwrap_or(here).as_object();
         let mut placed = shared.cloned().unwrap_or_default();
@@ -211,7 +259,7 @@ fn with_unsent_moves<'v>(
         placed.insert("pos".into(), here.get("pos").cloned().unwrap_or_default());
         view.insert(k.clone(), Value::Object(placed));
     }
-    view
+    Cow::Owned(view)
 }
 
 fn local_members_of_synced_groups(
