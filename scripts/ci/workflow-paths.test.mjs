@@ -6094,7 +6094,7 @@ test("mobile-core compiles the simulator tests while the simulator boots and bes
   assert.equal(full.res.status, 0, full.res.stdout + full.res.stderr);
   assert.ok(full.events.includes("xcrun:simctl bootstatus SIM-1 -b"));
   assert.ok(full.events.includes("xcrun:simctl shutdown SIM-1"));
-  assert.ok(full.events.includes("start:build:Ardia:j=3:skip=1"));
+  assert.ok(full.events.includes("start:build:Ardia:j=2:skip=1"));
   const shutdown = full.events.indexOf("xcrun:simctl shutdown SIM-1");
   for (const [scheme, jobs, testJobs] of [["ArdiaMobileCore", 3, 3], ["ArdiaRuntime", 6, ""]]) {
     const built = full.events.indexOf(`end:build-for-testing:${scheme}`);
