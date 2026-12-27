@@ -935,3 +935,55 @@ fn a_sleeping_pin_with_its_own_history_comes_back_with_it() {
     let twice = scene.folders_listed_twice();
     assert!(twice.is_empty(), "{twice:?} twice");
 }
+
+#[test]
+fn reopening_a_pinned_folder_shows_its_page_and_names_the_tabs_that_stay() {
+    for nested in [false, true] {
+        for (from, shown_in) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let case = format!("nested {nested}, closed in {from}, pages in {shown_in}");
+            let mut scene = pinned_scene(nested, shown_in);
+            let group = scene.named(OUTER, from);
+            scene.w.act(Action::CloseGroup { group });
+            let made = scene.w.act(Action::ReopenClosed { window: None });
+            check_invariants(&scene.w.state);
+            let s = &scene.w.state;
+            let mut reopened = made.reopened_tabs.iter();
+            assert!(reopened.all(|(_, t)| s.tabs.contains_key(t)), "{case}");
+            let shown = s.windows[&scene.windows[from]].active_tab();
+            let shown = &s.tabs[shown.expect("a shown tab")];
+            assert_eq!(shown.url, "https://one.example/", "{case}");
+            let folder = s.group_of(shown.id.as_str()).expect("a folder");
+            assert!(folder.pinned, "{case}");
+            let copies = s.tabs.values().filter(|t| t.url == shown.url);
+            let pages = copies.filter(|t| t.page.has_page()).count();
+            assert_eq!(pages, usize::from(from != shown_in), "{case}");
+            assert_eq!(shown.page.has_page(), from != shown_in, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_subfolder_closed_from_what_was_left_comes_back_inside_the_pinned_folder() {
+    let mut scene = pinned_scene(true, 0);
+    let group = scene.named(OUTER, 1);
+    scene.w.act(Action::CloseGroup { group });
+    let group = scene.named(INNER, 0);
+    scene.w.act(Action::CloseGroup { group });
+    let entries = scene.w.state.closed.groups.iter();
+    let outer = entries.rev().find(|g| g.group.name == OUTER);
+    let id = outer.expect("the pinned folder").id.clone();
+    scene.w.act(Action::RestoreClosed { id, window: None });
+    scene.w.act(Action::ReopenClosed { window: None });
+    check_invariants(&scene.w.state);
+    assert!(scene.w.state.closed.groups.is_empty());
+    let outer = scene.named(OUTER, 0);
+    let s = &scene.w.state;
+    let inner = s.groups.values().filter(|g| g.name == INNER);
+    let inner = inner.filter(|g| g.window_id == scene.windows[0]);
+    let parents: Vec<_> = inner.map(|g| g.parent_id.clone()).collect();
+    assert!(!parents.is_empty());
+    assert!(
+        parents.iter().all(|p| *p == Some(outer.clone())),
+        "{parents:?}"
+    );
+}
