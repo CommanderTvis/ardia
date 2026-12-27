@@ -128,6 +128,28 @@ fn an_address_pasted_into_a_site_search_is_searched_as_pasted(cx: &mut TestAppCo
     assert_eq!(copied(cx).as_deref(), Some(READABLE), "their own text");
 }
 
+#[gpui::test]
+fn a_draft_in_a_new_tab_is_copied_as_it_was_typed(cx: &mut TestAppContext) {
+    use crate::primitives::text_editing::menu_ids;
+    let browser = on(cx, STORED, "field", "toolbar");
+    let page = browser.active();
+    let draft = browser.new_tab(cx, "");
+    browser.typed(cx, READABLE);
+    assert_eq!(field(&browser, cx).0, READABLE);
+    browser.activate_tab(cx, &page);
+    cx.run_until_parked();
+    browser.keys(cx, "cmd-l");
+    browser.keys(cx, "cmd-c");
+    assert_eq!(copied(cx).as_deref(), Some(STORED));
+    browser.keys(cx, "escape");
+    browser.activate_tab(cx, &draft);
+    cx.run_until_parked();
+    assert_eq!(field(&browser, cx).0, READABLE, "the draft is back");
+    pick(&browser, cx, menu_ids::SELECT_ALL);
+    pick(&browser, cx, menu_ids::COPY);
+    assert_eq!(copied(cx).as_deref(), Some(READABLE));
+}
+
 #[test]
 fn saved_passwords_are_found_by_the_name_they_show() {
     use crate::settings::{data::SavedPassword, subpages::PasswordRow};
