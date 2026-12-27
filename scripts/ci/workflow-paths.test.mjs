@@ -5554,7 +5554,7 @@ test("Mobile core seeds an isolated runtime SwiftPM directory on cold and warm c
     sysctl() { echo 4; }
     SCRATCH=.ci
     RUNNER_TEMP=tmp
-    mkdir -p "$SCRATCH/spm-iphone" "$SCRATCH/spm-runtime"
+    mkdir -p "$RUNNER_TEMP" "$SCRATCH/spm-iphone" "$SCRATCH/spm-runtime"
     xcodebuild() { test "$1" = -resolvePackageDependencies; }
     ${prepare}
     test -d tmp/spm-runtime
