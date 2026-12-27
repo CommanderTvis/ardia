@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ardia_state::actions::{Action, GroupPatch, NewTab};
-use ardia_state::groups::{TabGroup, pinned_group_members};
+use ardia_state::groups::pinned_group_members;
 use ardia_state::model::TabPin;
 use ardia_state::sync_engine::IndexSet;
 use ardia_state::sync_engine::scope::{ApplyRecords, ScopeState, SyncRecord};
@@ -378,41 +378,84 @@ fn a_folder_under_an_old_key_reuses_a_folder_only_if_the_one_it_holds_was_remove
 }
 
 #[test]
+fn a_folder_that_moved_into_another_one_was_not_removed() {
+    let (s, id, docs) = one_folder_with_another_key();
+    let page = |group: &str, url: &str| json!({"u": url, "ti": "Page", "pos": "a0", "g": group});
+    let look = |name: &str| json!({"n": name, "pos": "a1"});
+    let arrives = [format!("{PIN_GROUP}{id}"), format!("{PIN_TAB}arrives")];
+    let records = [
+        (format!("{PIN_GROUP}held"), Value::Null),
+        (format!("{PIN_GROUP}outer"), look("Outer")),
+        (
+            format!("{PIN_NEST_GROUP}held"),
+            json!({"n": "Work", "p": "outer", "pos": "a1"}),
+        ),
+        (format!("{PIN_TAB}{docs}"), page("outer", DOCS)),
+        (
+            format!("{PIN_NEST_TAB}{docs}"),
+            json!({"g": "held", "pos": "a0"}),
+        ),
+        (arrives[0].clone(), look("Team")),
+        (arrives[1].clone(), page(id.as_str(), NEWS)),
+    ];
+    let after = synced(&s, &records, &arrives);
+    let names: BTreeSet<&str> = after.groups.values().map(|g| g.name.as_str()).collect();
+    assert!(
+        names.contains("Work") && names.contains("Team"),
+        "{names:?}"
+    );
+    assert_eq!(after.groups[&id].name, "Work");
+}
+
+#[test]
 fn a_folder_under_an_old_key_with_the_same_name_or_a_page_in_common_is_the_same_folder() {
-    for (name, url, nested) in [
-        ("Work", NEWS, false),
-        ("Team", DOCS, false),
-        ("Team", DOCS, true),
-    ] {
+    let cases = [
+        ("Work", NEWS, 0),
+        ("Team", DOCS, 0),
+        ("Team", DOCS, 1),
+        ("Team", DOCS, 2),
+    ];
+    for (name, url, folders) in cases {
         let (s, id, docs) = one_folder_with_another_key();
-        let look = |name: &str| json!({"n": name, "pos": "a1"});
-        let arrives = format!("{PIN_GROUP}{id}");
         let page =
             |group: &str, url: &str| json!({"u": url, "ti": "Page", "pos": "a0", "g": group});
-        let outer = if nested { "outer" } else { id.as_str() };
+        let nested = |name: &str, parent: &str| json!({"n": name, "p": parent, "pos": "a1"});
+        let look = |name: &str| json!({"n": name, "pos": "a1"});
+        let (group, nest) = (
+            |id: &str| format!("{PIN_GROUP}{id}"),
+            |id: &str| format!("{PIN_NEST_GROUP}{id}"),
+        );
         let mut records = vec![
-            (format!("{PIN_GROUP}held"), look("Work")),
+            (group("held"), look("Work")),
             (format!("{PIN_TAB}{docs}"), page("held", DOCS)),
-            (format!("{PIN_TAB}arrives"), page(outer, url)),
         ];
-        if nested {
-            records.push((format!("{PIN_GROUP}outer"), look("Outer")));
-            let inner = json!({"n": name, "p": "outer", "pos": "a1"});
-            records.push((format!("{PIN_NEST_GROUP}{id}"), inner));
-            let member = json!({"g": id.as_str(), "pos": "a0"});
-            records.push((format!("{PIN_NEST_TAB}arrives"), member));
+        let outer = if folders == 0 { id.as_str() } else { "outer" };
+        records.push((format!("{PIN_TAB}arrives"), page(outer, url)));
+        if folders == 0 {
+            records.push((group(id.as_str()), look(name)));
         } else {
-            records.push((arrives, look(name)));
+            let inner = if folders == 1 { id.as_str() } else { "inner" };
+            records.push((group("outer"), look("Outer")));
+            records.push((nest(id.as_str()), nested(name, "outer")));
+            records.push((
+                format!("{PIN_NEST_TAB}arrives"),
+                json!({"g": inner, "pos": "a0"}),
+            ));
+        }
+        if folders == 2 {
+            records.push((nest("inner"), nested("Inner", id.as_str())));
         }
         let changed: Vec<String> = records.iter().skip(2).map(|r| r.0.clone()).collect();
         let after = synced(&s, &records, &changed);
-        let named = |g: &&Arc<TabGroup>| g.name == "Work" || g.name == "Team";
-        let found: Vec<&str> = after
+        let named = after
             .groups
             .values()
-            .filter(named)
-            .map(|g| g.name.as_str())
-            .collect();
-        assert_eq!(found.len(), 1, "{name}, {url}, nested {nested}: {found:?}");
+            .filter(|g| g.name == "Work" || g.name == "Team");
+        let found: Vec<&str> = named.map(|g| g.name.as_str()).collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "{name}, {url}, {folders} folders around: {found:?}"
+        );
     }
 }

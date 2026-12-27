@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ardia_state::actions::same_address;
-use ardia_state::groups::TabGroup;
+use ardia_state::groups::{MAX_GROUP_DEPTH, TabGroup};
 use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::scope::ApplyRecords;
 use ardia_state::tabs::Tab;
@@ -31,8 +31,9 @@ impl<'a> Ids<'a> {
     }
 
     fn was_removed(&self, prefixes: &[&str], key: &str) -> bool {
-        let mut names = prefixes.iter().map(|prefix| format!("{prefix}{key}"));
-        names.any(|name| self.records.known(&name) && !self.visible.contains_key(&name))
+        let names = || prefixes.iter().map(|prefix| format!("{prefix}{key}"));
+        names().any(|name| self.records.known(&name))
+            && !names().any(|name| self.visible.contains_key(&name))
     }
 
     fn arrives_with(&self, prefixes: &[&str], key: &str, field: &str) -> Option<&str> {
@@ -63,16 +64,24 @@ impl<'a> Ids<'a> {
             && !self.shares_a_page(s, held, key)
     }
 
+    fn is_inside(&self, page: &str, folder: &str) -> bool {
+        let parent = |key: &&str| self.arrives_with(&[PIN_NEST_GROUP], key, "p");
+        [PIN_NEST_TAB, PIN_TAB].iter().any(|prefix| {
+            let holder = self.arrives_with(&[prefix], page, "g");
+            let mut holders = std::iter::successors(holder, parent).take(MAX_GROUP_DEPTH + 1);
+            holders.any(|holder| holder == folder)
+        })
+    }
+
     fn shares_a_page(&self, s: &BrowserState, held: &TabGroup, key: &str) -> bool {
         let tabs = held.tab_ids.iter().filter_map(|id| s.tabs.get(id));
         let homes: Vec<&str> = tabs.map(|t| t.pin_home()).collect();
-        let is_inside = |v: &Value| v.get("g").and_then(Value::as_str) == Some(key);
-        let inside = self.visible.iter().filter(|(_, v)| is_inside(v));
-        let mut pages = inside.filter_map(|(name, _)| {
-            let page = name.strip_prefix(PIN_TAB);
-            page.or_else(|| name.strip_prefix(PIN_NEST_TAB))
-        });
-        pages.any(|page| homes.iter().any(|home| self.is_at(page, home)))
+        let pages = self
+            .visible
+            .keys()
+            .filter_map(|name| name.strip_prefix(PIN_TAB));
+        let mut inside = pages.filter(|page| self.is_inside(page, key));
+        inside.any(|page| homes.iter().any(|home| self.is_at(page, home)))
     }
 
     fn local(&mut self, groups: bool, taken: bool, key: &str) -> String {
