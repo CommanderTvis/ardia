@@ -436,11 +436,27 @@ jobs:
             /scripts/ci/
             /scripts/lib/
       - uses: ./.github/actions/tune-runner
-      - name: Pre-boot iOS Simulator
+      - name: Pre-boot iOS Simulators
+        env:
+          RUN_MOBILE_CORE_TESTS: ${{ needs.changes.outputs.mobile_core_changed }}
         run: |
-          device="$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")))')"
-          echo "SIM_DEVICE=$device" >> "$GITHUB_ENV"
-          nohup xcrun simctl boot "$device" >/dev/null 2>&1 </dev/null &
+          set -euo pipefail
+          read -r device type runtime <<< "$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(*next((x["udid"],x["deviceTypeIdentifier"],k) for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")))')"
+          shards=()
+          for shard in 1 2 3; do
+            shards+=("$(xcrun simctl create "Ardia runtime $shard" "$type" "$runtime")")
+          done
+          {
+            echo "SIM_DEVICE=$device"
+            echo "SIM_SHARDS=${shards[*]}"
+          } >> "$GITHUB_ENV"
+          boot=("${shards[@]}")
+          if [ "${RUN_MOBILE_CORE_TESTS:-true}" = true ]; then
+            boot+=("$device")
+          fi
+          for sim in "${boot[@]}"; do
+            nohup xcrun simctl boot "$sim" >/dev/null 2>&1 </dev/null &
+          done
       - id: prebuilt
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -532,55 +548,100 @@ jobs:
           sim_log="$RUNNER_TEMP/sim-tests.log"
           core_log="$RUNNER_TEMP/core-tests.log"
           app_log="$RUNNER_TEMP/app-build.log"
+          timings="$RUNNER_TEMP/phase-timings.log"
+          : >"$timings"
+          SECONDS=0
+          timed() {
+            local name="$1" start="$SECONDS" rc=0
+            shift
+            "$@" || rc=$?
+            echo "$name: $((SECONDS - start))s, from ${start}s to ${SECONDS}s (exit $rc)" >>"$timings"
+            return "$rc"
+          }
           (
             set -euo pipefail
-            trap 'xcrun simctl shutdown "$SIM_DEVICE" >/dev/null 2>&1 || true' EXIT
+            trap 'for sim in "$SIM_DEVICE" $SIM_SHARDS; do xcrun simctl shutdown "$sim" >/dev/null 2>&1 & done; wait' EXIT
             cache=(COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES "COMPILATION_CACHE_CAS_PATH=$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=3G)
             core=(-scheme ArdiaMobileCore -destination "id=$SIM_DEVICE" -derivedDataPath "$RUNNER_TEMP/dd" -jobs "$half" "${cache[@]}")
             runtime=(-scheme ArdiaRuntime SWIFT_SUPPRESS_WARNINGS=NO -destination "id=$SIM_DEVICE" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm-runtime" -derivedDataPath "$RUNNER_TEMP/runtime" -jobs "$half" "${cache[@]}")
+            read -ra sims <<< "$SIM_SHARDS"
+            shards=(
+              "LostStepRecoveryTests OwnClearTests"
+              "StoppedHistoryMoveTests StopBeforeStartTests StoppedRedirectTests"
+            )
+            run_shard() {
+              local shard="$1" sim="$2"
+              shift 2
+              cd apps/iphone/ArdiaRuntime
+              timed "ArdiaRuntime shard $shard simulator boot" xcrun simctl bootstatus "$sim" -b
+              timed "ArdiaRuntime shard $shard tests" xcodebuild test-without-building -xctestrun "$RUNNER_TEMP"/runtime/Build/Products/ArdiaRuntime*.xctestrun -destination "id=$sim" -derivedDataPath "$RUNNER_TEMP/runtime-shard-$shard" "$@"
+            }
             pid_core=""
             if [ "${RUN_MOBILE_CORE_TESTS:-true}" = true ]; then
               (
                 cd packages/mobile-core
-                xcodebuild build-for-testing "${core[@]}"
-                xcrun simctl bootstatus "$SIM_DEVICE" -b
-                xcodebuild test-without-building "${core[@]}"
+                timed "ArdiaMobileCore build" xcodebuild build-for-testing "${core[@]}"
+                timed "ArdiaMobileCore simulator boot" xcrun simctl bootstatus "$SIM_DEVICE" -b
+                timed "ArdiaMobileCore tests" xcodebuild test-without-building "${core[@]}"
               ) >"$core_log" 2>&1 &
               pid_core=$!
             fi
-            rc_runtime=0
-            (cd apps/iphone/ArdiaRuntime && xcodebuild build-for-testing "${runtime[@]}") || rc_runtime=$?
-            rc_core=0
+            rc=0
+            (cd apps/iphone/ArdiaRuntime && timed "ArdiaRuntime build" xcodebuild build-for-testing "${runtime[@]}") || rc=$?
+            if [ "$rc" = 0 ]; then
+              pids=()
+              rest=()
+              for index in "${!shards[@]}"; do
+                only=()
+                for suite in ${shards[$index]}; do
+                  only+=("-only-testing:ArdiaRuntimeTests/$suite")
+                  rest+=("-skip-testing:ArdiaRuntimeTests/$suite")
+                done
+                run_shard "$((index + 1))" "${sims[$index]}" "${only[@]}" >"$RUNNER_TEMP/runtime-$((index + 1)).log" 2>&1 &
+                pids+=("$!")
+              done
+              run_shard 3 "${sims[2]}" "${rest[@]}" >"$RUNNER_TEMP/runtime-3.log" 2>&1 &
+              pids+=("$!")
+              for pid in "${pids[@]}"; do
+                wait "$pid" || rc=$?
+              done
+              declared="$(grep -rhoE --include='*.swift' '@Test\b' apps/iphone/ArdiaRuntime/Tests | wc -l | tr -d ' ')"
+              ran="$(cat "$RUNNER_TEMP"/runtime-[123].log | sed -nE 's/.*Test run with ([0-9]+) tests? in [0-9]+ suites? passed.*/\1/p' | awk '{ sum += $1 } END { print sum + 0 }')"
+              echo "ArdiaRuntime: $ran of $declared tests passed across the simulators"
+              if [ "$ran" != "$declared" ]; then
+                echo "::error::ArdiaRuntime declares $declared tests but $ran passed across the simulators"
+                rc=1
+              fi
+            fi
             if [ -n "$pid_core" ]; then
-              wait "$pid_core" || rc_core=$?
-              cat "$core_log"
+              wait "$pid_core" || rc=$?
             fi
-            if [ "$rc_runtime" != 0 ] || [ "$rc_core" != 0 ]; then
-              exit 1
-            fi
-            xcrun simctl bootstatus "$SIM_DEVICE" -b
-            (
-              cd apps/iphone/ArdiaRuntime
-              xcodebuild test-without-building "${runtime[@]}"
-            )
+            exit "$rc"
           ) >"$sim_log" 2>&1 &
           pid_sim=$!
           (
             set -euo pipefail
-            ARDIA_SKIP_CONTENT_RULES=1 xcodebuild build -project apps/iphone/Ardia.xcodeproj -scheme Ardia SWIFT_SUPPRESS_WARNINGS=NO -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=3G -clonedSourcePackagesDirPath "$SCRATCH/spm" -derivedDataPath "$RUNNER_TEMP/iphone" -jobs "$half" -quiet
+            ARDIA_SKIP_CONTENT_RULES=1 timed "iPhone app build" xcodebuild build -project apps/iphone/Ardia.xcodeproj -scheme Ardia SWIFT_SUPPRESS_WARNINGS=NO -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=3G -clonedSourcePackagesDirPath "$SCRATCH/spm" -derivedDataPath "$RUNNER_TEMP/iphone" -jobs "$half" -quiet
           ) >"$app_log" 2>&1 &
           pid_app=$!
           rc_sim=0
           wait "$pid_sim" || rc_sim=$?
           rc_app=0
           wait "$pid_app" || rc_app=$?
-          echo "::group::Swift package tests on a simulator (exit $rc_sim)"
-          if [ "$rc_sim" = 0 ]; then
-            tail -80 "$sim_log"
-          else
-            grep -nE '✘|recorded an issue' "$sim_log" || true
-            tail -200 "$sim_log"
-          fi
+          echo "::group::Phase timings"
+          cat "$timings"
+          echo "::endgroup::"
+          echo "::group::Swift package tests on simulators (exit $rc_sim)"
+          for log in "$core_log" "$RUNNER_TEMP"/runtime-[123].log "$sim_log"; do
+            [ -f "$log" ] || continue
+            echo "== ${log##*/}"
+            if [ "$rc_sim" = 0 ]; then
+              grep -E 'Suite .* passed after|Test run with|tests passed across' "$log" || true
+            else
+              grep -nE '✘|recorded an issue|::error::' "$log" || true
+              tail -100 "$log"
+            fi
+          done
           echo "::endgroup::"
           echo "::group::iPhone app build (exit $rc_app)"
           cat "$app_log"
