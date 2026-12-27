@@ -20,6 +20,7 @@
 
 #include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
+#include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "chrome/browser/ardia/ac_load_signals.h"
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/desktop/ac_desktop_clipboard.h"
@@ -27,6 +28,7 @@
 #include "ardia/desktop/ac_desktop_engine_ops.h"
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
+#include "ardia/desktop/ac_desktop_extension_windows.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_link_to_copy.h"
 #include "ardia/desktop/ac_desktop_swipe_back.h"
@@ -43,7 +45,6 @@
 #include "ardia/linux/ac_linux_component_extension_policy.h"
 #include "ardia/linux/ac_linux_extension_keybindings.h"
 #include "ardia/linux/ac_linux_extension_service.h"
-#include "ardia/linux/ac_linux_extension_windows.h"
 #include "ardia/linux/ac_linux_extensions.h"
 #include "ardia/linux/ac_linux_fd_watch.h"
 #include "ardia/linux/ac_linux_hosted_frame_view.h"
@@ -183,6 +184,7 @@
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/compositor/compositor.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/event_handler.h"
@@ -205,8 +207,6 @@ extern bool (*g_ardia_linux_defer_quit)();
 extern const char* (*g_ardia_linux_window_class)(const BrowserWindowInterface*);
 extern bool (*g_ardia_linux_automation_window)(const BrowserWindowInterface*);
 extern int (*g_ardia_linux_tab_shown)(content::WebContents*);
-extern bool (*g_ardia_show_tab_for_extension)(content::WebContents*,
-                                              base::OnceClosure);
 extern bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*,
                                                bool activate);
 
@@ -534,7 +534,7 @@ class PageShortcutHandler : public ui::EventHandler {
 
 class LinuxAppHost : public BrowserCollectionObserver,
                      public TabStripModelObserver,
-                     public linux_app::ExtensionWindowsDelegate {
+                     public ardia::desktop::DesktopExtensionWindowsDelegate {
  public:
   LinuxAppHost() = default;
   LinuxAppHost(const LinuxAppHost&) = delete;
@@ -595,6 +595,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return found == hosted_.end() ? 0 : found->second.parent;
   }
 
+  std::string KeyShownIn(const BrowserWindowInterface* browser) const override {
+    auto found = hosted_.find(
+        const_cast<Browser*>(static_cast<const Browser*>(browser)));
+    return found == hosted_.end() ? std::string() : found->second.shown;
+  }
+
   content::WebContents* TabWithKey(const std::string& key) const override {
     return FindTab(key);
   }
@@ -611,6 +617,14 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::optional<std::string> DesktopNameOf(Profile* profile) const override {
     return ardia::desktop::DesktopPrivateSessions::Get()->NameForOffer(
         profile, DesktopNameOfProfile(profile));
+  }
+
+  gfx::Rect WindowBounds(uint64_t app_window,
+                         const gfx::Size& described) const override {
+    if (!IsRunningOnWayland()) {
+      return linux_app::X11WindowBoundsInScreen(app_window);
+    }
+    return gfx::Rect(linux_app::WaylandSizeInDip(described));
   }
 
   void EmitToApp(std::string_view topic, base::DictValue payload) override {
@@ -650,10 +664,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return TheHost().IsAutomationBrowser(browser);
     };
     g_ardia_linux_tab_shown = &AppTabShownForAutoPictureInPicture;
-    g_ardia_show_tab_for_extension = [](content::WebContents* contents,
-                                        base::OnceClosure shown) {
-      return TheHost().ShowTabForExtension(contents, std::move(shown));
-    };
+    extension_windows_.TakeActivations();
     g_ardia_keeps_window_without_tabs = [](const BrowserWindowInterface* browser) {
       return TheHost().KeepsBrowser(browser);
     };
@@ -762,6 +773,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return true;
     }
 
+    ardia::SetCliVisibleHoldObserver(&LinuxAppHost::OnCliHoldChanged);
     TheLifecycle().FinishStart(true);
     WatchPageShortcuts(true);
     if (event_sink_ && ardia::LinuxOpenUrlsPending() && ui_task_runner_) {
@@ -788,6 +800,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       CallIntoApp(stop_fn_);
     }
     TheLifecycle().FinishStop();
+    ardia::SetCliVisibleHoldObserver(nullptr);
     InstallWaylandHooks(WaylandHooks());
     page_watch_.reset();
     page_notices_.Clear();
@@ -810,7 +823,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
     g_ardia_linux_tab_shown = nullptr;
-    g_ardia_show_tab_for_extension = nullptr;
     g_ardia_linux_present_companion = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
   }
@@ -833,12 +845,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopWatchingBrowsers() {
-    extension_tab_wanted_.clear();
-    for (auto& [id, waiting] : std::exchange(extension_tab_shows_, {})) {
-      if (waiting.second) {
-        std::move(waiting.second).Run();
-      }
-    }
+    extension_windows_.StopActivations();
     TabStripModelObserver::StopObservingAll(this);
     for (const auto& [browser, hosted] : hosted_) {
       if (TabStripModel* model = browser->GetTabStripModel()) {
@@ -1682,6 +1689,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::string shown;
     FrameRect place;
     bool app_owned_placement = false;
+    bool drawn_for_cli_hold = false;
     bool shaped = false;
     uint64_t placement_window = 0;
     std::optional<PagePlacement> placement;
@@ -1896,6 +1904,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
     TheLifecycle().FinishStop();
+    ardia::SetCliVisibleHoldObserver(nullptr);
     ardia::desktop::UninstallDesktopExtensionInstallPrompt();
     ardia::desktop::UninstallDesktopExtensionSidePanel();
     DetachAllWindows();
@@ -1905,7 +1914,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
     g_ardia_linux_tab_shown = nullptr;
-    g_ardia_show_tab_for_extension = nullptr;
     g_ardia_linux_present_companion = nullptr;
     if (!ui_task_runner_) {
       keep_alive_.reset();
@@ -2121,77 +2129,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return ardia::desktop::DesktopHostCore::BrowserOf(contents);
   }
 
-  const std::string& ExtensionTabWanted(const HostedBrowser& hosted) const {
-    auto latest = extension_tab_wanted_.find(hosted.parent);
-    auto pending = latest == extension_tab_wanted_.end()
-                       ? extension_tab_shows_.end()
-                       : extension_tab_shows_.find(latest->second);
-    return pending == extension_tab_shows_.end() ? hosted.shown
-                                                 : pending->second.first;
-  }
-
-  bool ShowTabForExtension(content::WebContents* contents,
-                           base::OnceClosure shown) {
-    AppTabObserver* observer =
-        contents ? AppTabObserver::FromWebContents(contents) : nullptr;
-    Browser* browser = contents ? BrowserOf(contents) : nullptr;
-    auto found = browser ? hosted_.find(browser) : hosted_.end();
-    if (!observer || observer->key().empty() || found == hosted_.end() ||
-        !ui_task_runner_) {
-      return false;
-    }
-    const std::string key = observer->key();
-    const bool pending = ExtensionTabWanted(found->second) == key;
-    if (pending && found->second.shown == key) {
-      return false;
-    }
-    const uint64_t id = ++last_extension_tab_show_;
-    extension_tab_shows_.emplace(id, std::make_pair(key, std::move(shown)));
-    extension_tab_wanted_[found->second.parent] = id;
-    if (!pending) {
-      Emit("bridge", base::DictValue()
-                         .Set("event", "activation")
-                         .Set("key", key)
-                         .Set("reason", "extension"));
-    }
-    ui_task_runner_->PostDelayedTask(
-        FROM_HERE,
-        base::BindOnce(&LinuxAppHost::ExpireExtensionTabShow,
-                       weak_factory_.GetWeakPtr(), id),
-        base::Seconds(1));
-    return true;
-  }
-
-  void ExpireExtensionTabShow(uint64_t id) {
-    auto found = extension_tab_shows_.find(id);
-    if (found == extension_tab_shows_.end()) {
-      return;
-    }
-    base::OnceClosure shown = std::move(found->second.second);
-    extension_tab_shows_.erase(found);
-    if (shown) {
-      std::move(shown).Run();
-    }
-  }
-
-  void FinishExtensionTabShows(const std::string& key) {
-    std::vector<base::OnceClosure> waiting;
-    for (auto it = extension_tab_shows_.begin();
-         it != extension_tab_shows_.end();) {
-      if (it->second.first == key) {
-        waiting.push_back(std::move(it->second.second));
-        it = extension_tab_shows_.erase(it);
-      } else {
-        ++it;
-      }
-    }
-    for (base::OnceClosure& shown : waiting) {
-      if (shown) {
-        std::move(shown).Run();
-      }
-    }
-  }
-
   Browser* OwnerOf(const TabStripModel* model) const {
     for (const auto& [browser, hosted] : hosted_) {
       if (browser->GetTabStripModel() == model) {
@@ -2294,6 +2231,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         }
       }
       current->second.parent = parent;
+      SyncCliHoldOf(from);
       extension_windows_.MembershipChanged();
       return true;
     }
@@ -2321,6 +2259,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       hosted_[target].profile_name = source_profile_name;
     }
     hosted_[target].owner_key = key;
+    SyncCliHoldOf(target);
     return true;
   }
 
@@ -2371,6 +2310,67 @@ class LinuxAppHost : public BrowserCollectionObserver,
                 : nullptr;
   }
 
+  static void OnCliHoldChanged(content::WebContents* contents, bool) {
+    TheHost().SyncCliHoldOf(TheHost().BrowserOf(contents));
+  }
+
+  void SyncCliHoldOf(Browser* browser) {
+    auto found =
+        browser && !library_stopped_ ? hosted_.find(browser) : hosted_.end();
+    if (found != hosted_.end() && browser->GetTabStripModel()->count() > 0) {
+      SyncCliHold(browser, found->second);
+    }
+  }
+
+  static bool HeldByCli(Browser* browser) {
+    TabStripModel* model = browser->GetTabStripModel();
+    for (int index = 0; index < model->count(); ++index) {
+      if (ardia::HasOwnVisibleCapture(model->GetWebContentsAt(index))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool AttachedToApp(Browser* browser) const {
+    const uint64_t surface = static_cast<uint64_t>(
+        reinterpret_cast<uintptr_t>(WaylandPageSurfaceOf(browser)));
+    return surface != 0 && app_attached_pages_.contains(surface);
+  }
+
+  void SyncCliHold(Browser* browser, HostedBrowser& hosted) {
+    views::DesktopWindowTreeHostPlatform* page = PageWindowHost(browser);
+    if (!page || !page->compositor() || !hosted.shown.empty()) {
+      return;
+    }
+    const bool wayland = IsRunningOnWayland();
+    if (HeldByCli(browser)) {
+      if (wayland && AttachedToApp(browser)) {
+        return;
+      }
+      page->SetPagePaused(false);
+      if (wayland && !browser->GetWindow()->IsVisible()) {
+        hosted.drawn_for_cli_hold = true;
+        browser->GetWindow()->ShowInactive();
+      }
+      if (!page->compositor()->IsVisible()) {
+        hosted.drawn_for_cli_hold = true;
+        page->compositor()->SetVisible(true);
+        page->compositor()->ScheduleFullRedraw();
+      }
+      return;
+    }
+    if (std::exchange(hosted.drawn_for_cli_hold, false)) {
+      if (wayland) {
+        browser->GetWindow()->Hide();
+      } else {
+        page->compositor()->SetVisible(false);
+      }
+    } else if (hosted.app_owned_placement) {
+      page->SetPagePaused(true);
+    }
+  }
+
   void NoteShownTabLeft(Browser* browser, content::WebContents* shown) {
     extension_windows_.TabHidden(shown);
     NoteTabShownByHost(shown, false);
@@ -2416,11 +2416,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ++hosted.focus_generation;
     if (IsRunningOnWayland()) {
       HideWaylandPage(browser, !hosted.app_owned_placement || reparent_to_root);
-      return;
-    }
-    const uint32_t xid = X11WindowOf(browser);
-    if (xid != 0 && (!hosted.app_owned_placement || reparent_to_root)) {
+    } else if (const uint32_t xid = X11WindowOf(browser);
+               xid != 0 && (!hosted.app_owned_placement || reparent_to_root)) {
       HideX11PageWindow(xid, reparent_to_root);
+    }
+    if (!reparent_to_root) {
+      SyncCliHold(browser, hosted);
     }
   }
 
@@ -2716,6 +2717,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     hosted.shown = key;
+    hosted.drawn_for_cli_hold = false;
     performance_manager::PageLiveStateDecorator::SetIsActiveTab(contents, true);
     NoteTabInShownSlot(contents);
     const bool was_left = ShownByHost(contents) == false;
@@ -2726,7 +2728,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     NoteAppTabReturnedForAutoPictureInPicture(contents, was_left);
     extension_windows_.TabShown(parent, contents);
-    FinishExtensionTabShows(key);
+    extension_windows_.TabPlaced(key);
     return OkDict();
   }
 
@@ -2843,6 +2845,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         found->second.window == attachment.window &&
         found->second.generation == attachment.generation) {
       app_attached_pages_.erase(found);
+      SyncCliHoldOf(HostedBrowserWithSurface(*view));
     }
   }
 
@@ -2912,12 +2915,16 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hosted.corners = PageCornersArg(args, *placement);
     hosted.placement_seq = seq;
     hosted.placement_shown_now = shown_now;
-    if (!WaylandPageAttachedTo(browser, window_handle)) {
+    ui::BaseWindow* window = browser->GetWindow();
+    const bool attached = WaylandPageAttachedTo(browser, window_handle);
+    if (!attached && !(window && window->IsVisible())) {
       return ErrorDict("the page is not attached to this window yet");
     }
-    return ApplyPlacement(browser, hosted, window_handle)
-               ? OkDict()
-               : ErrorDict("the page could not be placed");
+    const bool placed = ApplyPlacement(browser, hosted, window_handle);
+    if (!attached) {
+      return ErrorDict("the page has its size but is not attached to this window yet");
+    }
+    return placed ? OkDict() : ErrorDict("the page could not be placed");
   }
 
   bool ApplyPlacement(Browser* browser,
@@ -3002,7 +3009,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     result.Set("launchArgs", LaunchArgsList());
     result.Set("keepAlive", keep_alive_ != nullptr);
     base::ListValue capabilities;
-    capabilities.Append(linux_app::kExtensionWindowsCapability);
+    capabilities.Append(ardia::desktop::kExtensionWindowsCapability);
     if (LinuxPrivateClipboard()) {
       capabilities.Append("ArdiaShell.privateClipboard");
     }
@@ -3898,6 +3905,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (change.type() == TabStripModelChange::kReplaced) {
       const auto* replace = change.GetReplace();
       ReplaceTabContents(browser, replace->old_contents, replace->new_contents);
+      SyncCliHoldOf(browser);
       return;
     }
     if (change.type() == TabStripModelChange::kInserted) {
@@ -3931,6 +3939,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
                 }
               },
               base::Unretained(this)));
+      SyncCliHoldOf(browser);
     }
   }
 
@@ -3986,7 +3995,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   ardia::desktop::DesktopHostCore core_;
   std::map<Profile*, std::string> profile_names_;
   std::map<uint64_t, std::string> keyboard_wanted_;
-  linux_app::ExtensionWindows extension_windows_{*this};
+  ardia::desktop::DesktopExtensionWindows extension_windows_{*this};
   PageShortcutHandler page_shortcuts_;
   bool page_shortcuts_watched_ = false;
   std::optional<AppReply> page_watch_;
@@ -3997,10 +4006,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
   };
   std::map<uint64_t, AppAttachment> app_attached_pages_;
   linux_app::WantedKeyboardPages wanted_keyboard_pages_;
-  std::map<uint64_t, std::pair<std::string, base::OnceClosure>>
-      extension_tab_shows_;
-  uint64_t last_extension_tab_show_ = 0;
-  std::map<uint64_t, uint64_t> extension_tab_wanted_;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browser_observation_{this};
   base::WeakPtrFactory<LinuxAppHost> weak_factory_{this};

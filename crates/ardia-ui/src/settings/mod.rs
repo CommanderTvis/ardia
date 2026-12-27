@@ -358,6 +358,7 @@ impl SettingsWindowView {
                 } else {
                     this.refresh_system(cx);
                     this.dns_action("read", cx);
+                    this.recheck(this.sub.detail.as_ref());
                 }
                 this.sync(Topics::ALL, window, cx)
             }),
