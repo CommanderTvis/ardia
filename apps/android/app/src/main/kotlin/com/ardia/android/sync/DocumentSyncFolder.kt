@@ -26,7 +26,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 class DocumentSyncFolder(
@@ -168,16 +167,16 @@ class DocumentSyncFolder(
             listings.remove(parentPath)
             throw IOException("the folder named the file differently")
         }
-        val keeps = AtomicBoolean()
+        val handover = AtomicReference(Handover.Writing)
         try {
-            writeDocument(target.id, bytes) { keeps.set(true) }
+            writeDocument(target.id, bytes) { handover.compareAndSet(Handover.Writing, Handover.Kept) }
             awaitTaken(target.id, bytes.size.toLong())
             prove(target.id, bytes)
         } catch (broken: Altered) {
-            keeps.set(false)
+            handover.set(Handover.Writing)
             throw broken
         } finally {
-            if (!keeps.get()) discard(document(target.id))
+            if (handover.compareAndSet(Handover.Writing, Handover.Discarded)) discard(document(target.id))
             listings.remove(parentPath)
         }
     }
@@ -204,11 +203,14 @@ class DocumentSyncFolder(
                 throw late
             } catch (stopped: Stopped) {
                 throw stopped
+            } catch (large: TooLarge) {
+                altered = true
+                null
             } catch (unreadable: IOException) {
                 null
             }
             if (stored != null && stored.contentEquals(bytes)) return
-            altered = stored != null
+            if (stored != null) altered = true
             if (wait < 0) break
             if (cancelled) throw Stopped()
             pause(wait)
@@ -349,16 +351,17 @@ class DocumentSyncFolder(
         ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { readUpTo(it, limit) }
     }
 
-    private fun writeDocument(id: String, bytes: ByteArray, written: () -> Unit = {}) {
+    private fun writeDocument(id: String, bytes: ByteArray, handOver: () -> Boolean = { true }) {
         timed<Unit>(stoppable = false) { signal ->
             val descriptor = resolver.openFileDescriptor(document(id), "wt", signal) ?: throw FileNotFoundException(id)
             descriptor.use {
-                FileOutputStream(it.fileDescriptor).let { out ->
-                    out.write(bytes)
-                    out.flush()
-                    written()
-                    runCatching { it.fileDescriptor.sync() }
+                try {
+                    FileOutputStream(it.fileDescriptor).write(bytes)
+                } catch (failed: IOException) {
+                    it.closeWithError(UNFINISHED)
+                    throw failed
                 }
+                if (handOver()) runCatching { it.fileDescriptor.sync() } else it.closeWithError(UNFINISHED)
             }
         }
     }
@@ -483,6 +486,8 @@ class DocumentSyncFolder(
         val pending: Boolean,
     )
 
+    private enum class Handover { Writing, Kept, Discarded }
+
     private class Late : IOException("the sync folder didn't answer in time")
     private class Stopped : IOException("the sync was stopped")
     private class NotProven : IOException("the folder couldn't read back what it was given")
@@ -497,6 +502,7 @@ class DocumentSyncFolder(
         const val DEVICE_STORAGE = "com.android.externalstorage.documents"
         private const val TAG = "ArdiaSync"
         const val DEFAULT_TIMEOUT_MS = 20_000L
+        private const val UNFINISHED = "unfinished"
         private const val CLEANUP_TIMEOUT_MS = 5_000L
         const val STAGING_SUFFIX = ".ardia-partial"
         const val SEALED_MIME = "application/octet-stream"

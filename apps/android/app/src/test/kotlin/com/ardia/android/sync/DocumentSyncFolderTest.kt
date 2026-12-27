@@ -52,6 +52,17 @@ class DocumentSyncFolderTest {
         return DocumentSyncFolder(RuntimeEnvironment.getApplication().contentResolver, SyncFolderPlace(tree, null, "Sync"), timeoutMs, pause = {})
     }
 
+    private fun awaitThroughInterrupts(latch: CountDownLatch) {
+        while (true) {
+            try {
+                assertTrue(latch.await(30, TimeUnit.SECONDS))
+                return
+            } catch (interrupted: InterruptedException) {
+                continue
+            }
+        }
+    }
+
     private fun awaitWorkers() {
         val until = System.nanoTime() + 10_000_000_000
         while (System.nanoTime() < until) {
@@ -190,22 +201,53 @@ class DocumentSyncFolderTest {
     @Test
     fun aFolderThatIsSlowToTakeTheFileKeepsIt() {
         val taken = CountDownLatch(1)
-        val cloud = cloud(notedAfter = 1, uploadedAfter = 1).apply { closing = { taken.await(30, TimeUnit.SECONDS) } }
+        val cloud = cloud(notedAfter = 1, uploadedAfter = 1).apply { closing = { awaitThroughInterrupts(taken) } }
         val folder = folder(NEXTCLOUD, cloud, timeoutMs = 2_000)
         assertThrows(SyncFolderException.TimedOut::class.java) { folder.write("scope.nns", sealed) }
         taken.countDown()
         awaitWorkers()
         cloud.finish()
-        assertFalse(cloud.removedDuringUpload)
+        assertEquals(0, cloud.removals)
         assertArrayEquals(sealed, cloud.server["scope.nns"])
     }
 
     @Test
-    fun aFileThatComesBackChangedIsRemoved() {
-        val cloud = cloud(notedAfter = 1, uploadedAfter = 2).apply { reading = { file -> file.also { it.writeBytes(byteArrayOf(1, 2, 3)) } } }
+    fun aWriteThatOutlastsItsTimeIsNotHandedOver() {
+        val opened = CountDownLatch(1)
+        val cloud = cloud(notedAfter = 1, uploadedAfter = 1).apply { opening = { awaitThroughInterrupts(opened) } }
+        val folder = folder(NEXTCLOUD, cloud, timeoutMs = 2_000)
+        assertThrows(SyncFolderException.TimedOut::class.java) { folder.write("scope.nns", sealed) }
+        opened.countDown()
+        awaitWorkers()
+        cloud.finish()
+        assertEquals(1, cloud.removals)
+        assertTrue(cloud.server.isEmpty())
+    }
+
+    @Test
+    fun aWriteThatFailsHalfwayIsNotHandedOver() {
+        val cloud = cloud(notedAfter = 1, uploadedAfter = 1).apply { failsToWrite = true }
         val folder = folder(NEXTCLOUD, cloud)
         assertThrows(SyncFolderException.Unavailable::class.java) { folder.write("scope.nns", sealed) }
+        cloud.finish()
         assertTrue(cloud.server.isEmpty())
+    }
+
+    @Test
+    fun aFileThatComesBackChangedIsRemoved() {
+        val changes = listOf<(Int, File) -> File>(
+            { _, file -> file.also { it.writeBytes(byteArrayOf(1, 2, 3)) } },
+            { _, file -> file.also { it.appendBytes(byteArrayOf(1, 2, 3)) } },
+            { read, file -> if (read == 1) file.also { it.writeBytes(byteArrayOf(1, 2, 3)) } else throw FileNotFoundException("offline") },
+        )
+        for ((case, change) in changes.withIndex()) {
+            var reads = 0
+            val cloud = cloud(notedAfter = 1, uploadedAfter = 2).apply { reading = { change(++reads, it) } }
+            val folder = folder(NEXTCLOUD, cloud)
+            assertThrows("$case", SyncFolderException.Unavailable::class.java) { folder.write("scope.nns", sealed) }
+            assertTrue("$case", cloud.server.isEmpty())
+            cloud.device.listFiles()?.forEach { it.delete() }
+        }
     }
 
     @Test
@@ -240,6 +282,9 @@ class UploadingFolder : DocumentsProvider() {
         var readTooEarly = false
         var reading: (File) -> File = { it }
         var closing: () -> Unit = {}
+        var opening: () -> Unit = {}
+        var failsToWrite = false
+        var removals = 0
         var creating: () -> Unit = {}
         var keepsRemoved = false
         var removedDuringUpload = false
@@ -251,7 +296,7 @@ class UploadingFolder : DocumentsProvider() {
         private var next = 100
         private var writing: Writing? = null
 
-        private class Writing(val id: String, val name: String, val file: File, var calls: Int = 0, var noted: Boolean = false)
+        private class Writing(val id: String, val name: String, val file: File, var calls: Int = 0, var noted: Boolean = false, var closed: Boolean = false)
 
         fun local(name: String) = File(device, name)
 
@@ -276,6 +321,17 @@ class UploadingFolder : DocumentsProvider() {
             val current = writing ?: return
             note(current)
             upload(current)
+        }
+
+        @Synchronized
+        fun closed() {
+            writing?.closed = true
+        }
+
+        @Synchronized
+        fun abandoned() {
+            writing?.file?.delete()
+            writing = null
         }
 
         private fun note(current: Writing) {
@@ -337,7 +393,8 @@ class UploadingFolder : DocumentsProvider() {
 
         @Synchronized
         fun delete(id: String) {
-            if (writing?.id == id) removedDuringUpload = true
+            removals++
+            if (writing?.let { it.id == id && it.closed } == true) removedDuringUpload = true
             server.remove(names.remove(id) ?: throw FileNotFoundException(id))
             kept.remove(id)?.delete()
         }
@@ -382,10 +439,19 @@ class UploadingFolder : DocumentsProvider() {
         return if (mode == "r") {
             ParcelFileDescriptor.open(cloud.reading(cloud.openToRead(documentId)), ParcelFileDescriptor.MODE_READ_ONLY)
         } else {
-            val opened = ParcelFileDescriptor.open(cloud.openToWrite(documentId), ParcelFileDescriptor.parseMode(mode))
+            val file = cloud.openToWrite(documentId)
+            cloud.opening()
+            val opened = ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
+            if (cloud.failsToWrite) opened.close()
             object : ParcelFileDescriptor(opened) {
                 override fun close() {
                     cloud.closing()
+                    super.close()
+                    cloud.closed()
+                }
+
+                override fun closeWithError(message: String) {
+                    cloud.abandoned()
                     super.close()
                 }
             }
