@@ -1,0 +1,150 @@
+import { spawnSync } from "node:child_process";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { build, counted, grouped, testRuns } from "./state-hunt.mjs";
+
+const TESTS = "crates/ardia-state/tests/integration/action_sequences.rs";
+const VERDICTS = [
+  ["new", "fail only here"],
+  ["changed", "fail in another way here"],
+  ["fixed", "fixed here"],
+  ["same", "fail the same way in both"],
+  ["fine", "fail in neither"],
+];
+
+export function savedInputs(text) {
+  const inputs = text.split(/\r?\n/).map((line) => /vec!\[.*\]\s*$/.exec(line)?.[0].trim());
+  return [...new Set(inputs.filter(Boolean))];
+}
+
+const testName = (commit, at) => `state_hunt_replay_${commit.slice(0, 11)}_${at}`;
+
+export function replayTests(inputs, commit) {
+  const tests = inputs.map(
+    (input, at) => `
+#[test]
+fn ${testName(commit, at)}() {
+    #[allow(unused_imports)]
+    use Lane::*;
+    use Op::*;
+    let ops: Vec<Op> = ${input};
+    state_hunt_replay(&ops);
+}
+`,
+  );
+  return `
+fn state_hunt_replay(ops: &[Op]) {
+    let said = match std::panic::catch_unwind(|| keeps_the_state_consistent(ops)) {
+        Ok(Ok(())) => return,
+        Ok(Err(failed)) => failed.to_string().trim_start_matches("Case failed: ").to_owned(),
+        Err(panic) => panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+            .unwrap_or_default(),
+    };
+    println!("Test failed: {said}\\nminimal failing input: ops = []\\n\\tsuccesses: 0");
+    panic!("the replay failed");
+}
+${tests.join("")}`;
+}
+
+const withoutPlace = (message) => message.replace(/ at \S+\.rs:\d+\.?$/, "");
+
+export function verdictOf(before, here) {
+  if (!before) return here ? "new" : "fine";
+  if (!here) return "fixed";
+  return withoutPlace(before.message) === withoutPlace(here.message) ? "same" : "changed";
+}
+
+function git(root, args, env = {}) {
+  const run = spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, ...env } });
+  if (run.status !== 0) throw new Error(`git ${args[0]} failed: ${(run.stderr || run.error?.message || "").trim()}`);
+  return run.stdout.trim();
+}
+
+function commitOf(root, ref) {
+  const known = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: root, encoding: "utf8" });
+  if (known.status === 0) return known.stdout.trim();
+  if (!process.env.GITHUB_ACTIONS) throw new Error(`${ref} isn't a commit in this checkout`);
+  const fetched = spawnSync(join(root, "scripts/lib/git-fetch"), ["-C", root, "-q", "--depth", "1", "origin", ref], { stdio: ["ignore", "inherit", "inherit"] });
+  if (fetched.status !== 0) throw new Error(`${ref} couldn't be fetched; name it by its full commit id`);
+  return git(root, ["rev-parse", "FETCH_HEAD"]);
+}
+
+function checkoutAsCommit(root, scratch) {
+  const env = { GIT_INDEX_FILE: join(scratch, "index") };
+  git(root, ["read-tree", "HEAD"], env);
+  git(root, ["add", "--all"], env);
+  const person = { GIT_AUTHOR_NAME: "state-hunt", GIT_AUTHOR_EMAIL: "state-hunt@localhost", GIT_COMMITTER_NAME: "state-hunt", GIT_COMMITTER_EMAIL: "state-hunt@localhost" };
+  return git(root, ["commit-tree", "-p", "HEAD", "-m", "state-hunt replay", git(root, ["write-tree"], env)], person);
+}
+
+async function replayAt(tree, commit, inputs, { jobs, targetDir }) {
+  git(tree, ["checkout", "--quiet", "--force", "--detach", commit]);
+  appendFileSync(join(tree, TESTS), replayTests(inputs, commit));
+  const exe = build(tree, targetDir);
+  if (!exe) return null;
+  const tests = testRuns(exe, { cwd: join(tree, "crates/ardia-state"), cases: 1 });
+  const found = Array(inputs.length);
+  let next = 0;
+  let broken = null;
+  const worker = async () => {
+    while (!broken && next < inputs.length) {
+      const at = next++;
+      const run = await tests.start(`action_sequences::${testName(commit, at)}`, "--exact").catch((error) => {
+        broken ??= error;
+        tests.callOff();
+      });
+      if (run?.missing) broken ??= new Error(`the replay of input ${at + 1} isn't in the test program, which is from another build`);
+      found[at] = run?.failure ?? null;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(jobs, inputs.length) }, worker));
+  if (broken) throw broken;
+  return found;
+}
+
+function report(title, failures, show) {
+  if (!failures.length) return;
+  console.log(`\n${String(failures.length).padStart(5)}  ${title}`);
+  for (const { kind, found } of grouped(failures)) {
+    console.log(`       ${found.length}x ${kind}`);
+    for (const { input } of found.slice(0, show)) console.log(`          ${input}`);
+  }
+}
+
+export async function replay(root, { list, before, jobs, show, out }) {
+  const inputs = savedInputs(readFileSync(resolve(list), "utf8"));
+  if (!inputs.length) throw new Error(`${list} has no input: a line that ends in vec![…]`);
+  const scratch = mkdtempSync(join(tmpdir(), "state-hunt-replay-"));
+  const tree = join(scratch, "tree");
+  try {
+    const sides = [["here", checkoutAsCommit(root, scratch)]];
+    if (before) sides.unshift(["before", commitOf(root, before)]);
+    git(root, ["worktree", "add", "--quiet", "--detach", "--no-checkout", tree, sides[0][1]]);
+    const found = {};
+    for (const [side, commit] of sides) {
+      console.log(`state-hunt: replaying ${counted(inputs.length, "input")} ${side === "here" ? "here" : `at ${commit.slice(0, 11)}`}`);
+      found[side] = await replayAt(tree, commit, inputs, { jobs, targetDir: join(out, "build") });
+      if (!found[side]) throw new Error(side === "here" ? "the inputs didn't build here" : `the inputs didn't build at ${before}, which may be older than a step they use`);
+    }
+    const named = (failure, at) => failure && { ...failure, input: inputs[at] };
+    if (!before) {
+      const failing = found.here.map(named).filter(Boolean);
+      console.log(`\nstate-hunt: ${failing.length} of ${counted(inputs.length, "input")} fail here`);
+      return report("fail here", failing, show);
+    }
+    const verdicts = inputs.map((_, at) => verdictOf(found.before[at], found.here[at]));
+    const count = (verdict) => verdicts.filter((one) => one === verdict).length;
+    console.log(`\nstate-hunt: ${counted(inputs.length, "input")}: ${VERDICTS.map(([verdict, said]) => `${count(verdict)} ${said}`).join(", ")}`);
+    for (const [verdict, said] of VERDICTS) {
+      const failures = inputs.map((_, at) => verdicts[at] === verdict && named(found.here[at] ?? found.before[at], at));
+      report(said, failures.filter(Boolean), verdict === "same" ? 0 : show);
+    }
+  } finally {
+    spawnSync("git", ["worktree", "remove", "--force", tree], { cwd: root });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}

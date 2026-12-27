@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 const HELP = `Runs a random state test of crates/ardia-state for minutes instead of seconds, and groups what fails by kind.
 
   scripts/agent/state-hunt [--seconds 540] [--cases 1500] [--jobs <cores>] [--show 3] [--test NAME] [--out DIR]
+  scripts/agent/state-hunt --replay LIST [--before COMMIT] [--jobs <cores>] [--show 3]
 
 It uses every core, so run it on CI: its 8 cores try about 2.5 million sequences in 9 minutes.
 
@@ -23,7 +24,18 @@ It uses every core, so run it on CI: its 8 cores try about 2.5 million sequences
 
 A kind is the message without its ids, addresses and numbers. An input is printed as Rust for a test in
 crates/ardia-state/tests/integration/action_sequences.rs. main fails in known ways too, so compare the kinds
-with a hunt on main. Exits 0 when the hunt ran, whatever it found, and 1 when the test didn't build or didn't run.`;
+with a hunt on main.
+
+To see what a change fixes, replay the inputs that earlier hunts saved. Two hunts draw different sequences, so a rare
+kind can be missing by chance. A replay takes 2 to 3 minutes:
+
+  scripts/agent/run --ci --runner ubuntu -- scripts/agent/state-hunt --replay LIST --before $(git merge-base HEAD origin/main)
+
+  --replay LIST    run every input in LIST once more: a failures.txt, or any text with inputs at the end of its lines, such
+                   as what a hunt printed. Keep it where git doesn't ignore it, or scripts/agent/run leaves it out
+  --before COMMIT  replay at this commit too, and say which inputs are fixed, fail the same way or fail only here
+
+Exits 0 when the hunt ran, whatever it found, and 1 when the test didn't build or didn't run.`;
 
 const RUN_LIMIT_MS = 600_000;
 const TEST_FAILED = "exited with code 101";
@@ -101,9 +113,9 @@ export function grouped(failures) {
     .sort((a, b) => b.found.length - a.found.length || a.kind.localeCompare(b.kind));
 }
 
-function build(root) {
+export function build(root, targetDir) {
   const args = ["test", "--locked", "-p", "ardia-state", "--test", "integration", "--no-run", "--message-format=json"];
-  const env = { ...process.env, CARGO_PROFILE_TEST_OPT_LEVEL: "2", CARGO_PROFILE_DEV_OPT_LEVEL: "2" };
+  const env = { ...process.env, CARGO_PROFILE_TEST_OPT_LEVEL: "2", CARGO_PROFILE_DEV_OPT_LEVEL: "2", ...(targetDir && { CARGO_TARGET_DIR: targetDir }) };
   const { status, stdout, error } = spawnSync("cargo", args, { cwd: root, env, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "inherit"] });
   if (error) throw error;
   if (status !== 0) return "";
@@ -111,14 +123,14 @@ function build(root) {
   return built.map((line) => JSON.parse(line)).findLast((item) => item.executable && item.target?.name === "integration")?.executable ?? "";
 }
 
-function testRuns(exe, { cwd, test, cases }) {
+export function testRuns(exe, { cwd, cases }) {
   const env = { ...process.env, ARDIA_STATE_CASES: String(cases), PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1" };
   const options = { cwd, env, encoding: "utf8", maxBuffer: 1 << 28, timeout: RUN_LIMIT_MS, killSignal: "SIGKILL" };
   const running = new Set();
   const calledOff = new Set();
-  const start = () =>
+  const start = (...test) =>
     new Promise((done, fail) => {
-      const child = execFile(exe, [test], options, (error, stdout, stderr) => {
+      const child = execFile(exe, test, options, (error, stdout, stderr) => {
         running.delete(child);
         if (error?.syscall?.startsWith("spawn")) return fail(new Error(`the test didn't start: ${error.message}`));
         const ended = calledOff.has(child) && error?.signal ? CALLED_OFF : howItEnded(error);
@@ -132,7 +144,7 @@ function testRuns(exe, { cwd, test, cases }) {
   return { start, callOff };
 }
 
-const counted = (n, noun) => `${n.toLocaleString("en-US")} ${noun}${n === 1 ? "" : "s"}`;
+export const counted = (n, noun) => `${n.toLocaleString("en-US")} ${noun}${n === 1 ? "" : "s"}`;
 
 async function main() {
   const text = (value) => ({ type: "string", default: value });
@@ -145,6 +157,8 @@ async function main() {
       show: text("3"),
       test: text("any_sequence_of_actions_keeps_the_state_consistent"),
       out: text("target/state-hunt"),
+      replay: { type: "string" },
+      before: { type: "string" },
     },
   });
   if (values.help) return console.log(HELP);
@@ -153,10 +167,16 @@ async function main() {
     if (!/^\d+$/.test(values[name]) || Number(values[name]) < least) throw new Error(`--${name} takes a whole number from ${least}`);
     return Number(values[name]);
   });
+  if (values.before && !values.replay) throw new Error("--before goes with --replay");
   const root = fileURLToPath(new URL("../..", import.meta.url));
+  const out = resolve(values.out);
+  if (values.replay) {
+    mkdirSync(out, { recursive: true });
+    const { replay } = await import("./state-replay.mjs");
+    return replay(root, { list: values.replay, before: values.before, jobs, show, out });
+  }
   const exe = build(root);
   if (!exe) throw new Error("the test didn't build");
-  const out = resolve(values.out);
   const list = join(out, "failures.txt");
   mkdirSync(out, { recursive: true });
   writeFileSync(list, "");
@@ -168,14 +188,14 @@ async function main() {
   let runs = 0;
   let sequences = 0;
   let broken = null;
-  const tests = testRuns(exe, { cwd: join(root, "crates/ardia-state"), test: values.test, cases });
+  const tests = testRuns(exe, { cwd: join(root, "crates/ardia-state"), cases });
   const giveUp = (error) => {
     broken ??= error;
     tests.callOff();
   };
   const worker = async () => {
     do {
-      const run = await tests.start().catch(giveUp);
+      const run = await tests.start(values.test).catch(giveUp);
       if (!run) return;
       if (run.missing) giveUp(new Error(`no test is called ${values.test}`));
       runs += 1;
