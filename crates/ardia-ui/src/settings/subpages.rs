@@ -437,7 +437,7 @@ pub struct MenuItem {
 
 pub fn menu_popup(
     view: &SettingsWindowView,
-    id: String,
+    (id, name): (&str, impl Into<SharedString>),
     label: impl Into<SharedString>,
     min_width: f32,
     items: Vec<MenuItem>,
@@ -452,7 +452,7 @@ pub fn menu_popup(
             msgs: vec![cmd(item.command)],
         })
         .collect();
-    panes::popup(view, &id, label, min_width, false, items)
+    panes::popup(view, (id, name), label, min_width, false, items)
 }
 
 fn unlocked(view: &SettingsWindowView, profile: &ProfileId) -> bool {
@@ -999,7 +999,7 @@ fn site_page(view: &SettingsWindowView, profile: &ProfileId, origin: &str) -> An
         rows.push(
             line.child(menu_popup(
                 view,
-                format!("siteSetting:{}", setting.kind),
+                (&format!("siteSetting:{}", setting.kind), setting.label),
                 label.to_owned(),
                 100.,
                 items,
@@ -1462,7 +1462,13 @@ fn extension_page(view: &SettingsWindowView, profile: &ProfileId, id: &str) -> A
             row("ext-site-access", &p)
                 .title("Site access")
                 .description("Which sites the extension can read and change.")
-                .child(menu_popup(view, "extSiteAccess".into(), label, 120., items))
+                .child(menu_popup(
+                    view,
+                    ("extSiteAccess", "Site access"),
+                    label,
+                    120.,
+                    items,
+                ))
                 .into_any_element(),
         );
         if choice == "specificSites" {
@@ -3743,14 +3749,14 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                 .gap(px(space::M))
                 .child(menu_popup(
                     view,
-                    "cardMonth".into(),
+                    ("cardMonth", "Month"),
                     month.map_or("Month".to_owned(), |m| format!("{m:02}")),
                     90.,
                     month_items,
                 ))
                 .child(menu_popup(
                     view,
-                    "cardYear".into(),
+                    ("cardYear", "Year"),
                     year.map_or("Year".to_owned(), |y| y.to_string()),
                     90.,
                     year_items,
