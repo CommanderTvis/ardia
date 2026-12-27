@@ -12,6 +12,7 @@ use ardia_state::settings::SettingsPatch;
 use ardia_state::tabs::Tab;
 use ardia_state::windows::{BrowserWindow, WindowKind};
 use ardia_state::{BrowserStore, TabId, WindowId};
+use ardia_ui::UiHost;
 use serde_json::{Value, json};
 
 use crate::pin_handoff::shared_pin_state;
@@ -464,9 +465,9 @@ fn a_page_that_never_comes_holds_the_answer_for_one_second_in_all() {
     let pins = Pins::open(true);
     let copy = pins.copy_in_view();
     pins.hold_the_page();
-    let step = json!({ "op": "tab.activate", "tab": copy });
+    let steps = [copy.as_str(), "pin-c"].map(|tab| json!({ "op": "tab.activate", "tab": tab }));
     let began = Instant::now();
-    let answer = pins.apply(Value::Array(vec![step; STEPS]));
+    let answer = pins.apply(steps.iter().cycle().take(STEPS).cloned().collect());
     let waited = began.elapsed();
     assert_eq!(answer["applied"], STEPS, "{answer}");
     assert_eq!(
@@ -474,8 +475,137 @@ fn a_page_that_never_comes_holds_the_answer_for_one_second_in_all() {
         json!(["pin-a"]),
         "{answer}"
     );
-    assert_eq!(row(&answer, "windows", "w-second")["activeTab"], "pin-a");
     assert!(waited >= Duration::from_millis(900), "{waited:?}");
     assert!(waited < Duration::from_secs(10), "{waited:?}");
+}
+
+#[test]
+fn a_later_step_finds_the_page_in_the_window_it_was_brought_to() {
+    let steps = [
+        json!({ "op": "tab.unpin", "tabs": ["REF"] }),
+        json!({ "op": "group.create", "tabs": ["REF"], "name": "New" }),
+        json!({ "op": "tab.move", "tabs": ["REF"], "window": "w-third" }),
+        json!({ "op": "tab.move", "tabs": ["REF"], "after": "third" }),
+        json!({ "op": "tab.activate", "tab": "REF" }),
+    ];
+    for step in &steps {
+        for named in ["$0", "pin-a", "pin-b"] {
+            for in_view in [true, false] {
+                let pins = Pins::open(true);
+                let copy = if in_view {
+                    pins.copy_in_view()
+                } else {
+                    pins.copy_out_of_view()
+                };
+                pins.hold_the_page();
+                let text = step.to_string().replace("REF", named);
+                let step: Value = serde_json::from_str(&text).expect("a step");
+                let answer = pins.apply(json!([{ "op": "tab.activate", "tab": copy }, step]));
+                let how = format!("{text}, in view {in_view}: {answer}");
+                assert_eq!(answer["applied"], 2, "{how}");
+                assert_eq!(answer["results"][1]["tabs"], json!(["pin-a"]), "{how}");
+                assert_eq!(pins.window_of("pin-a"), "w-third", "{how}");
+                let shown = row(&answer, "windows", "w-third");
+                assert_eq!(shown["activeTab"], "pin-a", "{how}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_tab_asked_for_last_is_shown_after_a_page_was_brought_over() {
+    for in_view in [true, false] {
+        let pins = Pins::open(true);
+        let copy = if in_view {
+            pins.copy_in_view()
+        } else {
+            pins.copy_out_of_view()
+        };
+        pins.hold_the_page();
+        pins.apply(json!([
+            { "op": "tab.activate", "tab": copy },
+            { "op": "tab.activate", "tab": "third" },
+        ]));
+        pins.engine.gate().stop_holding();
+        pins.engine.gate().release_all();
+        pins.pump();
+        let state = pins.app.store().snapshot();
+        let shown = state.active_tab("w-third").expect("a tab");
+        assert_eq!(shown.id.as_str(), "third", "in view {in_view}");
+        assert_eq!(pins.window_of("pin-a"), "w-third");
+    }
+}
+
+#[test]
+fn a_copy_means_itself_again_once_the_page_moved_on() {
+    let pins = Pins::open(true);
+    let copy = pins.copy_in_view();
+    pins.hold_the_page();
+    pins.apply(json!([
+        { "op": "tab.activate", "tab": copy },
+        { "op": "tab.activate", "tab": "pin-c" },
+        { "op": "tab.activate", "tab": copy },
+        { "op": "tab.rename", "tab": "$0", "title": "Post" },
+    ]));
     assert_eq!(pins.window_of("pin-a"), "w-second");
+    assert_eq!(pins.window_of("pin-c"), "w-third");
+}
+
+#[test]
+fn an_anchor_named_by_the_copy_is_the_page_that_was_brought_over() {
+    for in_view in [true, false] {
+        let pins = Pins::open(true);
+        let copy = if in_view {
+            pins.copy_in_view()
+        } else {
+            pins.copy_out_of_view()
+        };
+        pins.hold_the_page();
+        let answer = pins.apply(json!([
+            { "op": "tab.activate", "tab": copy },
+            { "op": "tab.move", "tabs": ["third"], "after": copy },
+        ]));
+        assert_eq!(answer["applied"], 2, "{answer}");
+        assert_eq!(pins.window_of("third"), "w-third", "{answer}");
+        assert_eq!(pins.window_of("pin-a"), "w-third", "{answer}");
+        let state = pins.app.store().snapshot();
+        let order = &state.windows[&WindowId::new("w-third")].tab_ids;
+        let place = |id: &str| order.iter().position(|tab| tab.as_str() == id);
+        assert_eq!(place("third"), place("pin-a").map(|at| at + 1), "{order:?}");
+    }
+}
+
+#[test]
+fn the_next_batch_means_the_copy_again() {
+    let pins = Pins::open(true);
+    let copy = pins.copy_in_view();
+    let rename = json!({ "op": "tab.rename", "tab": copy, "title": "Post" });
+    let answer = pins.apply(json!([{ "op": "tab.activate", "tab": copy }, rename]));
+    assert_eq!(answer["results"][1]["tabs"], json!(["pin-a"]), "{answer}");
+    let answer = pins.apply(json!([rename]));
+    assert_eq!(answer["results"][0]["tabs"], json!(["pin-b"]), "{answer}");
+}
+
+#[test]
+fn the_window_that_gave_the_page_up_gets_its_picture() {
+    for in_view in [true, false] {
+        let pins = Pins::open(true);
+        let copy = if in_view {
+            pins.copy_in_view()
+        } else {
+            pins.copy_out_of_view()
+        };
+        pins.engine
+            .set_devtools_handler("Page.captureScreenshot", |_, _| {
+                Ok(json!({ "data": "AAAA" }))
+            });
+        pins.apply(json!([
+            { "op": "tab.activate", "tab": copy },
+            { "op": "tab.rename", "tab": "$0", "title": "Post" },
+        ]));
+        pins.pump();
+        assert_eq!(pins.window_of("pin-a"), "w-third");
+        let picture = pins.app.frozen_picture(&WindowId::new("w-second"));
+        assert!(picture.is_some(), "in view {in_view}");
+    }
 }

@@ -1,4 +1,3 @@
-use ardia_state::TabId;
 use serde_json::{Value, json};
 
 use super::{OpResult, Runner};
@@ -12,13 +11,6 @@ struct Applied {
 }
 
 impl Applied {
-    fn moved(&self) -> Vec<TabId> {
-        self.results
-            .iter()
-            .filter_map(|result| result.left.clone())
-            .collect()
-    }
-
     fn answer(&self, c: &AppCoordinator) -> Value {
         let mut runner = Runner::new(c);
         runner.results = self.results.clone();
@@ -63,14 +55,13 @@ impl AppCoordinator {
             Ok(applied) => applied,
             Err(problem) => return done(Err(problem)),
         };
-        let moved = applied.moved();
         let at_once = applied.answer(self);
-        if moved.is_empty() {
+        let Some(copy) = applied.results.last().and_then(|last| last.left.clone()) else {
             return done(Ok(at_once));
-        }
+        };
         let weak = self.weak();
         self.spawn(async move {
-            crate::control_ops::focus::settle_pin_moves(&weak, &moved).await;
+            crate::control_ops::focus::settle_pin_move(&weak, &copy).await;
             done(Ok(match weak.upgrade() {
                 Some(c) if c.control_admits(connection, "apply").is_ok() => applied.answer(&c),
                 _ => at_once,
@@ -101,7 +92,9 @@ impl AppCoordinator {
         };
         let mut runner = Runner::new(self);
         let mut error: Option<Value> = None;
+        let last = ops.len().saturating_sub(1);
         for (index, op) in ops.iter_mut().enumerate() {
+            runner.more_to_come = index < last;
             if !self.program_control_on() {
                 error = Some(
                     json!({ "index": index, "code": "failed", "message": crate::ipc::CONTROL_OFF }),

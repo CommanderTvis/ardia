@@ -311,6 +311,7 @@ struct Expect {
 pub struct Runner<'a> {
     c: &'a AppCoordinator,
     pub results: Vec<OpResult>,
+    more_to_come: bool,
     folders: Option<Arc<crate::shared_folders::SharedFolders>>,
 }
 
@@ -319,6 +320,7 @@ impl<'a> Runner<'a> {
         Runner {
             c,
             results: Vec::new(),
+            more_to_come: false,
             folders: crate::sync_engine::ui_bridge::shared_folders(c),
         }
     }
@@ -392,11 +394,26 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
+    fn brought_over(&self, named: &str) -> TabId {
+        let moves = || {
+            let recent = self.results.iter().rev();
+            recent.filter_map(|r| Some((r.left.as_ref()?.as_str(), r.tabs.as_ref()?.first()?)))
+        };
+        moves()
+            .find(|(left, _)| *left == named)
+            .filter(|(_, page)| {
+                moves()
+                    .find(|(_, p)| p == page)
+                    .is_some_and(|m| m.0 == named)
+            })
+            .map_or_else(|| TabId::new(named), |(_, page)| TabId::new(page.as_str()))
+    }
+
     fn tab_refs(&self, refs: &[String]) -> Done<Vec<TabId>> {
         let mut ids: Vec<TabId> = Vec::new();
         for r in refs {
             match result_ref(r) {
-                None => ids.push(TabId::new(r.as_str())),
+                None => ids.push(self.brought_over(r)),
                 Some(at) => {
                     let tabs = self
                         .results
@@ -2362,7 +2379,12 @@ impl<'a> Runner<'a> {
             "tab.unpin" => self.unpin(op),
             "tab.activate" => {
                 let id = self.tab_ref(op.text("tab").unwrap_or_default())?;
-                self.act(Action::ActivateTab { tab: id.clone() });
+                let activate = || self.act(Action::ActivateTab { tab: id.clone() });
+                if self.more_to_come {
+                    self.c.moving_pin_at_once(&id, activate);
+                } else {
+                    activate();
+                }
                 let shown = page_tab_of(&self.s(), &id);
                 Ok(OpResult {
                     left: (shown != id).then_some(id),

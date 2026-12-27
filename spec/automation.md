@@ -265,8 +265,9 @@ and nothing is sampled.
 first runs: an unknown `op` or field (typos included), a wrong type, more than 500 operations or 100 URLs in one
 list is `bad_request`, a URL the socket won't open is `refused`, and nothing runs. Then each one checks its targets
 just before it runs, against the state the earlier ones left: a tab or group that is gone, moved out of reach, private
-or in an incognito profile is `no_window`, never a stand-in. Ids are looked up as the store's own entries only, so
-`constructor` or `__proto__` is no id. Each operation works on the tabs the store will really move: the ones named
+or in an incognito profile is `no_window`, never a stand-in. The one exception is a pinned copy whose page an earlier
+`tab.activate` of the same batch brought over: its id means the tab with the page (below). Ids are looked up as the
+store's own entries only, so `constructor` or `__proto__` is no id. Each operation works on the tabs the store will really move: the ones named
 plus the other panes of their split rows (`withSplitRows`, as `placeTabs`, `pinTabs` and `groupTabs` expand them).
 Before its first change it checks every target, destination, section and restriction on that set; what fails there
 changes nothing. After its changes it checks that the store did what was asked (each tab in the window, profile,
@@ -289,9 +290,11 @@ before it went), so the CLI prints `created group 💼 Work (g-…) with 4 tabs`
 with `ok: false`; only a request that fails the up-front check is an `error` reply.
 
 `tab.activate` on a pinned tab whose page is in another window brings the page over. Its result's `tabs` then names the
-one tab that has the page, which can be another id than the one sent, and `$N` means that tab; the reply's `tabs` and
-`windows` list both sides of the move. The reply waits for such moves, at most 1 s for the whole batch. When control is
-turned off during that wait, the reply shows everything as it was right after the operations.
+one tab that has the page, which can be another id than the one sent; the reply's `tabs` and `windows` list both sides
+of the move. For the rest of the batch, `$N` and the id that was sent both mean the tab with the page, until another
+step moves the page on; in the next `apply` the id means the copy again. The page has moved before the next operation
+runs. When the last operation is the `tab.activate`, the reply waits for the move, at most 1 s. When control is turned
+off during that wait, the reply shows everything as it was right after the operations.
 
 Ids may be `$N` (N less than the operation's own index): what operation N made, its group in a group field, its
 tabs in a tab field (one tab where only one fits). A group field (`group`, `parent`) also takes a group's name, as a

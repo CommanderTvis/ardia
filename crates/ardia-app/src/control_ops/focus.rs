@@ -19,21 +19,18 @@ fn pin_moving(c: &AppCoordinator, tab: &TabId) -> Option<oneshot::Receiver<()>> 
     c.pin_moving(tab)
 }
 
-async fn settle_pin_move(weak: &std::sync::Weak<AppCoordinator>, tab: &TabId) {
-    settle_pin_moves(weak, std::slice::from_ref(tab)).await;
-}
-
-pub(crate) async fn settle_pin_moves(weak: &std::sync::Weak<AppCoordinator>, tabs: &[TabId]) {
-    let mut limit = None;
-    for tab in tabs {
-        while let Some(moved) = weak.upgrade().and_then(|c| pin_moving(&c, tab)) {
-            let limit = limit.get_or_insert_with(|| {
-                crate::counted::sleep_under("focus pin move", PIN_MOVE_LIMIT)
-            });
-            if let futures::future::Either::Right(_) = futures::future::select(moved, limit).await {
-                return;
-            }
+pub(crate) async fn settle_pin_move(weak: &std::sync::Weak<AppCoordinator>, tab: &TabId) {
+    let Some(first) = weak.upgrade().and_then(|c| pin_moving(&c, tab)) else {
+        return;
+    };
+    let mut limit = crate::counted::sleep_under("focus pin move", PIN_MOVE_LIMIT);
+    let mut next = Some(first);
+    while let Some(moved) = next.take() {
+        if let futures::future::Either::Right(_) = futures::future::select(moved, &mut limit).await
+        {
+            break;
         }
+        next = weak.upgrade().and_then(|c| pin_moving(&c, tab));
     }
 }
 
