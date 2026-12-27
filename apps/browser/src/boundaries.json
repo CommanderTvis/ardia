@@ -4160,10 +4160,10 @@
       "id": "phone-links:androidBundledChromium",
       "source": "native",
       "detected": false,
-      "guard": "Only regular HTTP and HTTPS tabs without serialized WebView state can enter the bundled Chromium preview. Private pages and provider-specific state stay on their own WebView paths.",
+      "guard": "Only HTTP and HTTPS tabs without serialized WebView state can enter the bundled Chromium preview. Private tabs use an isolated off-the-record ArdiaBrowserContext with no disk persistence, and provider-specific state stays on WebView.",
       "checks": [
         "packages/phone/android/src/main/java/com/ardia/browser/BundledTabs.kt#fun PageSetup.canUseBundledChromium",
-        "packages/phone/android/src/test/java/com/ardia/browser/BundledTabsTest.kt#fun onlyOrdinaryWebPagesWithoutProviderStateUseChromium"
+        "packages/phone/android/src/test/java/com/ardia/browser/BundledTabsTest.kt#fun webPagesWithoutProviderStateUseChromium"
       ]
     },
     {
