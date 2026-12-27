@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ardia_state::actions::{Action, GroupPatch, NewTab};
-use ardia_state::groups::{TabGroup, pinned_group_members};
+use ardia_state::groups::{MAX_GROUP_DEPTH, TabGroup, pinned_group_members};
 use ardia_state::model::TabPin;
 use ardia_state::sync_engine::IndexSet;
 use ardia_state::sync_engine::scope::{ApplyRecords, ScopeState, SyncRecord};
@@ -651,6 +651,43 @@ fn for_every_small_tree_of_folders_place_name_and_address_are_those_sync_shows()
         assert_eq!(ids.address_of("page").as_deref(), Some(home), "{records:?}");
     }
     assert!(names > 5000, "{names}");
+}
+
+#[test]
+fn a_page_counts_for_every_folder_down_to_the_deepest_allowed_and_a_longer_chain_ends_there() {
+    let levels = MAX_GROUP_DEPTH + 1;
+    for (folders, want) in [(levels, levels), (3000, levels)] {
+        let mut records = vec![(
+            format!("{PIN_GROUP}level-0"),
+            json!({"n": "Level 0", "pos": "a1"}),
+        )];
+        for n in 1..folders {
+            let parent = format!("level-{}", n - 1);
+            let folder = json!({"n": format!("Level {n}"), "p": parent, "pos": "a1"});
+            records.push((format!("{PIN_NEST_GROUP}level-{n}"), folder));
+        }
+        let page = json!({"u": DOCS, "ti": "Docs", "pos": "a0", "g": "level-0"});
+        records.push((format!("{PIN_TAB}page"), page));
+        let deepest = format!("level-{}", folders - 1);
+        let member = json!({"g": deepest, "pos": "a0"});
+        records.push((format!("{PIN_NEST_TAB}page"), member));
+        let ring = json!({"n": "Ring", "p": "ring", "pos": "a1"});
+        records.push((format!("{PIN_NEST_GROUP}ring"), ring));
+        let scope = scope_of(&records);
+        let held = || false;
+        let known = ApplyRecords::new(&scope, 2, 0, true, &held);
+        let visible = scope.visible("pin");
+        let ids = Ids::new(&visible, &known);
+        assert_eq!(ids.chain_from(Some(&deepest)).len(), want, "{folders}");
+        assert_eq!(ids.chain_from(Some("ring")), ["ring"]);
+        let around = ids.folders_around("page");
+        assert!(around.contains(&"level-0"), "{folders}");
+        assert_eq!(
+            around.contains(&deepest.as_str()),
+            folders == levels,
+            "{folders}"
+        );
+    }
 }
 
 type Records = BTreeMap<String, Value>;

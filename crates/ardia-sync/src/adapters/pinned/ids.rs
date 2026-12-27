@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ardia_state::actions::same_address;
-use ardia_state::groups::TabGroup;
+use ardia_state::groups::{MAX_GROUP_DEPTH, TabGroup};
 use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::scope::ApplyRecords;
 use ardia_state::tabs::{Tab, app_new_tab_address};
@@ -83,7 +83,7 @@ impl<'a> Ids<'a> {
             && !self.shares_a_page(s, held, key)
     }
 
-    fn chain_from<'b>(&'b self, folder: Option<&'b str>) -> Vec<&'b str> {
+    pub(super) fn chain_from<'b>(&'b self, folder: Option<&'b str>) -> Vec<&'b str> {
         let folders = [PIN_GROUP, PIN_NEST_GROUP];
         let is_live = |key: &&str| {
             let mut names = folders.iter().map(|prefix| format!("{prefix}{key}"));
@@ -96,6 +96,9 @@ impl<'a> Ids<'a> {
                 let top = chain[start..].iter().min().copied();
                 let top = chain.iter().position(|seen| Some(*seen) == top);
                 chain.truncate(top.map_or(0, |top| top + 1));
+                break;
+            }
+            if chain.len() > MAX_GROUP_DEPTH {
                 break;
             }
             chain.push(key);
@@ -114,13 +117,15 @@ impl<'a> Ids<'a> {
 
     fn shares_a_page(&self, s: &BrowserState, held: &TabGroup, key: &str) -> bool {
         let tabs = held.tab_ids.iter().filter_map(|id| s.tabs.get(id));
-        let homes: Vec<&str> = tabs.map(|t| t.pin_home()).collect();
+        let homes = tabs.map(|t| app_new_tab_address(t.pin_home().to_owned()));
+        let homes: Vec<String> = homes.collect();
         let pages = self
             .visible
             .keys()
             .filter_map(|name| name.strip_prefix(PIN_TAB));
-        let mut inside = pages.filter(|page| self.folders_around(page).contains(&key));
-        inside.any(|page| homes.iter().any(|home| self.is_at(page, home)))
+        let inside = pages.filter(|page| self.folders_around(page).contains(&key));
+        let mut addresses = inside.filter_map(|page| self.address_of(page));
+        addresses.any(|address| homes.iter().any(|home| same_address(home, &address)))
     }
 
     fn local(&mut self, groups: bool, taken: bool, key: &str) -> String {
