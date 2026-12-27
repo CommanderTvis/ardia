@@ -222,10 +222,19 @@ pub(crate) fn check_browser_settings(case: &str, environment: Option<(&str, &str
     let root = tempfile::tempdir().unwrap();
     let applications = root.path().join("applications");
     std::fs::create_dir(&applications).unwrap();
-    if case != "missing-entry" {
-        std::fs::write(applications.join("ardia.desktop"), "").unwrap();
-    }
     let exe = std::env::current_exe().unwrap();
+    if case != "missing-entry" {
+        let command = if case == "other-copy" {
+            "/bin/sh".to_owned()
+        } else {
+            crate::platform::linux_login::linux_escape_exec(exe.to_str().unwrap())
+                .unwrap_or_default()
+        };
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Ardia\nExec={command} %U\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n"
+        );
+        std::fs::write(applications.join("ardia.desktop"), entry).unwrap();
+    }
     if case != "missing-tool" {
         let tool = root.path().join("xdg-settings");
         let holds = "#!/bin/sh\nsleep 60 &\necho $! >> \"$ARDIA_TEST_HOLDERS\"\n";
@@ -248,6 +257,8 @@ pub(crate) fn check_browser_settings(case: &str, environment: Option<(&str, &str
             "platform::browser_settings::settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows",
         ])
         .env_remove(ardia_state::persistence::DATA_DIR_ENV)
+        .env_remove("APPIMAGE")
+        .env_remove("APPDIR")
         .env_remove("FLATPAK_ID")
         .env(BROWSER_SETTINGS_CASE, case)
         .envs(environment)

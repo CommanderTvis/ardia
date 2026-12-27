@@ -85,15 +85,21 @@ pub mod desktop {
         answer.status.success().then_some(answer.stdout)
     }
 
-    fn own_id() -> String {
-        desktop_id(std::env::var("FLATPAK_ID").ok().as_deref())
+    fn registered_id() -> Option<String> {
+        let id = desktop_id(std::env::var("FLATPAK_ID").ok().as_deref());
+        (id != desktop_id(None) || crate::platform::system_probe::browser_registered())
+            .then_some(id)
     }
 
     pub(super) fn set_default() -> bool {
-        let command = xdg_settings_command(
-            &["set", "default-web-browser", &own_id()],
-            &current_desktop(),
-        );
+        let Some(id) = registered_id() else {
+            log::warn!(
+                "[system] Install this copy with install.sh or register its absolute path in applications/ardia.desktop for HTTP and HTTPS before making it the default"
+            );
+            return false;
+        };
+        let command =
+            xdg_settings_command(&["set", "default-web-browser", &id], &current_desktop());
         let set = run(command, false, out_of_time()).is_some();
         if !set {
             log::warn!("[system] xdg-settings couldn't set Ardia as the default browser");
@@ -105,7 +111,9 @@ pub mod desktop {
 
     impl SystemCalls for DesktopSystem {
         fn is_default_browser(&self) -> bool {
-            let id = own_id();
+            let Some(id) = registered_id() else {
+                return false;
+            };
             xdg_settings(&["check", "default-web-browser", &id]).is_some_and(|out| says_yes(&out))
                 && (!xdg_settings_has_no_backend_for(&current_desktop())
                     || links_open_in(&id, &WEB_SCHEMES.map(desktop_link_handler), |resolver| {
@@ -141,6 +149,46 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use super::desktop;
+
+    #[test]
+    fn onboarding_leaves_another_installations_registration_alone() {
+        use crate::system_setup::SystemCalls;
+        use std::os::unix::fs::PermissionsExt;
+
+        let case = "ARDIA_TEST_OTHER_INSTALLATION";
+        if let Some(root) = std::env::var_os(case) {
+            assert!(!desktop::DesktopSystem.is_default_browser());
+            assert!(!desktop::DesktopSystem.set_default_browser());
+            assert!(!std::path::Path::new(&root).join("called").exists());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tool = root.join("xdg-settings");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\n: > \"$XDG_DATA_HOME/called\"\necho yes\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir(root.join("applications")).unwrap();
+        std::fs::write(root.join("applications/ardia.desktop"), "[Desktop Entry]\nType=Application\nName=Ardia\nExec=/bin/sh %U\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n").unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .env(case, root)
+            .env("PATH", root)
+            .env("XDG_DATA_HOME", root)
+            .env_remove("FLATPAK_ID")
+            .args([
+                "--nocapture",
+                "onboarding_leaves_another_installations_registration_alone",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+    }
 
     #[test]
     fn xdg_settings_drops_the_desktop_hint_and_browser_only_on_generic_desktops() {

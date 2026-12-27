@@ -50,17 +50,41 @@ pub fn is_default_browser() -> bool {
 }
 
 pub fn make_default_browser(done: impl FnOnce(bool) + Send + 'static) {
-    let done = move || done(crate::system_probe::reprobe_default_browser());
-    ardia_telemetry::counts::count("default_browser_prompts_opened");
-    let Some(app) = bundle_url() else {
-        return done();
+    let consent = ardia_telemetry::counts::consent_in_scope();
+    request_default(
+        bundle_url(),
+        set_web_schemes,
+        || ardia_telemetry::counts::add_for(consent.as_ref(), "default_browser_prompts_opened", 1),
+        crate::system_probe::reprobe_default_browser,
+        done,
+    );
+}
+
+type Completion = Box<dyn FnOnce(bool) + Send>;
+
+fn request_default<T>(
+    app: Option<T>,
+    dispatch: impl FnOnce(T, Completion),
+    opened: impl FnOnce(),
+    probe: impl FnOnce() -> bool + Send + 'static,
+    done: impl FnOnce(bool) + Send + 'static,
+) {
+    let finish = move |succeeded| {
+        let is_default = probe();
+        done(succeeded && is_default);
     };
-    let done = std::sync::Arc::new(parking_lot::Mutex::new(Some(
-        Box::new(done) as Box<dyn FnOnce() + Send>
-    )));
-    let finish = move || {
+    let Some(app) = app else {
+        return finish(false);
+    };
+    dispatch(app, Box::new(finish));
+    opened();
+}
+
+fn set_web_schemes(app: Retained<NSURL>, done: Completion) {
+    let done = std::sync::Arc::new(parking_lot::Mutex::new(Some(done)));
+    let finish = move |succeeded| {
         if let Some(done) = done.lock().take() {
-            done();
+            done(succeeded);
         }
     };
     let secure_app = app.clone();
@@ -69,14 +93,14 @@ pub fn make_default_browser(done: impl FnOnce(bool) + Send + 'static) {
         move |error: *mut AnyObject| {
             let _counting = carried.enter();
             if !error.is_null() {
-                return finish();
+                return finish(false);
             }
             let finish = finish.clone();
             let carried = crate::counted::carried();
             let finished: block2::RcBlock<dyn Fn(*mut AnyObject)> =
-                block2::RcBlock::new(move |_: *mut AnyObject| {
+                block2::RcBlock::new(move |error: *mut AnyObject| {
                     let _counting = carried.enter();
-                    finish()
+                    finish(error.is_null())
                 });
             let workspace = NSWorkspace::sharedWorkspace();
             let scheme = NSString::from_str("https");
@@ -133,4 +157,37 @@ pub fn set_open_at_login(on: bool) -> bool {
         unsafe { msg_send![&*service, unregisterAndReturnError: &mut error] }
     };
     done
+}
+
+#[test]
+fn default_browser_counts_one_submission_and_only_a_confirmed_success() {
+    for bundled in [false, true] {
+        for succeeded in [false, true] {
+            for is_default in [false, true] {
+                let mut opened = 0;
+                let mut submissions = 0;
+                let (send, results) = std::sync::mpsc::channel();
+                let checked = send.clone();
+                request_default(
+                    bundled.then_some(()),
+                    |(), complete| {
+                        submissions += 1;
+                        complete(succeeded);
+                    },
+                    || opened += 1,
+                    move || {
+                        checked.send(None).unwrap();
+                        is_default
+                    },
+                    move |accepted| send.send(Some(accepted)).unwrap(),
+                );
+                assert_eq!(submissions, usize::from(bundled));
+                assert_eq!(opened, submissions);
+                assert_eq!(
+                    results.into_iter().collect::<Vec<_>>(),
+                    [None, Some(bundled && succeeded && is_default)]
+                );
+            }
+        }
+    }
 }

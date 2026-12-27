@@ -4,9 +4,15 @@ On Windows the poll tells the worker when to stop waiting. The final probe decid
 
 ## Reading the counts
 
-- `default_browser_prompts_opened` counts successful Windows Default Apps launches, including reopens, and successful Linux `xdg-settings set` commands. Clicks combined into a pending request add nothing. macOS counts attempts before checking the bundle URL (#18132).
-- `default_browser_prompts_accepted` counts at most one confirmed choice per worker. A failed Windows retry can still observe a choice made in the first window. A change after the worker exits updates Settings on the next probe without adding an acceptance.
+The counters use the consent in effect when the user clicked. Background instances skip the request.
+
+- `default_browser_prompts_opened` counts requests handed to the OS. Windows counts successful launches of Default Apps, including reopens. Linux counts a successful `xdg-settings set`, even when no chooser appears. macOS counts one submission to NSWorkspace for the HTTP and HTTPS pair. Its API returns no launch status, so a later callback error can still follow a submission. A missing bundle URL, failed Windows launch, failed Linux command or coalesced click adds nothing.
+- `default_browser_prompts_accepted` counts at most one confirmed choice per worker. On macOS both scheme completions must succeed and the final probe must confirm Ardia. A failed Windows retry can still observe a choice made in the first window. A change after the worker exits updates Settings on the next probe without adding an acceptance.
 
 A single Windows choice can follow several opens. Dividing accepted by opened therefore gives a different measure from the share of people who switched.
 
-The Linux probe identifies the installed browser by desktop ID. Distinguishing multiple copies is tracked in #18112 and Flatpak support in #3643.
+## Registering the running Linux copy
+
+Settings and first launch check the first `applications/ardia.desktop` in XDG search order. A broken, hidden or mismatched entry masks lower-priority copies. Settings leaves out the action until that entry can open HTTP and HTTPS in this installation. First launch leaves the associations alone and logs how to register the copy. Flatpak has a separate desktop ID and is tracked in #3643.
+
+For a tarball, run its `install.sh` and start the installed launcher. For an AppImage, see [the Linux registration steps](../../../../scripts/linux/linux-port.md#default-browser-launch-at-login-and-links-to-other-apps). A desktop entry that starts a shell or passes extra arguments cannot be verified and is ignored.
