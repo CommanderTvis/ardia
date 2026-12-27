@@ -135,11 +135,12 @@ pub(super) fn asks_again_after_every_refusal() -> bool {
             let (mut state, mut now) = (OUTSIDE, Duration::ZERO);
             let mut asked = None;
             while state != IN_FULLSCREEN && now < Duration::from_secs(30) {
-                if asking.is_due(state, now) {
-                    let too_soon = asked.is_some_and(|asked| now - asked < ASK_AGAIN_AFTER);
-                    if too_soon || state != OUTSIDE || !coming.is_empty() {
-                        return false;
-                    }
+                let due = state == OUTSIDE
+                    && asked.is_none_or(|asked| now - asked >= Duration::from_secs(1));
+                if asking.is_due(state, now) != due {
+                    return false;
+                }
+                if due {
                     asked = Some(now);
                     let attempt = asking.asks - 1;
                     let entering = [1, 5, 15][waits / 3usize.pow(attempt) % 3];
