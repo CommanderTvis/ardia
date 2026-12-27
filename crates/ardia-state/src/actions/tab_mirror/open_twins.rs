@@ -1,5 +1,4 @@
 use super::*;
-use crate::actions::pin_homes::same_address;
 
 fn is_blank(s: &BrowserState, id: &TabId) -> bool {
     s.tabs.get(id).is_some_and(|t| {
@@ -113,8 +112,7 @@ impl Tx<'_> {
         let pages = own_page_tabs(self.s, folder);
         let mut gone: Vec<TabId> = Vec::new();
         for page in pages {
-            let is_home =
-                |home: &TabId| same_address(&self.s.tabs[home].url, &self.s.tabs[&page].url);
+            let is_home = |home: &TabId| self.is_page_of_pin(&page, home);
             if let Some(at) = homes.iter().position(is_home) {
                 let home = homes.remove(at);
                 self.take_pin_settings(&page, &home);
