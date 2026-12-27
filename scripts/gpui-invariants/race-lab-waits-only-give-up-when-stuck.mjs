@@ -6,11 +6,12 @@ import { app, read, root, withoutComments } from "../lib/gpui-source.mjs";
 
 const lab = `${app}/race_lab`;
 const giveUp = String.raw`(?:super::)*GIVE_UP\b`;
+const sameOpen = String.raw`(?:(?!\.open\()[^;])*`;
 const shortWaits = [
   new RegExp(String.raw`\bInstant::now\(\)\s*\+(?!\s*(?:${giveUp}|within\b))`, "g"),
   new RegExp(String.raw`\brecv_timeout\((?!\s*${giveUp})`, "g"),
   new RegExp(String.raw`(?<!\bfn )\bwait_for\(\s*&?\w+,(?!\s*${giveUp})(?![^|;]*\|_\| false\))`, "g"),
-  /\.write\(true\)[^;]*\bO_NONBLOCK\b/g,
+  new RegExp(String.raw`\.write\(true\)${sameOpen}\bO_NONBLOCK\b|\bO_NONBLOCK\b${sameOpen}\.write\(true\)`, "g"),
   /\bCommand::new\(\s*"mkfifo"/g,
 ];
 const offenders = (source) => {
@@ -35,6 +36,8 @@ test("the race lab wait rule rejects short and polled waits and allows the share
     "call.recv_timeout(Duration::from_secs(5))",
     "wait_for(&lab, Duration::from_secs(2), |lab| listed(lab).is_some())",
     "File::options().write(true).custom_flags(libc::O_NONBLOCK).open(fifo)",
+    "File::options().custom_flags(libc::O_NONBLOCK).write(true).open(fifo)",
+    "File::options().custom_flags(libc::O_NONBLOCK)\n.write(true)\n.open(fifo)",
     'std::process::Command::new("mkfifo")',
   ]) assert.deepEqual(offenders(`\n${bad}`), [2], bad);
   for (const good of [
@@ -43,6 +46,9 @@ test("the race lab wait rule rejects short and polled waits and allows the share
     "let until = Instant::now() + within;",
     "call.recv_timeout(super::GIVE_UP)",
     "File::options().read(true).custom_flags(libc::O_NONBLOCK).open(fifo)",
+    "let read_end = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(fifo);\nlet write_end = File::options().write(true).open(fifo);",
+    "let write_end = File::options().write(true).open(fifo);\nlet read_end = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(fifo);",
+    "both(File::options().read(true).custom_flags(libc::O_NONBLOCK).open(fifo), File::options().write(true).open(fifo))",
     "wait_for(&lab, super::GIVE_UP, |lab| listed(lab).is_some())",
     "wait_for(&lab, Duration::from_millis(300), |_| false);",
     "fn wait_for(lab: &Lab, within: Duration, done: impl Fn(&Lab) -> bool) -> bool {",
