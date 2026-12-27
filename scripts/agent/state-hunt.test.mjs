@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -47,8 +47,8 @@ test("an input is printed as Rust that builds in action_sequences.rs", () => {
 });
 
 test("a run says how many sequences it tried and what failed", () => {
-  assert.deepEqual(readRun(passed(1), 1500), { sequences: 1500 });
-  assert.deepEqual(readRun(passed(0), 1500), { missing: true });
+  assert.deepEqual(readRun(passed(1), 1500), { missing: false, sequences: 1500 });
+  assert.deepEqual(readRun(passed(0), 1500), { missing: true, sequences: 0 });
   const failed = readRun(report(LOST, CLEAR, 312), 1500);
   assert.equal(failed.sequences, 313);
   assert.deepEqual(failed.failure, { kind: "MoveTab {…} lost […] for good", message: LOST, input: "vec![Close(vec![44, 7], true), Clear(69)]" });
@@ -64,9 +64,9 @@ test("a run that dies without a report still counts as a failure", () => {
 
 test("a run that ends badly after its summary is a failure too", () => {
   for (const ended of ["ended by SIGSEGV", "stopped after 600 s", "exited with code 3", "exited with code 101"]) {
-    for (const summary of [passed(1), passed(0)]) {
+    for (const [summary, none] of [[passed(1), false], [passed(0), true]]) {
       const { sequences, missing, failure } = readRun(summary, 1500, ended);
-      assert.deepEqual([sequences, missing, failure.kind], [0, undefined, "ended without a report"], ended);
+      assert.deepEqual([sequences, missing, failure.kind], [0, none, "ended without a report"], ended);
       assert.ok(failure.message.endsWith(`; ${ended}`), failure.message);
     }
   }
@@ -75,6 +75,13 @@ test("a run that ends badly after its summary is a failure too", () => {
   assert.equal(crashed.failure.kind, "MoveTab {…} lost […] for good, then ended by SIGSEGV");
   assert.equal(crashed.failure.input, "vec![Close(vec![44, 7], true), Clear(69)]");
   assert.equal(readRun(report(LOST, CLEAR, 312), 1500, "exited with code 101").failure.message, LOST, "a failed test always exits with 101");
+});
+
+test("a run the hunt called off is no failure, and one it had printed is kept", () => {
+  assert.deepEqual(readRun("running 1 test\n", 1500, "called off"), { missing: false, sequences: 0 });
+  const { sequences, failure } = readRun(report(LOST, CLEAR, 312), 1500, "called off");
+  assert.equal(sequences, 313);
+  assert.deepEqual([failure.kind, failure.message], ["MoveTab {…} lost […] for good", LOST]);
 });
 
 test("how a run ended comes from its exit, not from what it printed", () => {
@@ -137,6 +144,10 @@ test("a hunt that tried nothing fails", () => {
   const unknown = hunt("unknown", { test: print(passed(0)) }, ["--test", "no_such_test"]);
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /state-hunt: no test is called no_such_test/);
+  const aborted = hunt("unknown and aborted", { test: `${print(passed(0))}\nkill -ABRT $$` }, ["--test", "no_such_test"]);
+  assert.equal(aborted.status, 1);
+  assert.match(aborted.stderr, /state-hunt: no test is called no_such_test/);
+  assert.match(aborted.failures(), /ended by SIGABRT/, "the crash is kept");
   const unbuilt = hunt("unbuilt", { test: "", cargo: "exit 101" });
   assert.equal(unbuilt.status, 1);
   assert.match(unbuilt.stderr, /the test didn't build/);
@@ -153,10 +164,23 @@ test("a test program that can't start fails the hunt", () => {
   for (const run of [locked, gone]) assert.doesNotMatch(run.stdout, /0 failures/);
 });
 
-test("one run that can't start stops the others long before the time is up", () => {
-  const run = hunt("breaks", { test: `rm -f "$0"\n${print(passed(1))}` }, ["--seconds", "3600", "--jobs", "4"]);
+test("one run that can't start stops the others at once and keeps what they found", () => {
+  const body = `here="$(dirname "$0")"
+if mkdir "$here/first" 2>/dev/null; then
+  ${print(report(LOST, CLEAR, 9))}
+  touch "$here/printed"
+  exec perl -e 'sleep 30; open my $done, ">", $ARGV[0]' "$here/waited"
+fi
+for _ in $(seq 600); do [ ! -e "$here/printed" ] || break; sleep 0.05; done
+rm -f "$0"
+${print(passed(1))}`;
+  const run = hunt("breaks", { test: body }, ["--seconds", "3600", "--jobs", "2"]);
   assert.equal(run.status, 1);
   assert.match(run.stderr, /the test didn't start: .*ENOENT/);
+  assert.equal(run.asked().length, 2, "both ran");
+  assert.ok(!existsSync(join(scratch, "breaks hunt", "waited")), "the hunt didn't wait for the run still going");
+  assert.equal(run.failures(), `MoveTab {…} lost […] for good\n  ${LOST}\n  vec![Close(vec![44, 7], true), Clear(69)]\n\n`);
+  assert.match(run.stdout, /state-hunt: every failure is in .*failures\.txt/);
 });
 
 test("wrong options are refused before anything is built", () => {

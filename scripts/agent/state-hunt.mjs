@@ -27,6 +27,7 @@ with a hunt on main. Exits 0 when the hunt ran, whatever it found, and 1 when th
 
 const RUN_LIMIT_MS = 600_000;
 const TEST_FAILED = "exited with code 101";
+const CALLED_OFF = "called off";
 const REPORT = /Test failed: ([\s\S]*?)\nminimal failing input: \w+ = ([\s\S]*?)\n\s*successes: (\d+)/;
 
 export function kindOf(message) {
@@ -73,21 +74,23 @@ export function asRust(input) {
 export function howItEnded(error) {
   if (!error) return "";
   if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return "stopped because it printed too much";
-  if (error.killed) return `stopped after ${RUN_LIMIT_MS / 1000} s`;
+  if (error.killed && error.signal) return `stopped after ${RUN_LIMIT_MS / 1000} s`;
   return error.signal ? `ended by ${error.signal}` : `exited with code ${error.code}`;
 }
 
 export function readRun(output, cases, ended = "") {
-  const passed = !ended && /^test result: ok\. (\d+) passed/m.exec(output);
-  if (passed) return passed[1] === "0" ? { missing: true } : { sequences: cases * Number(passed[1]) };
+  const passed = /^test result: ok\. (\d+) passed/m.exec(output);
+  const missing = passed?.[1] === "0";
+  if (passed && !ended) return { missing, sequences: cases * Number(passed[1]) };
   const report = REPORT.exec(output);
   if (report) {
     const message = report[1].replace(/\s+/g, " ").trim();
-    const then = ended && ended !== TEST_FAILED ? `, then ${ended}` : "";
-    return { sequences: Number(report[3]) + 1, failure: { kind: `${kindOf(message)}${then}`, message: `${message}${then}`, input: asRust(report[2]) } };
+    const then = ["", TEST_FAILED, CALLED_OFF].includes(ended) ? "" : `, then ${ended}`;
+    return { missing, sequences: Number(report[3]) + 1, failure: { kind: `${kindOf(message)}${then}`, message: `${message}${then}`, input: asRust(report[2]) } };
   }
+  if (ended === CALLED_OFF) return { missing, sequences: 0 };
   const end = output.trim().split("\n").slice(-5).join(" ").slice(-600) || "it printed nothing";
-  return { sequences: 0, failure: { kind: "ended without a report", message: ended ? `${end}; ${ended}` : end, input: "" } };
+  return { missing, sequences: 0, failure: { kind: "ended without a report", message: ended ? `${end}; ${ended}` : end, input: "" } };
 }
 
 export function grouped(failures) {
@@ -108,14 +111,25 @@ function build(root) {
   return built.map((line) => JSON.parse(line)).findLast((item) => item.executable && item.target?.name === "integration")?.executable ?? "";
 }
 
-function runOnce(exe, { cwd, test, cases }) {
+function testRuns(exe, { cwd, test, cases }) {
   const env = { ...process.env, ARDIA_STATE_CASES: String(cases), PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1" };
-  return new Promise((done, fail) => {
-    execFile(exe, [test], { cwd, env, encoding: "utf8", maxBuffer: 1 << 28, timeout: RUN_LIMIT_MS, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
-      if (error?.syscall?.startsWith("spawn")) return fail(new Error(`the test didn't start: ${error.message}`));
-      done(readRun(`${stdout}\n${stderr}`, cases, howItEnded(error)));
+  const options = { cwd, env, encoding: "utf8", maxBuffer: 1 << 28, timeout: RUN_LIMIT_MS, killSignal: "SIGKILL" };
+  const running = new Set();
+  const calledOff = new Set();
+  const start = () =>
+    new Promise((done, fail) => {
+      const child = execFile(exe, [test], options, (error, stdout, stderr) => {
+        running.delete(child);
+        if (error?.syscall?.startsWith("spawn")) return fail(new Error(`the test didn't start: ${error.message}`));
+        const ended = calledOff.has(child) && error?.signal ? CALLED_OFF : howItEnded(error);
+        done(readRun(`${stdout}\n${stderr}`, cases, ended));
+      });
+      running.add(child);
     });
-  });
+  const callOff = () => {
+    for (const child of running) if (child.kill("SIGKILL")) calledOff.add(child);
+  };
+  return { start, callOff };
 }
 
 const counted = (n, noun) => `${n.toLocaleString("en-US")} ${noun}${n === 1 ? "" : "s"}`;
@@ -154,13 +168,16 @@ async function main() {
   let runs = 0;
   let sequences = 0;
   let broken = null;
+  const tests = testRuns(exe, { cwd: join(root, "crates/ardia-state"), test: values.test, cases });
+  const giveUp = (error) => {
+    broken ??= error;
+    tests.callOff();
+  };
   const worker = async () => {
     do {
-      const run = await runOnce(exe, { cwd: join(root, "crates/ardia-state"), test: values.test, cases }).catch((error) => {
-        broken ??= error;
-      });
-      if (run?.missing) broken ??= new Error(`no test is called ${values.test}`);
-      if (broken) return;
+      const run = await tests.start().catch(giveUp);
+      if (!run) return;
+      if (run.missing) giveUp(new Error(`no test is called ${values.test}`));
       runs += 1;
       sequences += run.sequences;
       if (!run.failure) continue;
@@ -169,10 +186,14 @@ async function main() {
       appendFileSync(list, `${kind}\n  ${message}\n  ${input}\n\n`);
       if (!seen.has(kind)) console.log(`state-hunt: new after ${elapsed()} s: ${kind}`);
       seen.add(kind);
-    } while (elapsed() < seconds);
+    } while (!broken && elapsed() < seconds);
   };
   await Promise.all(Array.from({ length: jobs }, worker));
-  if (broken) throw broken;
+  const saved = failures.length ? `\nstate-hunt: every failure is in ${list}` : "";
+  if (broken) {
+    if (saved) console.log(saved);
+    throw broken;
+  }
 
   const kinds = grouped(failures);
   console.log(`\nstate-hunt: ${counted(sequences, "sequence")} in ${counted(runs, "run")} and ${elapsed()} s, ${counted(failures.length, "failure")} of ${counted(kinds.length, "kind")}`);
@@ -180,7 +201,7 @@ async function main() {
     console.log(`\n${String(found.length).padStart(5)}x ${kind}`);
     for (const { message, input } of found.slice(0, show)) console.log(`       ${message.slice(0, 600)}\n       ${input}`);
   }
-  if (failures.length) console.log(`\nstate-hunt: every failure is in ${list}`);
+  if (saved) console.log(saved);
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
