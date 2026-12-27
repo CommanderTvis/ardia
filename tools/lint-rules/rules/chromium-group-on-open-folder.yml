@@ -31,6 +31,10 @@ rule:
           has:
             field: left
             regex: '\.chromium_group_id$'
+          not:
+            has:
+              field: right
+              regex: '^None$'
         - pattern: $GROUP.set_chromium_group_id($ID)
     - not:
         matches: in-test-code

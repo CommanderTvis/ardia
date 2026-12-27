@@ -47,21 +47,29 @@ fn engine_groups(s: &BrowserState) -> BTreeMap<Key, BTreeSet<String>> {
             note(&g.profile_id, g.pin_key(), token);
         }
     }
-    let folders = s.closed.groups.iter().chain(&s.closed.deleted_groups);
-    let folders = folders.map(|c| (Some(&c.tabs[0].profile_id), &c.extra));
-    let windows = s.closed.windows.iter();
-    let windows = windows.map(|c| (c.window.profile_id.as_ref(), &c.extra));
     let saved = |extra: &Fields, list: &str, id: &str| {
         let value = extra.get(list)?.get(id)?.as_str()?;
         Some(value.to_owned())
     };
-    for (profile, extra) in folders.chain(windows) {
-        let tokens = extra.get("chromiumGroupIds").and_then(|t| t.as_object());
-        for (id, token) in tokens.into_iter().flatten() {
-            let key = saved(extra, "pinKeys", id);
-            let key = key.unwrap_or_else(|| id.clone());
-            let profile = profile.expect("a profile");
-            note(profile, &key, token.as_str().expect("a token"));
+    for c in s.closed.groups.iter().chain(&s.closed.deleted_groups) {
+        let nested = c.nested.iter().map(|g| &g.id);
+        for id in std::iter::once(&c.group.id).chain(nested) {
+            let key = saved(&c.extra, "pinKeys", id.as_str());
+            if let Some(token) = saved(&c.extra, "chromiumGroupIds", id.as_str()) {
+                let key = key.unwrap_or_else(|| id.to_string());
+                note(&c.tabs[0].profile_id, &key, &token);
+            }
+        }
+    }
+    for c in &s.closed.windows {
+        for g in &c.groups {
+            let Some(first) = g.tab_indexes.first() else {
+                continue;
+            };
+            if let Some(token) = saved(&c.extra, "chromiumGroupIds", g.id.as_str()) {
+                let profile = &c.tabs[*first].snapshot.profile_id;
+                note(profile, g.id.as_str(), &token);
+            }
         }
     }
     found
@@ -152,4 +160,30 @@ fn a_second_engine_group_is_noticed_on_an_open_copy_and_on_a_closed_one() {
         let noticed = folder_with_two_groups(&w.state);
         assert!(noticed.is_some(), "closed: {closed}");
     }
+}
+
+#[test]
+fn a_folder_of_a_closed_window_counts_for_its_own_profile() {
+    let mut w = World::new();
+    let window = w.open();
+    w.open();
+    let tab = w.open_tab(&window, "https://one.example/");
+    let made = w.act(Action::CreateGroup {
+        tabs: vec![tab],
+        name: "Folder".into(),
+    });
+    let folder = made.group.expect("a folder");
+    link(&mut w, folder, "first".into());
+    let open = engine_groups(&w.state);
+    let work = w.create_profile("Work");
+    w.act(Action::SwitchProfile {
+        window: window.clone(),
+        profile: work.clone(),
+    });
+    w.act(Action::CloseWindow { window });
+    assert!(w.state.groups.is_empty());
+    let closed = w.state.closed.windows.iter().next_back();
+    let shown = &closed.expect("the closed window").window.profile_id;
+    assert_eq!(shown.as_ref(), Some(&work));
+    assert_eq!(engine_groups(&w.state), open);
 }
