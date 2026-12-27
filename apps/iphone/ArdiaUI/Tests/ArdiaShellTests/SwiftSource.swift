@@ -78,12 +78,23 @@ struct SwiftSource {
       guard first != "/", first != "*", !first.properties.isWhitespace, opensRegex(code) else { return false }
     }
     var next = start + 1
+    var groups = 0
+    var inClass = false
     while next < text.count, !hashes.isEmpty || !isNewline(text[next]) {
       if sees("/" + hashes, at: next) {
         at = next + 1 + hashes.count
         return true
       }
-      next += text[next] == "\\" ? 2 : 1
+      switch text[next] {
+      case "\\": next += 1
+      case "[": inClass = true
+      case "]": inClass = false
+      case "(" where !inClass: groups += 1
+      case ")" where !inClass: groups -= 1
+      default: break
+      }
+      if hashes.isEmpty, groups < 0 { return false }
+      next += 1
     }
     return false
   }
@@ -91,8 +102,9 @@ struct SwiftSource {
   private func opensRegex(_ code: String.UnicodeScalarView) -> Bool {
     guard let end = code.lastIndex(where: { !$0.properties.isWhitespace }) else { return true }
     if code[code.index(after: end)...].contains(where: isNewline) { return true }
-    if "(,=:[{&|!?;~".unicodeScalars.contains(code[end]) { return true }
-    let word = String(String.UnicodeScalarView(code[...end].reversed().prefix { $0.properties.isAlphabetic }.reversed()))
+    if "(,=:[{&|;~".unicodeScalars.contains(code[end]) { return true }
+    if "!?".unicodeScalars.contains(code[end]) { return code.index(after: end) != code.endIndex }
+    let word = String(String.UnicodeScalarView(code[...end].reversed().prefix { $0.properties.isIDContinue }.reversed()))
     return ["return", "in", "case", "try", "await"].contains(word)
   }
 
