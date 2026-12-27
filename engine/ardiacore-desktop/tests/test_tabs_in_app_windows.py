@@ -154,6 +154,7 @@ struct LinuxPageChannel {
   void LetGo() { ++let_go; }
 };
 struct LinuxAppHost : TabStripModelObserver, BrowserCollectionObserver {
+  void SyncCliHoldOf(Browser*) {}
   struct HostedBrowser { std::string owner_key, shown; };
   std::map<Browser*, HostedBrowser> hosted_;
   DesktopHostCore core_;
