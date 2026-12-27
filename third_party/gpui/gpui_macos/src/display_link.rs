@@ -81,6 +81,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, btree_map},
     ffi::c_void,
+    rc::Rc,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -316,7 +317,7 @@ pub(crate) use demand::FrameDemand;
 #[derive(Default)]
 pub struct MetalFrames {
     source: RefCell<Option<MetalFrameSource>>,
-    pub(crate) demand: std::rc::Rc<FrameDemand>,
+    pub(crate) demand: Rc<FrameDemand>,
     /// Whether the last event dispatch invalidated the window.
     dispatch_invalidated: Cell<bool>,
     latency_log: RefCell<Option<InputLatencyLog>>,
@@ -708,7 +709,25 @@ impl MetalFrames {
         transition
     }
 
-    pub(crate) fn schedule_immediate_gesture(&self) -> bool {
+    pub(crate) fn schedule_immediate(
+        self: &Rc<Self>,
+        executor: impl FnOnce() -> gpui::ForegroundExecutor,
+        present: impl FnOnce(Rc<Self>) + 'static,
+    ) {
+        if !self.claim_immediate_gesture_wake() {
+            return;
+        }
+        let frames = Rc::downgrade(self);
+        let task = executor().spawn(async move {
+            if let Some(frames) = frames.upgrade() {
+                frames.gesture_tick_fired();
+                present(frames);
+            }
+        });
+        self.set_gesture_timer(task);
+    }
+
+    fn claim_immediate_gesture_wake(&self) -> bool {
         self.gesture.as_ref().is_some_and(|gesture| {
             gesture.presenter.borrow().is_active()
                 && gesture.wake.replace(Some(GestureWake::Immediate))
@@ -1331,6 +1350,44 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn only_the_first_immediate_callback_runs_unless_the_gesture_is_abandoned(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for abandon in [false, true] {
+            let frames = Rc::new(gesture_frames());
+            frames.set_refresh_interval(1. / 120.);
+            let gesture = frames.gesture.as_ref().unwrap();
+            gesture.presenter.borrow_mut().enter_for_material_motion(1.);
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let delay = frames.schedule_gesture_tick_at(1.).unwrap();
+            let timer = cx.background_executor.timer(delay);
+            let ticks = calls.clone();
+            frames.set_gesture_timer(cx.foreground_executor.spawn(async move {
+                timer.await;
+                ticks.borrow_mut().push(0);
+            }));
+            cx.run_until_parked();
+            for request in 1..=3 {
+                let calls = calls.clone();
+                frames.schedule_immediate(
+                    || cx.foreground_executor.clone(),
+                    move |_| calls.borrow_mut().push(request),
+                );
+            }
+            assert!(calls.borrow().is_empty());
+            if abandon {
+                frames.abandon_gesture_mode();
+            }
+            cx.run_until_parked();
+            let expected: &[i32] = if abandon { &[] } else { &[1] };
+            assert_eq!(calls.borrow().as_slice(), expected);
+            cx.background_executor.advance_clock(delay);
+            cx.run_until_parked();
+            assert_eq!(calls.borrow().as_slice(), expected);
+        }
+    }
+
     #[test]
     fn an_immediate_gesture_wake_replaces_the_timer_until_it_fires_or_is_abandoned() {
         for mut sequence in 0..5u32.pow(7) {
@@ -1342,7 +1399,7 @@ mod tests {
                 gesture.presenter.borrow_mut().enter_for_material_motion(1.);
                 match sequence % 5 {
                     0 => {
-                        assert_eq!(frames.schedule_immediate_gesture(), pending != Some(true));
+                        assert_eq!(frames.claim_immediate_gesture_wake(), pending != Some(true));
                         pending = Some(true);
                     }
                     1 => {
@@ -1359,7 +1416,7 @@ mod tests {
                     }
                     3 => {
                         frames.abandon_gesture_mode();
-                        assert!(!frames.schedule_immediate_gesture());
+                        assert!(!frames.claim_immediate_gesture_wake());
                         pending = None;
                     }
                     _ => {
