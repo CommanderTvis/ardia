@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch, listenerPids, session, sleep } from "../../../../scripts/lib/instance.mjs";
-import { judgeLogin, keychainProblem, loginSteps, madeUpLogin, resultLine, scrubbed, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
+import { judgeLogin, keychainProblem, loginSteps, madeUpLogin, preparing, resultLine, scrubbed, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
 
 export const PHASES = ["create", "read", "back"];
 export const SEED_PAGES = ["page1", "page2"];
@@ -54,7 +54,8 @@ async function main() {
   const docs = path.join(home, "Library/Application Support", bundleId);
   const before = inFile === "-" ? { tabs: [], marks: [] } : JSON.parse(fs.readFileSync(inFile, "utf8"));
   const who = { create: "the previous GPUI build", read: "the new GPUI build", back: "the previous GPUI build again" }[phase];
-  setTimeout(() => { console.log(`FAIL  ${who} finished  (no result in 300 s)`); process.exit(3); }, 300_000).unref();
+  let doing = "starting it";
+  setTimeout(() => { console.log(`FAIL  ${who} finished  (no result in 300 s; the last step was ${doing})`); process.exit(3); }, 300_000).unref();
   if (listenerPids(port).length) { console.error(`gpui-update-carryover: port ${port} is taken`); process.exit(4); }
   fs.mkdirSync(docs, { recursive: true });
 
@@ -138,7 +139,8 @@ async function main() {
     report.marks.push(mark);
   }
   const tried = {};
-  if (phase !== "back") for (const login of logins) tried[login.profile] = await tryLogin(instance, login, { save: phase === "create" });
+  if (phase !== "back") for (const login of logins) tried[login.profile] = await tryLogin(instance, login, { save: phase === "create", onStep: (step) => { doing = `${step} (${login.profile})`; } });
+  doing = "quitting it and reading its files";
   await sleep(4000);
 
   execFileSync(process.env.CARRYOVER_QUIT, [String(instance.pid)]);
@@ -161,7 +163,8 @@ async function main() {
     const stored = storedUsernames(engine, profiles, origin);
     for (const profile of Object.keys(LOGIN_PAGES)) {
       const login = logins.find((saved) => saved.profile === profile);
-      const problem = judgeLogin({ stored: stored.includes(login?.username), ...tried[profile] }, login);
+      const judged = judgeLogin({ stored: stored.includes(login?.username), ...tried[profile] }, login);
+      const problem = phase === "create" ? preparing(judged) : judged;
       line(!problem, phase === "create" ? `${who} saved a login in the ${profile} profile and fills it in` : `${who} fills in the password the previous build saved in the ${profile} profile`, problem);
       console.log(`INFO  ${who}, ${profile} login: ${loginSteps(tried[profile])}`);
     }

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { testFolder } from "../lib/test-folder.mjs";
 
 const scripts = fileURLToPath(new URL("../../.agents/skills/release/scripts/", import.meta.url));
-const { commandLineProblem, judgeLogin, loginOf, loginSteps, madeUpLogin, resultLine, scrubbed, signatureProblem, tryLogin } = await import(join(scripts, "lib/saved-login.mjs"));
+const { commandLineProblem, judgeLogin, loginOf, loginSteps, madeUpLogin, preparing, resultLine, scrubbed, signatureProblem, tryLogin } = await import(join(scripts, "lib/saved-login.mjs"));
 const saved = { url: "http://127.0.0.1:9/page1.html", username: "carry-1", password: "made-up-1" };
 
 test("only the saved password itself passes, and every other outcome says plainly what is wrong", () => {
@@ -77,7 +77,31 @@ test("a password never reaches a printed line", () => {
   for (const unread of ["alice undefined", "alice", "", undefined]) assert.equal(loginOf(unread), null);
 });
 
-function pretendBuild({ keeps = (password) => password, readable = true, open = true, blankLooks = 0 }) {
+function virtualTime() {
+  let now = 0, turning = false;
+  const due = [];
+  const turn = () => {
+    if (turning) return;
+    turning = true;
+    setImmediate(() => {
+      turning = false;
+      const next = due.sort((a, b) => a.at - b.at).shift();
+      if (!next) return;
+      now = Math.max(now, next.at);
+      next.done();
+      if (due.length) turn();
+    });
+  };
+  const later = (ms, value) => new Promise((done) => {
+    if (ms === Infinity) return;
+    due.push({ at: now + ms, done: () => done(value) });
+    turn();
+  });
+  const within = (work, ms, late) => Promise.race([work, later(ms).then(() => { throw new Error(late); })]);
+  return { now: () => now, later, within, pause: (ms) => later(ms) };
+}
+
+function pretendBuild({ keeps = (password) => password, readable = true, open = true, blankLooks = 0, time = virtualTime(), answersAfter = () => 1, browserAfter = () => 1 }) {
   let entry = { username: saved.username, password: keeps(saved.password) };
   let at = saved.url;
   let stale = false;
@@ -87,8 +111,9 @@ function pretendBuild({ keeps = (password) => password, readable = true, open = 
   const seen = [];
   const page = {
     close() {},
-    async send(method, params) { seen.push(method); if (method === "Page.navigate") at = params.url; if (method === "Page.reload") { setTimeout(() => (stale = false), 150); looksLeft = blankLooks; clicked = false; } if (method === "Input.dispatchMouseEvent" && !stale && looksLeft <= 0) clicked = true; },
+    async send(method, params, { timeout = 10_000 } = {}) { seen.push(method); await time.within(time.later(answersAfter(method, params)), timeout, `${method}: "cdp timeout"`); if (method === "Page.navigate") at = params.url; if (method === "Page.reload") { time.later(150).then(() => (stale = false)); looksLeft = blankLooks; clicked = false; } if (method === "Input.dispatchMouseEvent" && !stale && looksLeft <= 0) clicked = true; },
     async eval(expression) {
+      await time.later(1);
       if (expression.includes("addPassword(")) { entry = { username: saved.username, password: keeps(saved.password) }; return true; }
       if (expression.includes("getCredentialGroups")) return readable;
       if (expression.includes("typeof globalThis.chrome")) return at.startsWith("chrome:");
@@ -99,15 +124,16 @@ function pretendBuild({ keeps = (password) => password, readable = true, open = 
       if (expression.includes("addEventListener(\"mousedown\"")) return void (watched = true);
       if (expression === "globalThis.clickArrived === true") return watched && clicked;
       if (expression.includes("visibilityState")) return "complete, visible, with the login form";
-      return clicked && !stale ? entry : { username: "", password: "" };
+      return clicked && !stale ? entry : null;
     },
   };
-  return { seen, address: () => at, instance: { page: async (match) => { if (open && match({ url: at })) return page; throw new Error("no page"); } } };
+  const browser = { close() {}, send: async () => { const ms = browserAfter(time.now()); if (ms === "gone") throw new Error("the target closed before replying"); await time.later(ms); } };
+  return { seen, time, address: () => at, options: { pause: time.pause }, instance: { browser: async () => browser, page: async (match) => { if (open && match({ url: at })) return page; throw new Error("no page"); } } };
 }
 
 test("a build that saves and fills the login passes, and leaves the tab on its page", async () => {
   const build = pretendBuild({});
-  const tried = await tryLogin(build.instance, saved, { save: true });
+  const tried = await tryLogin(build.instance, saved, { save: true, ...build.options });
   assert.equal(judgeLogin({ stored: true, ...tried }, saved), null);
   assert.match(loginSteps(tried), /^filled after \d+ ms, painted after \d+ ms, clicked after \d+ ms, read after \d+ ms$/);
   assert.equal(build.address(), saved.url);
@@ -115,31 +141,73 @@ test("a build that saves and fills the login passes, and leaves the tab on its p
 
 test("a page that is painted late is clicked only once it can take a click (#14955)", async () => {
   const build = pretendBuild({ blankLooks: 3 });
-  const tried = await tryLogin(build.instance, saved);
+  const tried = await tryLogin(build.instance, saved, build.options);
   assert.equal(judgeLogin({ stored: true, ...tried }, saved), null, loginSteps(tried));
   assert.equal(build.seen.filter((method) => method === "Input.dispatchMouseEvent").length, 2, "one click");
 });
 
 test("a filled form that can't be read isn't called empty, and the steps say where it stopped", async () => {
-  const unpainted = await tryLogin(pretendBuild({ blankLooks: Infinity }).instance, saved, { waitMs: 400 });
+  const attempt = (given, more) => { const build = pretendBuild(given); return tryLogin(build.instance, saved, { ...build.options, ...more }); };
+  const unpainted = await attempt({ blankLooks: Infinity }, { answers: 12 });
   assert.match(judgeLogin({ stored: true, ...unpainted }, saved), /was filled, but its page was never painted/);
   assert.match(loginSteps(unpainted), /^filled after \d+ ms, not painted, not clicked, not read; the page: complete, visible, with the login form$/);
-  const empty = await tryLogin(pretendBuild({ readable: false }).instance, saved, { waitMs: 300 });
+  const empty = await attempt({ readable: false }, { answers: 3 });
   assert.match(loginSteps(empty), /^not filled, not painted, not clicked, not read; the page: /);
   assert.equal(loginSteps({ untested: "NOT TESTED: x" }), "no step was reached");
   assert.equal(loginSteps(undefined), "no step was reached");
 });
 
 test("a build that gives back another password fails, and one whose login page isn't open is not tested", async () => {
-  const other = await tryLogin(pretendBuild({ keeps: () => "other" }).instance, saved);
+  const attempt = (given) => { const build = pretendBuild(given); return tryLogin(build.instance, saved, build.options); };
+  const other = await attempt({ keeps: () => "other" });
   assert.match(judgeLogin({ stored: true, ...other }, saved), /different password/);
-  const closed = await tryLogin(pretendBuild({ open: false }).instance, saved);
+  const closed = await attempt({ open: false });
   assert.match(judgeLogin({ stored: true, ...closed }, saved), /^NOT TESTED: the login page isn't open$/);
 });
 
 test("a build that can't read the password fails and says so", async () => {
   const build = pretendBuild({ readable: false });
-  const tried = await tryLogin(build.instance, saved, { waitMs: 300 });
+  const tried = await tryLogin(build.instance, saved, { answers: 3, ...build.options });
   assert.match(judgeLogin({ stored: true, ...tried }, saved), /can't be read/);
   assert.equal(build.address(), saved.url);
+});
+
+const goingBack = (method, params) => method === "Page.navigate" && params.url === saved.url;
+
+test("a Mac too busy to answer anyone for a minute doesn't count against the page (#17336)", async () => {
+  const time = virtualTime();
+  const build = pretendBuild({ time, answersAfter: (...asked) => (goingBack(...asked) ? 48_000 : 1), browserAfter: () => 4_000 });
+  const tried = await tryLogin(build.instance, saved, { save: true, ...build.options });
+  assert.equal(judgeLogin({ stored: true, ...tried }, saved), null, tried.untested);
+  assert.ok(time.now() > 48_000, `${time.now()} ms`);
+});
+
+test("a page that hangs while the browser answers fails in about the old ten seconds, and the step is named", async () => {
+  for (const [hangs, step] of [
+    [goingBack, "going back to the login page"],
+    [(method, params) => method === "Page.navigate" && !goingBack(method, params), "opening the password page"],
+    [(method) => method === "Page.reload", "reloading the login page"],
+  ]) {
+    const build = pretendBuild({ answersAfter: (...asked) => (hangs(...asked) ? Infinity : 1) });
+    const steps = [];
+    const { untested } = await tryLogin(build.instance, saved, { save: true, onStep: (name) => steps.push(name), ...build.options });
+    assert.equal(untested, `NOT TESTED: ${step}: the page gave no answer while the browser answered 100 times`);
+    assert.ok(steps.includes(step));
+    assert.ok(build.time.now() > 9_000 && build.time.now() < 25_000, `${step}: ${build.time.now()} ms`);
+  }
+});
+
+test("a browser that is gone ends the check at once", async () => {
+  const build = pretendBuild({ answersAfter: (...asked) => (goingBack(...asked) ? Infinity : 1), browserAfter: (now) => (now > 1_000 ? "gone" : 1) });
+  const { untested } = await tryLogin(build.instance, saved, { save: true, ...build.options });
+  assert.match(untested, /^NOT TESTED: .*the target closed before replying$/);
+  assert.ok(build.time.now() < 2_000, `${build.time.now()} ms`);
+});
+
+test("trouble while the previous build prepares the login is told apart from a fault in the new build", () => {
+  assert.match(preparing("NOT TESTED: going back to the login page: x"), /^preparing with the previous build failed, which says nothing about the new one; NOT TESTED: going back/);
+  for (const result of [null, "the saved login is gone"]) assert.equal(preparing(result), result);
+  const source = readFileSync(join(scripts, "gpui-update-carryover.mjs"), "utf8");
+  assert.match(source, /phase === "create" \? preparing\(judged\) : judged/);
+  for (const name of ["gpui-update-carryover.mjs", "gpui-carryover.mjs"]) assert.match(readFileSync(join(scripts, name), "utf8"), /the last step was \$\{doing\}/, name);
 });

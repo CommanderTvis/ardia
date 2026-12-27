@@ -3,7 +3,9 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { sleep } from "../../../../../scripts/lib/instance.mjs";
 
-const FORM_WAIT_MS = 20_000;
+const BEAT_MS = 100;
+const ANSWERS = { reply: 100, passwordPage: 300, form: 200, click: 50 };
+const NO_LIMIT_OF_ITS_OWN = { timeout: 600_000 };
 const PASSWORD_FIELD = `document.querySelector("input[type=password]")`;
 
 export const madeUpLogin = () => ({ username: `carry-${randomBytes(4).toString("hex")}`, password: `made-up-${randomBytes(12).toString("hex")}` });
@@ -41,45 +43,90 @@ export async function keychainProblem(instance) {
   return commandLineProblem(await engineCommandLine(instance).catch(() => ""));
 }
 
-async function tabAt(instance, url, work) {
-  const page = await instance.page((target) => target.url === url, { timeout: 10_000 }).catch(() => null);
-  if (!page) throw new Error("the login page isn't open");
-  try {
-    return await work(page);
-  } finally {
-    page.close();
+class Visit {
+  constructor(page, browser, { pause = sleep, onStep = () => {} }) {
+    Object.assign(this, { page, browser, pause, onStep });
+  }
+  async beat(budget) {
+    budget.left -= 1;
+    await this.browser.send("Browser.getVersion", {}, NO_LIMIT_OF_ITS_OWN).catch((error) => { throw Object.assign(error, { browserGone: true }); });
+    await this.pause(BEAT_MS);
+  }
+  async reply(step, work, budget = { left: ANSWERS.reply }) {
+    this.onStep(step);
+    const last = Math.max(0, budget.left - ANSWERS.reply);
+    const given = budget.left - last;
+    let settled = null;
+    const answer = work.then((value) => { settled = { value }; }, (error) => { settled = { error }; });
+    while (!settled && budget.left > last) {
+      const beat = this.beat(budget);
+      beat.catch(() => {});
+      await Promise.race([answer, beat]).catch((error) => { throw Object.assign(new Error(`${step}: ${error.message}`), { browserGone: true }); });
+    }
+    if (!settled) throw new Error(`${step}: the page gave no answer while the browser answered ${given} times`);
+    if (settled.error) throw new Error(`${step}: ${settled.error.message}`);
+    return settled.value;
+  }
+  send(step, method, params = {}) { return this.reply(step, this.page.send(method, params, NO_LIMIT_OF_ITS_OWN)); }
+  eval(step, expression, budget) { return this.reply(step, this.page.eval(expression, NO_LIMIT_OF_ITS_OWN), budget); }
+  async until(step, answers, expression) {
+    for (const budget = { left: answers }; budget.left > 0;) {
+      const value = await this.eval(step, expression, budget).catch((error) => { if (error.browserGone) throw error; return null; });
+      if (value) return value;
+      if (budget.left > 0) await this.beat(budget);
+    }
+    return null;
   }
 }
 
-async function within(waitMs, read) {
-  for (const end = Date.now() + waitMs; ; await sleep(200)) {
-    const value = await read().catch(() => null);
-    if (value || Date.now() > end) return value || null;
+async function tabAt(instance, url, options, work) {
+  const browser = await instance.browser();
+  try {
+    let page = null;
+    for (const budget = { left: ANSWERS.reply }; !page && budget.left > 0;) {
+      page = await instance.page((target) => target.url === url, { timeout: 0 }).catch(() => null);
+      if (!page) await new Visit(null, browser, options).beat(budget);
+    }
+    if (!page) throw new Error("the login page isn't open");
+    try {
+      return await work(new Visit(page, browser, options));
+    } finally {
+      page.close();
+    }
+  } finally {
+    browser.close();
   }
 }
 
-const onPasswordPage = (instance, url, work) => tabAt(instance, url, async (page) => {
-  await page.send("Page.navigate", { url: "chrome://password-manager/passwords" });
+const onPasswordPage = (instance, url, options, work) => tabAt(instance, url, options, async (visit) => {
+  await visit.send("opening the password page", "Page.navigate", { url: "chrome://password-manager/passwords" });
+  const back = async () => {
+    await visit.send("going back to the login page", "Page.navigate", { url });
+    await visit.until("loading the login page again", ANSWERS.reply, `location.href === ${JSON.stringify(url)} && document.readyState === "complete"`);
+  };
+  let result;
   try {
-    if (!(await within(30_000, () => page.eval(`typeof globalThis.chrome?.passwordsPrivate?.addPassword === "function"`)))) throw new Error("the password page didn't load");
-    return await work(page);
-  } finally {
-    await page.send("Page.navigate", { url });
-    await within(10_000, () => page.eval(`location.href === ${JSON.stringify(url)} && document.readyState === "complete"`));
+    if (!(await visit.until("loading the password page", ANSWERS.passwordPage, `typeof globalThis.chrome?.passwordsPrivate?.addPassword === "function"`))) throw new Error("the password page didn't load");
+    result = await work(visit);
+  } catch (error) {
+    await back().catch(() => {});
+    throw error;
   }
+  await back();
+  return result;
 });
 
-export function saveLogin(instance, url, login) {
+export function saveLogin(instance, url, login, options = {}) {
   const entry = JSON.stringify({ url, username: login.username, password: login.password, note: "", useAccountStore: false });
-  return onPasswordPage(instance, url, async (page) => {
-    if (await page.eval(`chrome.passwordsPrivate.addPassword(${entry}).then(() => true, () => false)`).catch(() => false)) return;
+  return onPasswordPage(instance, url, options, async (visit) => {
+    if (await visit.eval("saving the login", `chrome.passwordsPrivate.addPassword(${entry}).then(() => true, () => false)`)) return;
     throw new Error("the password page didn't take the login");
   });
 }
 
-export function listsLogin(instance, url, username) {
+export function listsLogin(instance, url, username, options = {}) {
   const listed = `chrome.passwordsPrivate.getCredentialGroups().then((groups) => groups.some((group) => group.entries.some((entry) => entry.username === ${JSON.stringify(username)})))`;
-  return onPasswordPage(instance, url, (page) => page.eval(listed)).catch(() => null);
+  return onPasswordPage(instance, url, options, (visit) => visit.eval("listing the saved logins", listed)).catch(() => null);
 }
 
 const MARKED = `!globalThis.beforeReload && document.readyState === "complete" && !!${PASSWORD_FIELD}?.matches(":autofill")`;
@@ -87,39 +134,41 @@ const PAINTED = `performance.getEntriesByType("paint").some((entry) => entry.nam
 const WATCH_CLICKS = `addEventListener("mousedown", () => { globalThis.clickArrived = true; }, true)`;
 const SHOWN = `[document.readyState, document.visibilityState, ${PASSWORD_FIELD} ? "with the login form" : "without a login form"].join(", ")`;
 
-export const filledLogin = (instance, url, waitMs = FORM_WAIT_MS) => tabAt(instance, url, async (page) => {
+export const filledLogin = (instance, url, { answers = ANSWERS.form, ...options } = {}) => tabAt(instance, url, options, async (visit) => {
   const began = Date.now();
   const seen = {};
-  const reached = async (step, waited, expression) => {
-    if (!(await within(waited, () => page.eval(expression)))) return false;
+  const reached = async (step, wanted, expression) => {
+    if (!(await visit.until(`waiting for the login form to be ${step}`, wanted, expression))) return false;
     seen[step] = Date.now() - began;
     return true;
   };
   let login = null;
-  await page.eval("globalThis.beforeReload = true");
-  await page.send("Page.reload");
-  if ((await reached("filled", waitMs, MARKED)) && (await reached("painted", waitMs, PAINTED))) {
-    await page.eval(WATCH_CLICKS);
-    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: 20, y: 20, button: "left", clickCount: 1 });
-    if (await reached("clicked", 5_000, "globalThis.clickArrived === true")) login = await within(5_000, async () => {
-      const read = await page.eval(`({ username: document.querySelector("[name=username]").value, password: ${PASSWORD_FIELD}.value })`);
+  await visit.eval("marking the login page", "globalThis.beforeReload = true");
+  await visit.send("reloading the login page", "Page.reload");
+  if ((await reached("filled", answers, MARKED)) && (await reached("painted", answers, PAINTED))) {
+    await visit.eval("watching for the click", WATCH_CLICKS);
+    for (const type of ["mousePressed", "mouseReleased"]) await visit.send("clicking the login page", "Input.dispatchMouseEvent", { type, x: 20, y: 20, button: "left", clickCount: 1 });
+    if (await reached("clicked", ANSWERS.click, "globalThis.clickArrived === true")) login = await visit.until("reading the login form", ANSWERS.click, `(() => {
+      const read = { username: document.querySelector("[name=username]").value, password: ${PASSWORD_FIELD}.value };
       return read.password ? read : null;
-    });
+    })()`);
   }
   if (login) seen.read = Date.now() - began;
-  else seen.page = (await page.eval(SHOWN).catch(() => null)) ?? "no answer";
+  else seen.page = (await visit.eval("looking at the login page", SHOWN).catch(() => null)) ?? "no answer";
   return { login, seen };
 });
 
-export async function tryLogin(instance, login, { save = false, waitMs } = {}) {
+export async function tryLogin(instance, login, { save = false, ...options } = {}) {
   try {
-    if (save) await saveLogin(instance, login.url, login);
-    const { login: filled, seen } = await filledLogin(instance, login.url, waitMs);
-    return { filled, seen, listed: filled ? null : await listsLogin(instance, login.url, login.username) };
+    if (save) await saveLogin(instance, login.url, login, options);
+    const { login: filled, seen } = await filledLogin(instance, login.url, options);
+    return { filled, seen, listed: filled ? null : await listsLogin(instance, login.url, login.username, options) };
   } catch (error) {
     return { untested: `NOT TESTED: ${error.message}` };
   }
 }
+
+export const preparing = (problem) => (problem?.startsWith("NOT TESTED") ? `preparing with the previous build failed, which says nothing about the new one; ${problem}` : problem);
 
 export function loginSteps({ seen } = {}) {
   if (!seen) return "no step was reached";
