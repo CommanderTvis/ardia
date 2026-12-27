@@ -1255,6 +1255,7 @@ class LinuxAppHost : public TabStripModelObserver {
   std::vector<Browser*> hold_syncs;
   void SyncCliHoldOf(Browser* b) { hold_syncs.push_back(b); }
   void NoteOpenedTab(Browser*, TabStripModel*, content::WebContents*, int, bool) {}
+  void ReleaseTabsInApp(TabStripModel*) {}
   void InvalidateWeakPtrsForTest() { weak_factory_.InvalidateWeakPtrs(); }
   void RegisterTab(Browser* b, content::WebContents* c, const std::string& k, bool shown) {
     b->strip.tabs.push_back(c); core_.tabs[k] = c; hosted_[b]; AttachTab(c, k);
