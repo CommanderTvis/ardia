@@ -467,6 +467,7 @@ impl Tx<'_> {
                     group.icon = info.icon.clone();
                     group.color = info.color;
                     group.pinned = info.pinned;
+                    info.rejoin_open_copies(&mut group, &self.s.groups);
                     Arc::make_mut(&mut self.s.groups).insert(gid, Arc::new(group));
                     self.out.changes.note(Topics::GROUPS, false);
                 }

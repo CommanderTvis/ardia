@@ -1,7 +1,11 @@
 use super::*;
+use crate::actions::pin_mirror::key_field;
 use crate::groups::ClosedGroupInfo;
 use crate::json::Fields;
+use crate::split_origins::OriginGroup;
 
+const CLOSED_KEYS: &str = "pinKeys";
+const CLOSED_KEY: &str = "pinKey";
 const CLOSED_CHROMIUM_IDS: &str = "chromiumGroupIds";
 const CHROMIUM_GROUP_ID: &str = "chromiumGroupId";
 
@@ -43,8 +47,53 @@ impl GroupPatch {
     }
 }
 
+type OpenKeys = HashSet<(ProfileId, String)>;
+
+fn open_keys(groups: &groups::Groups) -> OpenKeys {
+    let open = groups.values().filter(|g| !g.pinned);
+    open.map(|g| (g.profile_id.clone(), g.pin_key().to_owned()))
+        .collect()
+}
+
+fn rejoin(group: &mut TabGroup, key: &str, open: &OpenKeys) {
+    if open.contains(&(group.profile_id.clone(), key.to_owned())) {
+        group.pin_key = key_field(group.id.as_str(), key);
+    }
+}
+
+impl ClosedGroupInfo {
+    pub(in crate::actions) fn rejoin_open_copies(
+        &self,
+        group: &mut TabGroup,
+        groups: &groups::Groups,
+    ) {
+        if self.pinned {
+            return;
+        }
+        let saved = self.extra.get(CLOSED_KEY).and_then(|key| key.as_str());
+        rejoin(group, saved.unwrap_or(self.id.as_str()), &open_keys(groups));
+    }
+}
+
+impl OriginGroup {
+    pub(in crate::actions) fn give_key_back(&self, group: &mut TabGroup, groups: &groups::Groups) {
+        if group.pinned {
+            group.pin_key = self.pin_key.clone();
+        } else {
+            let key = self.pin_key.as_deref().unwrap_or(self.id.as_str());
+            rejoin(group, key, &open_keys(groups));
+        }
+    }
+}
+
 impl TabGroup {
+    fn open_copy_key(&self) -> Option<&String> {
+        self.pin_key.as_ref().filter(|_| !self.pinned)
+    }
+
     pub fn info(&self) -> ClosedGroupInfo {
+        let key = self.open_copy_key();
+        let key = key.map(|key| (CLOSED_KEY.to_owned(), key.clone().into()));
         ClosedGroupInfo {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -52,7 +101,7 @@ impl TabGroup {
             color: self.color,
             pinned: self.pinned,
             auto_ungroup: self.auto_ungroup && self.pinned_opener_id.is_none(),
-            extra: Fields::new(),
+            extra: key.into_iter().collect(),
         }
     }
 
@@ -61,6 +110,37 @@ impl TabGroup {
             ids.group()
         } else {
             id.clone()
+        }
+    }
+
+    pub(crate) fn closed_ids<'a>(
+        groups: &groups::Groups,
+        ids: impl Iterator<Item = &'a GroupId> + Clone,
+    ) -> Fields {
+        let mut extra = Self::closed_chromium_ids(groups, ids.clone());
+        let keys: Fields = ids
+            .filter_map(|id| {
+                let key = groups.get(id)?.open_copy_key()?;
+                Some((id.to_string(), key.clone().into()))
+            })
+            .collect();
+        if !keys.is_empty() {
+            extra.insert(CLOSED_KEYS.into(), keys.into());
+        }
+        extra
+    }
+
+    pub(crate) fn id_restorer<'a>(
+        groups: &groups::Groups,
+        extra: &'a Fields,
+    ) -> impl FnMut(&mut TabGroup, &GroupId) + 'a {
+        let mut restore_chromium_id = Self::chromium_id_restorer(groups, extra);
+        let saved = extra.get(CLOSED_KEYS).and_then(|keys| keys.as_object());
+        let open = open_keys(groups);
+        move |group, original| {
+            restore_chromium_id(group, original);
+            let key = saved.and_then(|keys| keys.get(original.as_str())?.as_str());
+            rejoin(group, key.unwrap_or(original.as_str()), &open);
         }
     }
 

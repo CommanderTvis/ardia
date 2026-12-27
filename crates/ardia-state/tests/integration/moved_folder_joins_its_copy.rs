@@ -263,3 +263,126 @@ fn a_tab_split_out_of_the_copy_goes_back_to_the_joined_folder() {
     scene.w.act(Action::Unsplit { split });
     is_back_in(&scene, "two", &[OUTER]);
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Closed {
+    EachPage,
+    PagesTogether,
+    WholeFolder,
+}
+
+impl Scene {
+    fn keep_a_new_tab_page_in(&mut self, folder: &str, window: usize) {
+        let made = self.w.act(Action::NewTab {
+            window: self.windows[window].clone(),
+            tab: NewTab::default(),
+        });
+        let group = self.named(folder, window);
+        self.w.act(Action::AddToGroup {
+            group,
+            tabs: vec![made.tab.expect("a New Tab page")],
+        });
+    }
+
+    fn close_and_reopen(&mut self, closed: Closed, from: usize) {
+        let folder = self.named(OUTER, from);
+        let s = &self.w.state;
+        let mut pages = s.groups[&folder].tab_ids.clone();
+        pages.retain(|t| !s.tabs[t].url.is_empty());
+        let close = |tabs| Action::CloseTabs {
+            tabs,
+            last_closes_window: false,
+        };
+        match closed {
+            Closed::EachPage => {
+                for page in pages {
+                    self.w.act(close(vec![page]));
+                }
+            }
+            Closed::PagesTogether => {
+                self.w.act(close(pages));
+            }
+            Closed::WholeFolder => {
+                self.w.act(Action::CloseGroup { group: folder });
+            }
+        }
+        check_invariants(&self.w.state);
+        while !(self.w.state.closed.tabs.is_empty() && self.w.state.closed.groups.is_empty()) {
+            self.w.act(Action::ReopenClosed { window: None });
+            check_invariants(&self.w.state);
+        }
+    }
+}
+
+#[test]
+fn reopened_pages_go_back_to_the_folder_a_window_still_has() {
+    let mut wrong = Vec::new();
+    for (nested, blank_in_folder) in [(false, OUTER), (true, OUTER), (true, INNER)] {
+        for closed in [Closed::EachPage, Closed::PagesTogether, Closed::WholeFolder] {
+            for from in [0, 1] {
+                let mut plain = Scene::new(nested, None);
+                plain.close_and_reopen(closed, from);
+                for blank_in in [0, 1] {
+                    let case = format!(
+                        "nested {nested}, {closed:?} from window {from}, New Tab page in {blank_in_folder} of {blank_in}"
+                    );
+                    let mut scene = Scene::new(nested, None);
+                    scene.keep_a_new_tab_page_in(blank_in_folder, blank_in);
+                    scene.close_and_reopen(closed, from);
+                    let twice = scene.folders_listed_twice();
+                    if !twice.is_empty() {
+                        wrong.push(format!("{case}: {twice:?} twice"));
+                        continue;
+                    }
+                    for window in [0, 1] {
+                        let listed = |scene: &Scene| -> BTreeSet<Row> {
+                            let mut rows = scene.rows(window);
+                            if !matches!(closed, Closed::WholeFolder) {
+                                rows.iter_mut().for_each(|(_, path)| path.truncate(1));
+                            }
+                            rows.into_iter().collect()
+                        };
+                        let (now, expected) = (listed(&scene), listed(&plain));
+                        if now != expected {
+                            wrong.push(format!(
+                                "{case}, window {window}: {now:?} instead of {expected:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_tab_leaves_its_split_for_the_folder_another_window_still_has() {
+    for split_in in [0, 1] {
+        let mut scene = Scene::new(false, None);
+        scene.keep_a_new_tab_page_in(OUTER, 1 - split_in);
+        for name in ["two", "one"] {
+            let tab = page(&scene, name, split_in);
+            scene.w.act(Action::ActivateTab { tab });
+            let (tab, anchor) = (page(&scene, name, split_in), page(&scene, "last", split_in));
+            scene.w.act(Action::DropIntoSplit {
+                tab,
+                anchor,
+                side: SplitSide::Left,
+            });
+        }
+        let mut splits = scene.w.state.splits.keys();
+        let split = splits.next().expect("a split").clone();
+        scene.w.act(Action::Unsplit { split });
+        check_invariants(&scene.w.state);
+        let twice = scene.folders_listed_twice();
+        assert!(twice.is_empty(), "split in {split_in}: {twice:?} twice");
+        for name in ["one", "two"] {
+            let folder = scene
+                .w
+                .state
+                .group_of(page(&scene, name, split_in).as_str());
+            assert_eq!(folder.map(|g| g.name.as_str()), Some(OUTER), "{name}");
+        }
+    }
+}
