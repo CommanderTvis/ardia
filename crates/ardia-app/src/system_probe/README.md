@@ -21,4 +21,6 @@ For a tarball, run its `install.sh` and start the installed launcher. For a manu
 
 Linux writes allow 12 seconds beyond the normal 10-second deadline because `xdg-settings` can wait four seconds each while adding HTML, about and unknown handlers to a local HTTP/HTTPS entry (#18548). For a local file with action groups, require all five types up front because the tool appends repairs to the last group. System entries need only the two web schemes.
 
-The status probe and the write use the same eligibility check. If XDG cannot safely use an entry, Settings omits the action and the launch counter skips it even when that desktop ID is already selected (#18548). The local MIME list preserves the carriage return on Windows-style lines because XDG sees it as part of the last type unless the list ends with a semicolon.
+The status probe and the write use the same eligibility check. If XDG cannot safely use an entry, Settings omits the action and the launch counter skips it even when that desktop ID is already selected (#18548).
+
+Use Unix line endings, an exact `[Desktop Entry]` header and a newline after `Exec=`. Otherwise the generic `xdg-open` reader can skip the launcher and open a lower-priority copy even when `xdg-settings check` reports success (#18548). Use absolute XDG data paths because desktop tools can interpret relative paths differently.

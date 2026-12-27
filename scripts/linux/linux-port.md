@@ -2633,7 +2633,10 @@ For an AppImage, keep the executable in a stable location. To register it for yo
 entry first. Replacing it redirects existing links associated with that desktop ID. Start the image and
 open Settings → General.
 
-Start the command line with `Exec=` exactly as shown. Use a plain absolute path with no spaces, quotes
+Use absolute paths for the XDG data directories. Save the file with Unix line endings and no spaces
+around `[Desktop Entry]`. Start the command line with `Exec=` exactly as shown and end it with a newline.
+Otherwise `xdg-open` can skip this entry and launch a different copy.
+Use a plain absolute path with no spaces, quotes
 or special characters such as `%` and parentheses. The executable lookup in `xdg-settings` 1.2.1 treats
 quotes literally. For an AppImage with a more complex path, use a symlink to the image. Keep the full
 `MimeType=` line in the main group exactly as shown, especially if you add desktop actions. On a local

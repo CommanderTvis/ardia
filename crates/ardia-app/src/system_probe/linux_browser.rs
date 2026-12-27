@@ -86,19 +86,20 @@ fn matches_installation(
 }
 
 fn browser_command(text: &str, path: &OsStr, local: bool) -> Option<PathBuf> {
-    if text.contains('\0') {
+    if text.contains(['\0', '\r']) {
         return None;
     }
     let mut lines = text
-        .split_terminator('\n')
+        .split_inclusive('\n')
         .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
-    if lines.next()?.trim() != "[Desktop Entry]" {
+    if lines.next()? != "[Desktop Entry]\n" {
         return None;
     }
     let mut fields = std::collections::HashMap::new();
     let mut in_entry = true;
-    for raw in lines {
-        let line = raw.trim_matches([' ', '\t', '\r']);
+    for record in lines {
+        let raw = record.trim_end_matches('\n');
+        let line = raw.trim_matches([' ', '\t']);
         if line.starts_with('[') {
             if line == "[Desktop Entry]" || !line.ends_with(']') {
                 return None;
@@ -112,7 +113,7 @@ fn browser_command(text: &str, path: &OsStr, local: bool) -> Option<PathBuf> {
             } else {
                 value.trim_matches([' ', '\t'])
             };
-            if (key == "Exec" && !raw.starts_with("Exec="))
+            if (key == "Exec" && (!raw.starts_with("Exec=") || !record.ends_with('\n')))
                 || (raw.starts_with("Exec[") && !fields.contains_key("Exec"))
                 || fields.insert(key, value).is_some()
             {
@@ -314,6 +315,26 @@ mod tests {
     }
 
     #[test]
+    fn xdg_open_must_find_the_main_group_and_read_its_exec_line() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().as_os_str();
+        executable(&root.path().join("ardia"), "");
+        let valid = entry("ardia").replace("Exec=ardia %U\n", "") + "Exec=ardia %U\n";
+        for local in [false, true] {
+            assert!(browser_command(&valid, path, local).is_some());
+            for invalid in [
+                valid.replace('\n', "\r\n"),
+                valid.replace("%U\n", "%U\r\n"),
+                valid.replace("[Desktop Entry]", "[Desktop Entry] "),
+                valid.replace("[Desktop Entry]", " [Desktop Entry]"),
+                valid.trim_end().to_owned(),
+            ] {
+                assert_eq!(browser_command(&invalid, path, local), None, "{invalid:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_first_entry_can_mask_but_never_borrow_a_lower_priority_installation() {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().canonicalize().unwrap();
@@ -347,11 +368,10 @@ mod tests {
         fs::write(file(&home), &complete).unwrap();
         assert!(matches(&[&system]));
         let crlf = complete.replace('\n', "\r\n");
-        fs::write(file(&home), &crlf).unwrap();
-        assert!(matches(&[&system]));
         for unsafe_entry in [
             action,
             crlf.replace("https;\r", "https\r"),
+            crlf,
             valid.replace("MimeType=", "MimeType ="),
             valid.replace("MimeType=", " MimeType="),
             complete.replace("MimeType=", "MimeType= "),
