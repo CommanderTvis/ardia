@@ -478,7 +478,7 @@ impl AppCoordinator {
         self.begin_engine_events();
         let mut batch = PageBatch::default();
         let mut commits = Vec::new();
-        let mut left_home = Vec::new();
+        let mut moved = crate::moved_pages::MovedPages::default();
         for counted in events {
             let _counting = counted.enter();
             let event = counted.into_inner();
@@ -528,24 +528,12 @@ impl AppCoordinator {
             }
             self.flush_pages(&mut batch);
             self.report_commits(&mut commits);
-            match event {
-                EngineEvent::TabRemoved { window, tab } => {
-                    left_home.push(crate::counted::Counted::new((window, tab)));
-                }
-                EngineEvent::TabInserted { window, tab, .. }
-                    if self.state_window(window).is_some() =>
-                {
-                    left_home.retain(|page| page.get().1 != tab);
-                }
-                _ => {}
-            }
+            moved.note(self, &event);
             self.apply_event(event);
         }
         self.flush_pages(&mut batch);
         self.report_commits(&mut commits);
-        for page in left_home {
-            page.run(|(window, tab)| self.let_go_of_moved_page(window, tab));
-        }
+        moved.let_go(self);
         if let Some(recovery) = media_recovery {
             recovery.run(|frames| self.refresh_resynced_media(&frames));
         }
@@ -2651,7 +2639,7 @@ impl AppCoordinator {
         self.replay_unbound_commits(tab);
     }
 
-    fn on_tab_will_close(&self, tab: EngineTabId) {
+    pub(crate) fn on_tab_will_close(&self, tab: EngineTabId) {
         self.note_shown_tab_closing(tab);
         self.forget_app_link_tab(tab);
         self.forget_page_notes_of(tab);
@@ -2748,29 +2736,6 @@ impl AppCoordinator {
             tabs: vec![state_tab],
             last_closes_window: self.engine_close_ends_window(&state, &listed.window_id),
         });
-    }
-
-    fn let_go_of_moved_page(&self, window: EngineWindowId, tab: EngineTabId) {
-        let still_here = {
-            let bridge = self.bridge.lock();
-            bridge
-                .tabs
-                .by_right(&tab)
-                .and_then(|state_tab| bridge.tab_home(state_tab))
-                .and_then(|home| bridge.windows.by_left(home))
-                .is_some_and(|home| *home == window && !bridge.closing_windows.contains_key(home))
-        };
-        if !still_here || self.is_shutting_down() || self.engine_is_quitting() {
-            return;
-        }
-        let lives_elsewhere = self
-            .engine()
-            .and_then(|engine| engine.tab_info(tab).ok())
-            .is_some_and(|page| !page.closed);
-        if lives_elsewhere {
-            log::info!("{tab} moved to a window that isn't Ardia's, so its tab closes");
-            self.on_tab_will_close(tab);
-        }
     }
 
     fn on_window_closed(&self, window: EngineWindowId) {
