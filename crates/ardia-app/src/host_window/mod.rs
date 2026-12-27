@@ -50,10 +50,7 @@ pub trait HostWindowBridge: Send + Sync {
 
     fn is_visible(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool;
 
-    fn is_shown_on_screen(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool {
-        self.geometry(coordinator, window)
-            .is_some_and(|frame| frame.is_visible_on_screen() && frame.is_shown_on_screen())
-    }
+    fn is_shown_on_screen(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool;
 
     fn set_frame(
         &self,
