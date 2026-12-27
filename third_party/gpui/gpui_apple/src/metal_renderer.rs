@@ -736,10 +736,6 @@ struct ChromeImage {
 }
 
 impl ChromeImage {
-    fn set_contents(&self, contents: Option<&objc2::runtime::AnyObject>) {
-        with_disabled_actions(|| unsafe { self.layer.setContents(contents) });
-    }
-
     fn allocate(
         layer: &CAMetalLayer,
         source: &ProtocolObject<dyn MTLTexture>,
@@ -800,9 +796,15 @@ struct ChromeSurface {
     spares: SmallVec<[ChromeTexture; 2]>,
 }
 
+impl ChromeSurface {
+    fn set_contents(&self, contents: Option<&objc2::runtime::AnyObject>) {
+        with_disabled_actions(|| unsafe { self.image.layer.setContents(contents) });
+    }
+}
+
 impl Drop for ChromeSurface {
     fn drop(&mut self) {
-        self.image.set_contents(self.queue.as_deref());
+        self.set_contents(self.queue.as_deref());
     }
 }
 
@@ -909,7 +911,7 @@ impl ChromeSurfaces {
                     spares: SmallVec::new(),
                 },
             };
-            frame.image.set_contents(Some((*surface).as_ref()));
+            frame.set_contents(Some((*surface).as_ref()));
             current.push(frame);
         }
         self.shown.replace(current);
