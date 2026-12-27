@@ -1,5 +1,6 @@
 mod address_rows;
 mod exact_fields;
+mod menu_popup;
 
 use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
@@ -50,6 +51,7 @@ pub const DETAILS_ICON: f32 = 48.0;
 pub const EMPTY_TOP: f32 = 40.0;
 
 pub use super::navigation::{Detail, Preferences};
+use menu_popup::{MenuItem, menu_popup};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sheet {
@@ -427,32 +429,6 @@ pub(crate) fn site_icon(
             &favicon, side, &p,
         ))
         .into_any_element()
-}
-
-pub struct MenuItem {
-    pub label: SharedString,
-    pub checked: bool,
-    pub command: String,
-}
-
-pub fn menu_popup(
-    view: &SettingsWindowView,
-    (id, name): (&str, impl Into<SharedString>),
-    label: impl Into<SharedString>,
-    min_width: f32,
-    items: Vec<MenuItem>,
-) -> AnyElement {
-    let items = items
-        .into_iter()
-        .map(|item| panes::PopupItem {
-            value: None,
-            label: item.label,
-            checked: item.checked,
-            verbatim: false,
-            msgs: vec![cmd(item.command)],
-        })
-        .collect();
-    panes::popup(view, (id, name), label, min_width, false, items)
 }
 
 fn unlocked(view: &SettingsWindowView, profile: &ProfileId) -> bool {
