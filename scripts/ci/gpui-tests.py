@@ -1920,27 +1920,33 @@ def tracked_child(command, label, **options):
 
 
 def read_as_root(*command):
-    return subprocess.run(
-        ["sudo", "-n", *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-    ).stdout.decode(errors="replace")
+    try:
+        shown = subprocess.run(
+            ["sudo", "-n", *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return shown.stdout.decode(errors="replace")
 
 
-def gpu_resets(wait=GPU_RESET_WAIT):
+def recent_gpu_resets():
+    return set(read_as_root("find", GPU_RESET_REPORTS, "-name", "*.gpuRestart", "-mmin", "-2").splitlines())
+
+
+def gpu_resets(earlier, wait=GPU_RESET_WAIT):
     deadline = time.monotonic() + wait
-    recent = ("find", GPU_RESET_REPORTS, "-name", "*.gpuRestart", "-mmin", "-2")
-    earlier = reports = read_as_root(*recent).splitlines()
-    while reports == earlier and time.monotonic() < deadline:
+    while not (reports := recent_gpu_resets() - earlier) and time.monotonic() < deadline:
         time.sleep(SIGNAL_CHECK_SECONDS)
-        reports = read_as_root(*recent).splitlines()
     told = []
     for path in sorted(reports):
         rows = [line for line in read_as_root("cat", path).splitlines() if line.startswith(GPU_RESET_FACTS)]
         told.append("\n".join([f"GPU reset {Path(path).name}", *(rows or ["unreadable"])]))
-    return "\n".join(told) or f"macOS wrote no GPU reset report within {wait} s"
+    return "\n".join(told) or f"no new GPU reset report from macOS within {wait} s"
 
 
 def run_logged(command, *, cwd, env, timeout, label, capture_output=True, cancelled=None):
     limit = bounded(timeout, label)
+    earlier_resets = recent_gpu_resets() if sys.platform == "darwin" and os.environ.get("CI") else set()
     print(f"==> start {label}", flush=True)
     with tempfile.TemporaryFile() if capture_output else nullcontext() as log, tracked_child(
         command, label, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT if capture_output else None,
@@ -1973,7 +1979,7 @@ def run_logged(command, *, cwd, env, timeout, label, capture_output=True, cancel
             return code, ""
         output = read_log(log)
         if code and GPU_HANG in output and sys.platform == "darwin":
-            output += f"\n{gpu_resets()}\n"
+            output += f"\n{gpu_resets(earlier_resets)}\n"
         return code, output
 
 
@@ -2674,13 +2680,13 @@ def run_lanes(lanes, *, beside=None, reserved=0):
     return result
 
 
-def harness_job(executables, pair, *, note=None, **options):
+def harness_job(executables, pair, *, note=None, gpu=None, **options):
     if pair == GOLDEN_IMAGES:
         options["env_extra"] = {**golden_images_env(), **(options.get("env_extra") or {})}
 
     def run():
         try:
-            with SHARED_GPU.turn(pair, options.get("cancelled")):
+            with gpu.turn(pair, options.get("cancelled")) if gpu else nullcontext():
                 return run_harness_binary(*executables[pair], capture_output=True, **options)
         except TestFailed as error:
             if note is None:
@@ -3052,11 +3058,9 @@ class SharedGpu:
             yield
 
 
-SHARED_GPU = SharedGpu()
-
-
 class LibtestQueue:
-    def __init__(self, race_limit, race_first=True, cancelled=None, waiting_lanes=0, note=None):
+    def __init__(self, race_limit, race_first=True, cancelled=None, waiting_lanes=0, note=None, gpu=None):
+        self.gpu = gpu or SharedGpu()
         self.ready = threading.Condition()
         self.pending = []
         self.race_limit = race_limit
@@ -3087,7 +3091,7 @@ class LibtestQueue:
                     candidates.sort(key=lambda entry: entry[1].waits)
                 for index, job in candidates:
                     if (not job.race or self.running_races < self.race_limit) and (
-                        not job.reads_gpu or SHARED_GPU.start_reading()
+                        not job.reads_gpu or self.gpu.start_reading()
                     ):
                         self.running_races += job.race
                         return self.pending.pop(index)
@@ -3126,7 +3130,7 @@ class LibtestQueue:
                     self.passed.update(names)
             finally:
                 if job.reads_gpu:
-                    SHARED_GPU.stop_reading()
+                    self.gpu.stop_reading()
                 with self.ready:
                     self.running_races -= job.race
                     self.done += 1
@@ -3141,11 +3145,11 @@ class LibtestQueue:
                 )
 
 
-def run_libtest_jobs(jobs, *, workers, race_limit, race_first=True, run_job=None, reserved_lanes=(), cancelled=None, waiting_lanes=0, note=None):
+def run_libtest_jobs(jobs, *, workers, race_limit, race_first=True, run_job=None, reserved_lanes=(), cancelled=None, waiting_lanes=0, note=None, gpu=None):
     if isinstance(jobs, LibtestQueue):
         queue = jobs
     else:
-        queue = LibtestQueue(race_limit, race_first, cancelled, waiting_lanes, note)
+        queue = LibtestQueue(race_limit, race_first, cancelled, waiting_lanes, note, gpu)
         queue.add(jobs)
     stopped = []
 
@@ -4048,6 +4052,7 @@ class StreamedTests:
         self.cancelled = threading.Event()
         self.errors = []
         self.failures = []
+        self.gpu = SharedGpu()
 
     def note(self, error):
         self.failures.append(str(error))
@@ -4363,7 +4368,7 @@ class MacosTests(StreamedTests):
         self.selectors = None
         self.listed = {}
         self.binaries = {}
-        self.queue = LibtestQueue(1, cancelled=self.cancelled, note=self.note)
+        self.queue = LibtestQueue(1, cancelled=self.cancelled, note=self.note, gpu=self.gpu)
         self.early = []
 
     def guard_lane(self, lane):
@@ -4371,7 +4376,7 @@ class MacosTests(StreamedTests):
 
     def run_attached(self, pair):
         wait_for_ffmpeg(self.cancelled)
-        output = harness_job(self.executables, pair, cancelled=self.cancelled, note=self.note)()
+        output = harness_job(self.executables, pair, cancelled=self.cancelled, note=self.note, gpu=self.gpu)()
         wait_for_result(self.listing.submit(self.run, self.release_deferred))
         return output
 
@@ -4392,7 +4397,7 @@ class MacosTests(StreamedTests):
 
     def stream_lanes(self, pool, commands, pairs):
         for pair in pairs:
-            for lane in harness_lanes(commands, [pair], cancelled=self.cancelled, note=self.note):
+            for lane in harness_lanes(commands, [pair], cancelled=self.cancelled, note=self.note, gpu=self.gpu):
                 self.streamed.setdefault(pair, []).append((lane, pool.submit(self.run, run_lane, lane)))
 
     def start(self, pair, executable, kinds):
@@ -4404,7 +4409,7 @@ class MacosTests(StreamedTests):
         elif "test" in kinds and pair == MACOS_APP_HARNESS:
             commands = macos_harness_commands([pair], self.executables)
             _, own, serial, _ = split_macos_harnesses(commands)
-            jobs = [harness_job(commands, item, cancelled=self.cancelled, note=self.note) for item in serial]
+            jobs = [harness_job(commands, item, cancelled=self.cancelled, note=self.note, gpu=self.gpu) for item in serial]
             self.lanes[serial[0]] = (serial, self.pool.submit(self.run, run_lane, jobs))
             self.stream_lanes(self.webkit, commands, own)
         else:
@@ -4479,7 +4484,7 @@ class MacosTests(StreamedTests):
         lanes = []
         for pair in pairs:
             if pair not in self.streamed:
-                lanes.extend(harness_lanes(commands, [pair], cancelled=self.cancelled, note=self.note))
+                lanes.extend(harness_lanes(commands, [pair], cancelled=self.cancelled, note=self.note, gpu=self.gpu))
             else:
                 for lane, future in self.streamed[pair]:
                     lanes.append(lane if future.cancel() else [future.result])
@@ -4494,7 +4499,7 @@ class MacosTests(StreamedTests):
             if not future.cancel():
                 jobs.append(future.result)
                 pairs = pairs[len(lane):]
-        jobs.extend(harness_job(commands, pair, cancelled=self.cancelled, note=self.note) for pair in pairs)
+        jobs.extend(harness_job(commands, pair, cancelled=self.cancelled, note=self.note, gpu=self.gpu) for pair in pairs)
         return jobs
 
 
@@ -4598,7 +4603,7 @@ def run_macos_tests(
         busy = [future for future in early if not future.done()]
         actual = run_libtest_jobs(
             streaming.queue if streaming.early else jobs, workers=max(0, workers - len(busy)), race_limit=1,
-            reserved_lanes=(*reserved_lanes, *busy), cancelled=streaming.cancelled, note=streaming.note,
+            reserved_lanes=(*reserved_lanes, *busy), cancelled=streaming.cancelled, note=streaming.note, gpu=streaming.gpu,
         ) if jobs else set()
         for future in early:
             wait_for_result(future)
