@@ -13,6 +13,13 @@ delete process.env.NODE_TEST_CONTEXT;
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const RULES = JSON.parse(readFileSync(join(root, "scripts/ci/main-already-fails.json"), "utf8"));
 
+const comparesOneWholeList = (body) => {
+  const asserts = [...body.matchAll(/\bassert(?:\.(\w+))?\(/g)];
+  const lists = asserts.filter(([, method]) => /^deep(?:Strict)?Equal$/.test(method));
+  const once = [...body.matchAll(/^ {2}assert\.deepEqual\(/gm)].at(-1);
+  return lists.length === 1 && lists[0] === asserts.at(-1) && once !== undefined && once.index + 2 === lists[0].index;
+};
+
 test("a rule main may fail for everyone compares its whole list of findings last, so no finding can hide another", () => {
   assert.ok(Object.keys(RULES).length > 0);
   for (const [file, names] of Object.entries(RULES)) {
@@ -21,11 +28,19 @@ test("a rule main may fail for everyone compares its whole list of findings last
       const starts = [...source.matchAll(/^test\("((?:[^"\\]|\\.)*)"/gm)].filter(([, title]) => JSON.parse(`"${title}"`) === name);
       assert.equal(starts.length, 1, `${file} has one test "${name}"`);
       const body = source.slice(starts[0].index, source.indexOf("\n});", starts[0].index));
-      const asserts = [...body.matchAll(/\bassert(?:\.(\w+))?\(/g)].map(([, method]) => method);
-      assert.equal(asserts.at(-1), "deepEqual", `${file}: "${name}" must end with the comparison of its whole list`);
-      assert.equal(asserts.filter((method) => method === "deepEqual").length, 1, `${file}: "${name}" must compare one list`);
+      assert.ok(comparesOneWholeList(body), `${file}: "${name}" must collect all its findings and compare them once, as its last step`);
     }
   }
+  const whole = "  const found = files.flatMap(findings);\n  assert.deepEqual(found, []);";
+  assert.ok(comparesOneWholeList(`  assert.ok(files.length);\n${whole}`));
+  for (const body of [
+    "  for (const file of files) {\n    assert.deepEqual(findings(file), []);\n  }",
+    "  for (const file of files) assert.deepEqual(findings(file), []);",
+    "  files.forEach((file) => {\n    assert.deepEqual(findings(file), []);\n  });",
+    `${whole}\n  assert.ok(files.length);`,
+    `${whole}\n${whole}`,
+    "  assert.ok(!files.some(findings));",
+  ]) assert.ok(!comparesOneWholeList(body), body);
 });
 
 test("a change to the file a finding is about is seen in the way each listed rule names it", () => {
@@ -34,7 +49,7 @@ test("a change to the file a finding is about is seen in the way each listed rul
     "scripts/ci/workflow-paths.test.mjs": [".github/workflows/linux.yml", "linux.yml on.pull_request.paths names scripts/linux/release.sh without scripts/lib/cargo-path.sh"],
     "scripts/lib/cargo-path.test.mjs": ["scripts/new.sh", 'scripts/new.sh: PATH="$HOME/.cargo/bin:$PATH"'],
     "scripts/lib/control-start.test.mjs": ["scripts/linux/new.mjs", "linux/new.mjs"],
-    "scripts/lib/entry-guards.test.mjs": ["scripts/new.mjs", "scripts/new.mjs:unresolved: 3: if (process.argv[1] === fileURLToPath(import.meta.url)) {"],
+    "scripts/lib/entry-guards.test.mjs": ["scripts/new.mjs", "scripts/new.mjs:unresolved: 3: if (script === self) {"],
     "scripts/lib/packages.test.mjs": ["scripts/ci/kani.test.mjs", "scripts/ci/kani.test.mjs: yaml"],
     "scripts/lint-pipefail-readers.test.mjs": [".github/workflows/linux.yml", ".github/workflows/linux.yml:12: head under pipefail: head -1"],
   };
@@ -113,6 +128,22 @@ ${more}`;
     assert.equal(await pull(() => put("src/c", "broken\n")), "fails", "another test fails too");
     assert.equal(await pull(() => put(file, `${onlyList(rule())}\n`)), "fails", "a change to the rule itself");
     assert.equal(await pull(() => put(file, onlyList(rule("found.concat(1)")))), "fails", "not a list of findings");
+
+    git("checkout", "-q", "main");
+    const clean = readFileSync(join(folder, file), "utf8");
+    put(file, `${clean}test("the tool works", { skip: "the tool isn't installed" }, () => {});\n`);
+    git("commit", "-qam", "a test that skips without a known reason");
+    const ci = process.env.CI;
+    process.env.CI = "true";
+    assert.equal(await pull(() => put("docs/note", "new\n")), "fails", "a test that should have run");
+    if (ci === undefined) delete process.env.CI;
+    else process.env.CI = ci;
+    git("checkout", "-q", "main");
+    put(file, `${clean}test("big", () => { assert.equal(1n, 2n); });\ntest("last", () => { assert.ok(false); });\n`);
+    git("commit", "-qam", "a failure that isn't JSON");
+    const { failures } = await runTestFile(file, { cwd: folder });
+    assert.deepEqual(failures.map(({ name }) => name), ["no source is bad (yet)", "big", "last"], "every failure is reported");
+    assert.equal(await pull(() => put("docs/note", "new\n"), { [file]: ["no source is bad (yet)", "big", "last"] }), "fails", "failures without a list");
 
     git("checkout", "-q", "main");
     put(file, rule());

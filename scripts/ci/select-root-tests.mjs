@@ -631,7 +631,7 @@ export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
     child.on("close", (code, signal) => {
       clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
-      const skips = code === 0 ? jsonLines(skipped) : [];
+      const skips = timedOut ? [] : jsonLines(skipped);
       const failures = code === 0 || timedOut ? [] : jsonLines(failed);
       rmSync(reports, { recursive: true, force: true });
       const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason) || macSkipLeftOut(file, testSource(file), reason)) : [];
