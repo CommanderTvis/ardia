@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ardia_state::actions::same_address;
-use ardia_state::groups::{MAX_GROUP_DEPTH, TabGroup};
+use ardia_state::groups::TabGroup;
 use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::scope::ApplyRecords;
 use ardia_state::tabs::{Tab, app_new_tab_address};
@@ -66,13 +66,33 @@ impl<'a> Ids<'a> {
             && !self.shares_a_page(s, held, key)
     }
 
-    fn is_inside(&self, page: &str, folder: &str) -> bool {
-        let parent = |key: &&str| self.arrives_with(&[PIN_NEST_GROUP], key, "p");
-        [PIN_NEST_TAB, PIN_TAB].iter().any(|prefix| {
-            let holder = self.arrives_with(&[prefix], page, "g");
-            let mut holders = std::iter::successors(holder, parent).take(MAX_GROUP_DEPTH + 1);
-            holders.any(|holder| holder == folder)
-        })
+    fn chain_from<'b>(&'b self, folder: Option<&'b str>) -> Vec<&'b str> {
+        let folders = [PIN_GROUP, PIN_NEST_GROUP];
+        let is_live = |key: &&str| {
+            let mut names = folders.iter().map(|prefix| format!("{prefix}{key}"));
+            names.any(|name| self.visible.contains_key(&name))
+        };
+        let mut chain: Vec<&str> = Vec::new();
+        let mut at = folder.filter(is_live);
+        while let Some(key) = at {
+            if let Some(start) = chain.iter().position(|seen| *seen == key) {
+                let top = chain[start..].iter().min().copied();
+                let top = chain.iter().position(|seen| Some(*seen) == top);
+                chain.truncate(top.map_or(0, |top| top + 1));
+                break;
+            }
+            chain.push(key);
+            at = self.arrives_with(&[PIN_NEST_GROUP], key, "p");
+            at = at.filter(is_live);
+        }
+        chain
+    }
+
+    pub(super) fn folders_around(&self, page: &str) -> Vec<&str> {
+        let outer = self.chain_from(self.arrives_with(&[PIN_TAB], page, "g"));
+        let inner = self.chain_from(self.arrives_with(&[PIN_NEST_TAB], page, "g"));
+        let has_one_root = inner.last() == outer.last();
+        if has_one_root { inner } else { outer }
     }
 
     fn shares_a_page(&self, s: &BrowserState, held: &TabGroup, key: &str) -> bool {
@@ -82,7 +102,7 @@ impl<'a> Ids<'a> {
             .visible
             .keys()
             .filter_map(|name| name.strip_prefix(PIN_TAB));
-        let mut inside = pages.filter(|page| self.is_inside(page, key));
+        let mut inside = pages.filter(|page| self.folders_around(page).contains(&key));
         inside.any(|page| homes.iter().any(|home| self.is_at(page, home)))
     }
 
