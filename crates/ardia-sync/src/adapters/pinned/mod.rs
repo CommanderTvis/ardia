@@ -432,6 +432,7 @@ fn unpin(s: &mut BrowserState, gone: &IndexSet<String>) {
         if let Some(tab) = tab_mut(s, id) {
             tab.pin = None;
             tab.pinned_url = None;
+            tab.pin_key = None;
         }
     }
     let gone = gone.iter().map(ardia_state::TabId::new).collect();
