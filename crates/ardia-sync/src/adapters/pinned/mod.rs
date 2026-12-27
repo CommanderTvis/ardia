@@ -11,6 +11,7 @@ pub mod open_tabs;
 mod shared_key_tests;
 pub mod small;
 mod told_pages;
+mod tree;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
