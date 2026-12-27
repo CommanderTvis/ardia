@@ -100,6 +100,7 @@ impl TextInput {
         if caret.start < word.end || !self.edit_as(Some(EditKind::Discrete), word, &to, false, cx) {
             return;
         }
+        self.history.undo_to_selection(caret.clone());
         let moved = |at: usize| (at + self.text.len()).saturating_sub(length);
         self.selection = moved(caret.start)..moved(caret.end);
         cx.notify();

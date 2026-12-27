@@ -56,6 +56,12 @@ impl UndoHistory {
         }
     }
 
+    pub fn undo_to_selection(&mut self, selection: Range<usize>) {
+        if let Some(last) = self.undo.last_mut() {
+            last.selection = selection;
+        }
+    }
+
     pub fn break_typing(&mut self) {
         self.open_run = None;
     }

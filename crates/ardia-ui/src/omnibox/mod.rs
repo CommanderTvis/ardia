@@ -837,13 +837,13 @@ impl CommandPanel {
         let before = self.typed.clone();
         let next = self.input.read(cx).typed().to_owned();
         self.shown_rows_key = None;
-        let keyword = self
-            .pending_index
-            .take()
-            .and_then(|pending| pending.keyword)
-            .filter(|keyword| next.starts_with(&keyword.from))
-            .or_else(|| keyword_by_space(&before, &next));
-        let space = self.space_just_typed(keyword.as_ref(), &before, &next, edit, cx);
+        let (keyword, space) = match self.waiting_keyword(&next) {
+            Some(waiting) => waiting,
+            None => (
+                keyword_by_space(&before, &next),
+                self.space_just_typed(&before, &next, edit, cx),
+            ),
+        };
         if self.scope.is_none()
             && self.keyword_scopes
             && let Some(by_space) = keyword
@@ -854,7 +854,8 @@ impl CommandPanel {
                 self.typed = next;
                 self.edited = true;
                 self.defer_rows();
-                self.pending_index.get_or_insert_default().keyword = Some(by_space);
+                let pending = self.pending_index.get_or_insert_default();
+                (pending.keyword, pending.space) = (Some(by_space), space);
                 return;
             };
             if let Some(scope) = self.space_scope(&by_space.keyword, state, window, &indexed) {

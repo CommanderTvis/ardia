@@ -52,6 +52,52 @@ fn the_address_bar_replaces_a_whole_word_on_space_and_keeps_addresses(cx: &mut T
     after_typing(&browser, cx, "omw ");
     browser.keys(cx, "cmd-z");
     assert_eq!(text(&browser, cx), "omw ");
+    browser.typed(cx, "home");
+    assert_eq!(text(&browser, cx), "omw home", "the caret is back too");
+}
+
+#[gpui::test]
+fn undo_and_redo_never_count_as_typing_a_space(cx: &mut TestAppContext) {
+    let browser = browser(cx);
+    after_typing(&browser, cx, "omw ");
+    browser.keys(cx, "cmd-z");
+    browser.keys(cx, "backspace");
+    assert_eq!(text(&browser, cx), "omw");
+    browser.keys(cx, "cmd-z");
+    assert_eq!(text(&browser, cx), "omw ", "undo brings the space back");
+    browser.keys(cx, "cmd-shift-z");
+    assert_eq!(text(&browser, cx), "omw", "redo is still there");
+}
+
+#[gpui::test]
+fn a_word_typed_before_the_suggestions_are_ready_is_replaced_once_they_are(
+    cx: &mut TestAppContext,
+) {
+    let services = std::sync::Arc::new(SmartServices);
+    cx.update(|cx| TextServices::install(services, cx));
+    let browser = super::list_perf::cold_omnibox(cx);
+    for key in ["o", "m", "w", "space", "h"] {
+        super::list_perf::press_without_workers(&browser, cx, key);
+    }
+    cx.run_until_parked();
+    assert_eq!(text(&browser, cx), "On my way! h");
+}
+
+#[gpui::test]
+fn find_on_page_and_replace_take_the_text_as_typed(cx: &mut TestAppContext) {
+    let browser = browser(cx);
+    browser.keys(cx, "escape");
+    browser.new_tab(cx, "https://example.com/");
+    browser.keys(cx, "cmd-f");
+    browser.typed(cx, "omw ");
+    let [find, replace] = browser.view(cx, |view| {
+        [view.find_input.clone(), view.replace_input.clone()]
+    });
+    let typed = find.read_with(cx, |find, _| find.text().to_owned());
+    assert_eq!(typed, "omw ");
+    for field in [find, replace] {
+        assert!(!field.read_with(cx, |field, _| field.substitutions().replacement));
+    }
 }
 
 #[gpui::test]
