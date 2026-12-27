@@ -468,8 +468,8 @@ These are read only when `ArdiaTestBuild` is YES (the Debug configuration). Rele
   itself up, so splitting the suites over three was slower and made tests time out. Six suites that load pages run at
   once (`PageTurns`), so give a page suite over about 30 s a second suite. Suites that clear website data run alone,
   after the waiting page suites. The job fails unless as many tests passed as there are `@Test` declarations (#18388).
-- `LostStepRecoveryTests` goes Back until WebKit loses the page it kept: whether a clear comes in time is up to WebKit,
-  and the checks mean nothing before a loss. It repeats the setup, never a failed check (#18388).
+- A test that needs WebKit to lose the page it kept answers WebKit only after the website data is gone, as
+  `LosesKeptPage` does. A clear that merely starts at that moment can come too late, and then nothing is lost (#18388).
 - Intel and `x86_64` simulators are unsupported (arm64 slices only).
 - The Search widget's `SearchWidgetConfiguration` moved from the widget extension's module into `ArdiaSystem`.
   Whether iOS keeps a placed Search widget's settings across the upgrade is untested.
