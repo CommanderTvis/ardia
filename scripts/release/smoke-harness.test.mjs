@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync, readFileSync, chmodSync, mkdirSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -122,4 +122,28 @@ test("with no home given, the app runs in the user's own home", () => {
   const args = readFileSync(join(dir, "open.args"), "utf8");
   assert.doesNotMatch(args, /HOME=/);
   assert.match(args, /--env ARDIA_BACKGROUND=1 --env X=1 http:\/\/127\.0\.0\.1:1\/set/);
+});
+
+test("a build left running in the work folder is ended before the next one starts, also when ps is silent (#18484)", async (t) => {
+  const dir = testFolder("smoke-harness-");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const start = (folder) => {
+    mkdirSync(folder, { recursive: true });
+    const child = spawn(process.execPath, ["-e", "console.log('up'); setInterval(() => {}, 1000)"], { argv0: join(folder, "Ardia"), stdio: ["ignore", "pipe", "ignore"] });
+    t.after(() => child.kill("SIGKILL"));
+    return new Promise((up) => child.stdout.once("data", () => up(child)));
+  };
+  const [left, other] = await Promise.all([start(join(dir, "work/new")), start(join(dir, "work2/new"))]);
+  const ended = new Promise((done) => left.once("exit", (code, signal) => done(signal)));
+  const run = spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(harness)}; end_leftovers ${JSON.stringify(join(dir, "work"))}; echo next`], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, timeout: 30_000 });
+  assert.equal(run.stdout.trim(), "next", run.stderr);
+  assert.equal(await ended, "SIGKILL");
+  assert.equal(other.exitCode ?? other.signalCode, null, "another folder's build keeps running");
+  const script = readFileSync(join(root, ".claude/skills/release/scripts/carryover.sh"), "utf8");
+  for (const name of ["gpui-update-carryover.mjs", "gpui-carryover.mjs"]) {
+    const line = script.split("\n").find((text) => text.includes(`node "$here/${name}"`));
+    assert.match(line, /\|\| \{.*end_leftovers "\$work" \|\| exit 1/, name);
+  }
 });

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { launch, listenerPids, sleep } from "../../../../scripts/lib/instance.mjs";
-import { judgeLogin, keychainProblem, loginOf, loginSteps, resultLine, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
+import { judgeLogin, LOGINS_END_MS, PHASE_MS, keychainProblem, loginOf, loginSteps, resultLine, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
 
 const [app, home, port, origin, createdFile, out, usedFile] = process.argv.slice(2);
 if (!usedFile) {
@@ -14,7 +14,8 @@ const bundleId = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundle
 const docs = path.join(home, "Library/Application Support", bundleId);
 const created = JSON.parse(fs.readFileSync(createdFile, "utf8")).read ?? {};
 let doing = "starting it", instance = null;
-setTimeout(() => { console.log(`FAIL  the GPUI app read the data  (no result in 300 s; the last step was ${doing})`); instance?.kill("SIGKILL"); process.exit(3); }, 300_000).unref();
+setTimeout(() => { console.log(`FAIL  the GPUI app read the data  (no result in ${PHASE_MS / 1000} s; the last step was ${doing})`); instance?.kill("SIGKILL"); process.exit(3); }, PHASE_MS).unref();
+const loginsEnd = sleep(LOGINS_END_MS);
 if (listenerPids(port).length) { console.error(`gpui-carryover: port ${port} is taken`); process.exit(4); }
 
 const loginPages = { Work: `${origin}/work.html`, Personal: `${origin}/page1.html` };
@@ -85,7 +86,7 @@ if (report.targets.some((url) => url.includes("work.html"))) {
 
 const triedProfiles = Object.keys(loginPages).filter((profile) => profile === "Personal" || report.targets.includes(loginPages[profile]));
 const tried = {};
-for (const profile of triedProfiles) if (savedLogins[profile]) tried[profile] = await tryLogin(instance, savedLogins[profile], { onStep: (step) => { doing = `${step} (${profile})`; } });
+for (const profile of triedProfiles) if (savedLogins[profile]) tried[profile] = await tryLogin(instance, savedLogins[profile], { stop: loginsEnd, onStep: (step) => { doing = `${step} (${profile})`; } });
 doing = "opening a new tab, quitting it and reading its files";
 
 const browser = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json(), () => ({}));

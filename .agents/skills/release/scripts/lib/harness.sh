@@ -43,6 +43,16 @@ retag() {
   codesign --force --deep --timestamp=none --sign "$identity" "$app" 2>/dev/null
 }
 
+end_leftovers() {
+  local dir="${1:?end_leftovers needs the work folder of the calling script}"
+  for _ in $(seq 1 50); do
+    pkill -KILL -f "^$dir/" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  echo "FAIL  a build from $dir is still running, so the next one must not start on its data"
+  return 1
+}
+
 free_port() {
   python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
 }
