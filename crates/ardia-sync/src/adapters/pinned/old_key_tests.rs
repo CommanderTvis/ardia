@@ -908,3 +908,76 @@ fn in_every_order_of_arrivals_moves_and_removals_exactly_the_folders_that_are_le
     }
     assert_eq!(steps, 1036);
 }
+
+#[test]
+fn a_removed_pin_that_comes_back_takes_the_tab_that_is_still_open() {
+    let mail_tabs = |m: &Mac| {
+        let s = m.store.snapshot();
+        let is_mail = |t: &&Arc<Tab>| t.url == MAIL || t.pin_home() == MAIL;
+        let found = s.tabs.values().filter(is_mail);
+        found.map(|t| t.id.clone()).collect::<Vec<_>>()
+    };
+    for (turns_sync_off, both_had_it) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let case = format!("sync off {turns_sync_off}, both had it {both_had_it}");
+        let folder = tmp();
+        let macs = [mac("pc-a"), mac("pc-b"), mac("pc-c")];
+        let [a, b, c] = &macs;
+        pin_and_folder(a);
+        if both_had_it {
+            pin_and_folder(b);
+        } else {
+            open_win(&b.store, &default_profile(), Some(OTHER));
+        }
+        open_win(&c.store, &default_profile(), Some(OTHER));
+        let path = pstr(folder.path());
+        a.engine.turn_on(&path).unwrap();
+        a.cycles(2);
+        for m in [b, c] {
+            m.engine.enter_phrase(&path, &a.words()).unwrap();
+            settle(&[m, a]);
+        }
+        settle(&[a, b, c]);
+        let on_b = pinned_tab(b, MAIL);
+        let window = b.store.snapshot().tabs[&on_b].window_id.clone();
+        edit(b, Action::ActivateTab { tab: on_b.clone() });
+        if turns_sync_off {
+            a.engine.stop(false);
+        }
+        let tab = pinned_tab(c, MAIL);
+        edit(c, Action::SetPin { tab, pin: None });
+        settle(&[c, b]);
+        let left = b.store.snapshot().tabs[&on_b].clone();
+        assert!(left.pin.is_none() && left.window_id == window, "{case}");
+        while a.engine.edit_clock.lock().last() <= c.engine.edit_clock.lock().last() {
+            a.engine.edit_clock.lock().tick();
+        }
+        let tabs = vec![pinned_tab(a, MAIL)];
+        let name = "New".into();
+        edit(
+            a,
+            Action::GroupTabs {
+                tabs,
+                name,
+                pinned: true,
+            },
+        );
+        if turns_sync_off {
+            a.engine.enter_phrase(&path, &b.words()).unwrap();
+        }
+        settle(&[a, b, c]);
+        assert_eq!(mail_tabs(b), [on_b], "{case}");
+        for m in [a, b, c] {
+            let s = m.store.snapshot();
+            assert_eq!(mail_tabs(m).len(), 1, "{case}: {}", m.name);
+            assert!(
+                pins(&s)
+                    .iter()
+                    .any(|pin| pin.contains("New") && pin.contains(MAIL)),
+                "{case}: {:?}",
+                pins(&s)
+            );
+        }
+    }
+}
