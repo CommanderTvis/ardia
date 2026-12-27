@@ -1,5 +1,5 @@
 use crate::common::{World, check_invariants};
-use ardia_state::actions::{Action, NewTab};
+use ardia_state::actions::{Action, GroupPatch, NewTab};
 use ardia_state::groups::ancestors;
 use ardia_state::splits::SplitSide;
 use ardia_state::{GroupId, TabId, WindowId};
@@ -328,19 +328,24 @@ fn reopened_pages_go_back_to_the_folder_a_window_still_has() {
                     );
                     let mut scene = Scene::new(nested, None);
                     scene.keep_a_new_tab_page_in(blank_in_folder, blank_in);
+                    let blanks = scene.blanks_in_folders();
                     scene.close_and_reopen(closed, from);
+                    if scene.blanks_in_folders() != blanks {
+                        wrong.push(format!("{case}: the New Tab page left its folder"));
+                    }
                     let twice = scene.folders_listed_twice();
                     if !twice.is_empty() {
                         wrong.push(format!("{case}: {twice:?} twice"));
                         continue;
                     }
                     for window in [0, 1] {
-                        let listed = |scene: &Scene| -> BTreeSet<Row> {
+                        let listed = |scene: &Scene| -> Vec<Row> {
                             let mut rows = scene.rows(window);
                             if !matches!(closed, Closed::WholeFolder) {
                                 rows.iter_mut().for_each(|(_, path)| path.truncate(1));
                             }
-                            rows.into_iter().collect()
+                            rows.sort();
+                            rows
                         };
                         let (now, expected) = (listed(&scene), listed(&plain));
                         if now != expected {
@@ -439,5 +444,46 @@ fn a_page_that_left_before_its_folder_was_joined_still_finds_the_other_copy() {
         let two = page(&scene, "two", 0);
         let folder = scene.w.state.group_of(two.as_str());
         assert_eq!(folder.map(|g| g.name.as_str()), Some(OUTER));
+    }
+}
+
+#[test]
+fn a_folder_reopened_among_pins_leaves_the_open_one_alone() {
+    for from in [0, 1] {
+        let other = 1 - from;
+        let mut scene = Scene::new(true, None);
+        scene.keep_a_new_tab_page_in(INNER, other);
+        let group = scene.named(INNER, from);
+        scene.w.act(Action::CloseGroup { group });
+        let open = scene.named(INNER, other);
+        scene.w.act(Action::MoveGroup {
+            group: open.clone(),
+            before: None,
+            pinned: false,
+            parent: None,
+        });
+        let group = scene.named(OUTER, from);
+        scene.w.act(Action::UpdateGroup {
+            group,
+            patch: GroupPatch {
+                pinned: Some(true),
+                ..GroupPatch::default()
+            },
+        });
+        let before = scene.w.state.groups[&open].clone();
+        assert!(!before.pinned && before.parent_id.is_none());
+        scene.w.act(Action::ReopenClosed { window: None });
+        check_invariants(&scene.w.state);
+        let three = page(&scene, "three", from);
+        let s = &scene.w.state;
+        let back = s.group_of(three.as_str()).expect("a folder");
+        assert!(back.pinned && back.name == INNER, "closed in {from}");
+        let left = s.groups.get(&open);
+        let left = left.map(|g| (g.pinned, g.tab_ids.clone()));
+        assert_eq!(
+            left,
+            Some((false, before.tab_ids.clone())),
+            "closed in {from}"
+        );
     }
 }

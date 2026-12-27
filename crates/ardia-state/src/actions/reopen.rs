@@ -450,11 +450,8 @@ impl Tx<'_> {
                 }
                 None if info.auto_ungroup && !info.pinned => {}
                 None => {
-                    let gid = if self.s.groups.contains_key(&info.id) {
-                        self.ids.group()
-                    } else {
-                        info.id.clone()
-                    };
+                    let gid =
+                        TabGroup::restored_id(&self.s.groups, &info.id, self.ids, info.pinned);
                     let profile = self.s.tabs[&id].profile_id.clone();
                     let mut group = TabGroup::new(
                         gid.clone(),

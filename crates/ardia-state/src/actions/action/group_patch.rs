@@ -56,7 +56,7 @@ fn open_keys(groups: &groups::Groups) -> OpenKeys {
 }
 
 fn rejoin(group: &mut TabGroup, key: &str, open: &OpenKeys) {
-    if open.contains(&(group.profile_id.clone(), key.to_owned())) {
+    if !group.pinned && open.contains(&(group.profile_id.clone(), key.to_owned())) {
         group.pin_key = key_field(group.id.as_str(), key);
     }
 }
@@ -67,9 +67,6 @@ impl ClosedGroupInfo {
         group: &mut TabGroup,
         groups: &groups::Groups,
     ) {
-        if self.pinned {
-            return;
-        }
         let saved = self.extra.get(CLOSED_KEY).and_then(|key| key.as_str());
         rejoin(group, saved.unwrap_or(self.id.as_str()), &open_keys(groups));
     }
@@ -121,6 +118,20 @@ impl TabGroup {
             ids.group()
         } else {
             id.clone()
+        }
+    }
+
+    pub(crate) fn restored_id(
+        groups: &groups::Groups,
+        id: &GroupId,
+        ids: &IdGen,
+        pinned: bool,
+    ) -> GroupId {
+        let mut open = groups.values().filter(|g| !g.pinned);
+        if pinned && open.any(|g| g.pin_key() == id.as_str()) {
+            ids.group()
+        } else {
+            Self::reopened_id(groups, id, ids)
         }
     }
 
