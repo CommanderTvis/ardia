@@ -139,4 +139,5 @@ net.createServer((socket) => {
     }
   });
 }).listen(path);
+if (faults.includes("opens-neighbour") && existsSync(folderOf("neighbour"))) writeFileSync(join(folderOf("neighbour"), "LOG"), String(process.pid));
 if (existsSync(chromium)) removeNoted();
