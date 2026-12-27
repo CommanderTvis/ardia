@@ -6,6 +6,7 @@ use ardia_state::groups::{TabGroup, pinned_group_members};
 use ardia_state::model::TabPin;
 use ardia_state::sync_engine::IndexSet;
 use ardia_state::sync_engine::scope::{ApplyRecords, ScopeState, SyncRecord};
+use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, GroupId, TabId, WindowId};
 use serde_json::{Value, json};
 
@@ -116,6 +117,10 @@ fn change_mail_and_work(m: &Mac) {
     let tab = pinned_tab(m, MAIL);
     let url = Some(CHANGED.to_owned());
     edit(m, Action::SetPinnedUrl { tab, url });
+    rename_work(m);
+}
+
+fn rename_work(m: &Mac) {
     let s = m.store.snapshot();
     let mut folders = s.groups.values();
     let work = folders.find(|g| g.pinned && g.name == "Work");
@@ -125,6 +130,12 @@ fn change_mail_and_work(m: &Mac) {
         ..GroupPatch::default()
     };
     edit(m, Action::UpdateGroup { group, patch });
+}
+
+fn change_docs(m: &Mac) {
+    let tab = pinned_tab(m, DOCS);
+    let url = Some(CHANGED.to_owned());
+    edit(m, Action::SetPinnedUrl { tab, url });
 }
 
 fn move_mail_into_a_folder(m: &Mac) {
@@ -171,7 +182,7 @@ fn what_a_computer_changed_before_it_joins_last_replaces_nothing_and_doubles_not
     let work = format!("Work {DOCS}");
     let inside = format!("Inside {NEWS}");
     let nothing: Change = |_| ();
-    let cases: [(&str, Change, Vec<String>); 3] = [
+    let cases: [(&str, Change, Vec<String>); 4] = [
         (
             "nothing",
             nothing,
@@ -191,6 +202,19 @@ fn what_a_computer_changed_before_it_joins_last_replaces_nothing_and_doubles_not
             "moved",
             move_mail_into_a_folder,
             vec![inside, format!("Later {MAIL}"), work],
+        ),
+        (
+            "changed in a renamed folder",
+            |m| {
+                rename_work(m);
+                change_docs(m);
+            },
+            vec![
+                format!(" {MAIL}"),
+                format!("Inside {NEWS}"),
+                format!("Team {CHANGED}"),
+                format!("Team {DOCS}"),
+            ],
         ),
     ];
     for (name, change, want) in cases {
@@ -329,6 +353,46 @@ fn a_page_in_a_folder_that_was_browsed_on_from_is_still_the_same_pin() {
     ];
     let after = synced(&s, &records, &[arrives]);
     assert_eq!(after.groups[&group].tab_ids, [docs]);
+}
+
+#[test]
+fn a_page_in_a_folder_goes_by_its_saved_address_and_any_other_pin_by_its_own() {
+    for in_folder in [true, false] {
+        let (mut s, _, docs) = one_folder_with_another_key();
+        let tabs = Arc::make_mut(&mut s.tabs);
+        Arc::make_mut(tabs.get_mut(&docs).unwrap()).pin_key = Some("page".into());
+        let member = |url: &str| json!({"u": url, "ti": "Docs", "pos": "a0", "g": "held"});
+        let (url, saved) = if in_folder {
+            (DOCS, CHANGED)
+        } else {
+            (CHANGED, DOCS)
+        };
+        let mut arriving = member(url);
+        if !in_folder {
+            arriving["g"] = Value::Null;
+        }
+        let arrives = format!("{PIN_TAB}{docs}");
+        let records = [
+            (
+                format!("{PIN_GROUP}held"),
+                json!({"n": "Work", "pos": "a1"}),
+            ),
+            (format!("{PIN_TAB}page"), member(DOCS)),
+            (arrives.clone(), arriving),
+            (format!("{PIN_HOME}{docs}"), json!(saved)),
+        ];
+        let after = synced(&s, &records, &[arrives]);
+        let ours = |t: &&Arc<Tab>| [DOCS, CHANGED].contains(&t.pin_home());
+        let ours = after.tabs.values().filter(ours);
+        let keys: BTreeSet<&str> = ours.map(|t| t.pin_key()).collect();
+        let want = BTreeSet::from(["page", docs.as_str()]);
+        assert_eq!(keys, want, "in a folder {in_folder}");
+        assert_eq!(
+            after.tabs[&docs].pin_key(),
+            "page",
+            "in a folder {in_folder}"
+        );
+    }
 }
 
 #[test]
@@ -521,16 +585,17 @@ fn a_page_counts_for_the_folder_it_is_shown_in_not_for_one_its_nested_record_lea
 #[test]
 fn for_every_small_tree_of_folders_a_page_counts_for_exactly_the_folders_it_is_shown_in() {
     const FOLDERS: [&str; 3] = ["a", "b", "c"];
+    const PLACES: [&str; 4] = ["a", "b", "c", "removed"];
     let m = mac("pc-trees");
     open_win(&m.store, &default_profile(), Some(OTHER));
     let s = (*m.store.snapshot()).clone();
     let mut checked = 0;
-    for n in 0..4_usize.pow(3) * 3 * 4 {
-        let [first, second, third] = [n % 4, n / 4 % 4, n / 16 % 4];
-        let (outer, inner) = (FOLDERS[n / 64 % 3], FOLDERS.get(n / 192));
+    for n in 0..5_usize.pow(3) * 4 * 5 {
+        let [first, second, third] = [n % 5, n / 5 % 5, n / 25 % 5];
+        let (outer, inner) = (PLACES[n / 125 % 4], PLACES.get(n / 500));
         let mut records = Vec::new();
         for (name, parent) in FOLDERS.iter().zip([first, second, third]) {
-            records.push(match FOLDERS.get(parent) {
+            records.push(match PLACES.get(parent) {
                 Some(parent) => (
                     format!("{PIN_NEST_GROUP}{name}"),
                     json!({"n": name, "p": parent, "pos": "a1"}),
@@ -567,7 +632,7 @@ fn for_every_small_tree_of_folders_a_page_counts_for_exactly_the_folders_it_is_s
         assert_eq!(counted, shown, "{records:?}");
         checked += 1;
     }
-    assert_eq!(checked, 768);
+    assert_eq!(checked, 2500);
 }
 
 type Records = BTreeMap<String, Value>;
@@ -726,6 +791,7 @@ impl FolderWalk<'_> {
         let homes = pins.iter().map(|p| p.rsplit(' ').next().unwrap());
         let mut homes: BTreeSet<&str> = homes.collect();
         homes.remove(NEWS);
+        homes.remove(MAIL);
         let mut left = BTreeSet::new();
         left.extend(held.then_some(DOCS));
         left.extend(old.then_some(self.url));
@@ -743,7 +809,7 @@ impl FolderWalk<'_> {
         for held in at[0].next() {
             for old in at[1].next() {
                 let to = [*held, *old];
-                if to == at || self.is_one() && takes_the_same_one_along(at, to) {
+                if to == at {
                     continue;
                 }
                 let mut now = records.clone();
@@ -776,14 +842,15 @@ fn in_every_order_of_arrivals_moves_and_removals_exactly_the_folders_that_are_le
             };
             let news = json!({"u": NEWS, "ti": "News", "pos": "a0", "g": "outer"});
             let outer = json!({"n": "Outer", "pos": "a2"});
-            let start = Records::from([
+            let mut start = Records::from([
                 (format!("{PIN_GROUP}outer"), outer),
                 (format!("{PIN_TAB}news"), news),
             ]);
+            walk.put(&mut start, 0, Place::Top);
             let s = landed(&s, &Records::new(), &start);
-            walk.go(&s, &start, [Place::Unknown; 2], "start", 3);
+            walk.go(&s, &start, [Place::Top, Place::Unknown], "start", 3);
             steps += walk.steps;
         }
     }
-    assert_eq!(steps, 1830);
+    assert_eq!(steps, 1036);
 }

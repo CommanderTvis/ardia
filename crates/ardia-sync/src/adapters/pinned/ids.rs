@@ -9,7 +9,10 @@ use ardia_state::tabs::{Tab, app_new_tab_address};
 use ardia_state::{BrowserState, ProfileId};
 use serde_json::Value;
 
-use super::{PIN_GROUP, PIN_HOME, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_TAB, new_group_id, new_tab_id};
+use super::{
+    PIN_GROUP, PIN_HOME, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_TAB, new_group_id, new_tab_id,
+    synced_home,
+};
 
 pub(super) struct Ids<'a> {
     visible: &'a IndexMap<String, Value>,
@@ -42,14 +45,18 @@ impl<'a> Ids<'a> {
         value.get(field).and_then(Value::as_str)
     }
 
-    fn is_at(&self, key: &str, home: &str) -> bool {
+    fn address_of(&self, key: &str) -> Option<String> {
         let page = self.arrives_with(&[PIN_TAB], key, "u");
+        let is_in_folder = self.arrives_with(&[PIN_TAB], key, "g").is_some();
         let saved = self.records.record(&format!("{PIN_HOME}{key}"));
-        let saved = saved.and_then(|record| record.v.as_str());
-        let mut addresses = page.into_iter().chain(saved);
-        let known = |address: &str| app_new_tab_address(address.to_owned());
-        let home = known(home);
-        addresses.any(|address| same_address(&home, &known(address)))
+        let saved = synced_home(saved.map(|record| &record.v)).filter(|_| is_in_folder);
+        saved.or_else(|| page.map(|page| app_new_tab_address(page.to_owned())))
+    }
+
+    fn is_at(&self, key: &str, home: &str) -> bool {
+        let home = app_new_tab_address(home.to_owned());
+        let address = self.address_of(key);
+        address.is_some_and(|address| same_address(&home, &address))
     }
 
     fn is_another_pin(&self, held: &Tab, key: &str) -> bool {
