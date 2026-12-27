@@ -3,8 +3,9 @@ use std::time::{Duration, Instant};
 
 use ardia_app::control_scope::{ControlScope, Entered};
 use ardia_app::{AppCoordinator, CoordinatorConfig};
+use ardia_engine::mock::MockCall;
 use ardia_engine::mock_gate::HeldKind;
-use ardia_engine::{BrowserEngine, MockBrowserEngine};
+use ardia_engine::{BrowserEngine, MockBrowserEngine, TabCommand};
 use ardia_state::actions::Action;
 use ardia_state::ids::IdGen;
 use ardia_state::model::{Orientation, TabPage, TabPin};
@@ -758,5 +759,43 @@ fn an_earlier_step_that_named_the_copy_means_the_page_that_came() {
         assert_eq!(answer["applied"], 3, "{answer}");
         assert_eq!(answer["results"][2]["tabs"], json!(["pin-a"]), "{answer}");
         assert_eq!(pins.window_of("pin-a"), "w-third", "{answer}");
+    }
+}
+
+#[test]
+fn waking_the_page_that_was_brought_over_leaves_it_as_it_is() {
+    for named in ["$0", "pin-b"] {
+        for in_view in [true, false] {
+            for held in [true, false] {
+                let pins = Pins::open(true);
+                let copy = if in_view {
+                    pins.copy_in_view()
+                } else {
+                    pins.copy_out_of_view()
+                };
+                if held {
+                    pins.hold_the_page();
+                }
+                pins.engine.take_calls();
+                let answer = pins.apply(json!([
+                    { "op": "tab.activate", "tab": copy },
+                    { "op": "tab.wake", "tabs": [named] },
+                ]));
+                let how = format!("{named}, in view {in_view}, held {held}: {answer}");
+                assert_eq!(answer["applied"], 2, "{how}");
+                let woken = &answer["results"][1];
+                assert_eq!(woken["tabs"], json!(["pin-a"]), "{how}");
+                assert_eq!(woken["outcomes"], json!({ "pin-a": "already" }), "{how}");
+                assert_eq!(pins.window_of("pin-a"), "w-third", "{how}");
+                let loads = |call: &MockCall| {
+                    let load = |c: &TabCommand| {
+                        matches!(c, TabCommand::LoadUrl { .. } | TabCommand::Reload)
+                    };
+                    matches!(call, MockCall::Tab(_, command) if load(command))
+                };
+                let calls = pins.engine.take_calls();
+                assert_eq!(calls.iter().filter(|call| loads(call)).count(), 0, "{how}");
+            }
+        }
     }
 }
