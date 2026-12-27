@@ -239,7 +239,7 @@ function cards(log, prefix) {
   if (made.length) console.log(made.join(" "));
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const [mode, ...rest] = process.argv.slice(2);
   if (mode === "--each") await repeat(JSON.parse(readFileSync(rest[0], "utf8")), rest.slice(1));
   else if (mode === "--cards") cards(...rest);
