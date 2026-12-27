@@ -114,12 +114,14 @@ impl Scene {
         }
         let tab = self.tab(case.page);
         let split = self.w.state.split_of(tab.as_str()).expect("a split");
+        let mut panes = split.tab_ids().into_iter();
+        let other = panes.find(|pane| *pane != tab).expect("another pane");
         let split = split.id.clone();
         self.w.act(match case.end {
             End::Unsplit => Action::Unsplit { split },
             End::TakeOut => Action::RemoveFromSplit { tab },
             End::CloseOther => Action::CloseTabs {
-                tabs: vec![self.tab("last")],
+                tabs: vec![other],
                 last_closes_window: false,
             },
         });
@@ -158,6 +160,11 @@ fn a_tab_returns_from_its_split_wherever_its_page_was_open() {
         far.split_and_end(case);
         for window in [1, 0] {
             let [mut now, mut expected] = [&far, &near].map(|scene| scene.rows(window));
+            let in_folder = |page: &&str| {
+                let url = format!("https://{page}.example/");
+                expected.contains(&(url, Some("Folder".into()), case.pinned))
+            };
+            assert!(PAGES[..3].iter().all(in_folder), "{case:?}: {expected:?}");
             if case.pinned {
                 now.retain(|(_, folder, _)| folder.is_some());
                 expected.retain(|(_, folder, _)| folder.is_some());
