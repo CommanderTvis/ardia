@@ -2673,6 +2673,7 @@ mod tests {
 
     #[test]
     fn a_blocker_world_starts_with_no_launch_read_or_idle_wait_left_running() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = BlockerWorld::new();
         let bridge = world.world.app.bridge.lock();
         assert!(!bridge.blocker.launch_reading, "the launch read still runs");
