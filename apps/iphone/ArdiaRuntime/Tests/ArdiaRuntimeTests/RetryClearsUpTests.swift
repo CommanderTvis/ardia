@@ -302,6 +302,9 @@ struct TabsThatStayTests {
       let site = try #require(URL(string: "http://127.0.0.1:\(port)/")), file = site.appending(path: "photos.zip")
       #expect(model.openPage(try runtime.validateExternalUrl((isPrivate ? file : site).absoluteString, source: .typed), isPrivate: isPrivate))
       let opened = try #require(model.selectedTab), tab = web.show(opened)
+      let window = try PageWindow()
+      defer { window.close() }
+      try window.show(tab)
       if !isPrivate {
         try await StopBeforeStartTests.until("the page") { tab.lastCommittedURL == site && !tab.state.isLoading }
         tab.load(file)
@@ -332,6 +335,9 @@ struct TabsThatStayTests {
     before.attach(model)
     #expect(model.openPage(try runtime.validateExternalUrl(site.absoluteString, source: .typed)))
     let opened = try #require(model.selectedTab), first = before.show(opened)
+    let window = try PageWindow()
+    defer { window.close() }
+    try window.show(first)
     try await StopBeforeStartTests.until("the page") { first.lastCommittedURL == site && !first.state.isLoading }
     #expect(first.saveState() != nil)
     await sessions.flushed()
@@ -340,6 +346,7 @@ struct TabsThatStayTests {
     let after = WebSession(snapshots: TabSnapshotStore(directory: nil), downloads: center, sessions: sessions)
     after.attach(model)
     let tab = after.show(opened)
+    try window.show(tab)
     try await StopBeforeStartTests.until("the question") { !tab.state.requests.isEmpty }
     #expect(tab.lastCommittedURL == nil)
     try #require(tab.state.requests.first).answer(.accepted)
