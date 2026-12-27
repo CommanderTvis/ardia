@@ -16,7 +16,9 @@ fn field(browser: &Browser, cx: &mut TestAppContext) -> (String, std::ops::Range
 }
 
 fn copied(cx: &mut TestAppContext) -> Option<String> {
-    cx.read_from_clipboard().and_then(|item| item.text())
+    let text = cx.read_from_clipboard().and_then(|item| item.text());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    text
 }
 
 fn opened(browser: &Browser) -> Vec<String> {
