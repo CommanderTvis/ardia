@@ -329,6 +329,7 @@ pub fn pinned_state(
     search.extend(s.windows.keys().filter(|w| !scope.contains(*w)).cloned());
     let mut kept: IndexMap<String, Arc<Tab>> = IndexMap::new();
     let mut moved_on: Vec<TabId> = Vec::new();
+    let shares_tabs = s.profiles.get(profile).is_some_and(|p| p.sync_tabs);
     for wid in &search {
         let Some(w) = s.windows.get(wid) else {
             continue;
@@ -342,7 +343,7 @@ pub fn pinned_state(
                 ids.tab_of_key
                     .entry(t.pin_key().to_owned())
                     .or_insert_with(|| id.to_string());
-            } else if ids.shows_another_page(t.pin_key(), &t.url) {
+            } else if !shares_tabs && ids.shows_another_page(t.pin_key(), &t.url) {
                 moved_on.push(id.clone());
             } else if let Some(key) = &t.pin_key {
                 let replace = kept

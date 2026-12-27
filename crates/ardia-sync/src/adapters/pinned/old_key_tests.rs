@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate};
+use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate, ProfilePatch};
 use ardia_state::groups::{MAX_GROUP_DEPTH, TabGroup, pinned_group_members};
 use ardia_state::model::TabPin;
 use ardia_state::sync_engine::IndexSet;
@@ -1027,5 +1027,61 @@ fn a_tab_that_moved_on_after_its_pin_was_removed_keeps_its_page_when_the_pin_com
                 m.name
             );
         }
+    }
+}
+
+#[test]
+fn a_tab_that_all_computers_share_stays_one_tab_when_it_is_pinned_on_another_page() {
+    for both_had_it in [false, true] {
+        let folder = tmp();
+        let macs = [mac("pc-a"), mac("pc-b"), mac("pc-c")];
+        let [a, b, c] = &macs;
+        pin_and_folder(a);
+        if both_had_it {
+            pin_and_folder(b);
+        } else {
+            open_win(&b.store, &default_profile(), Some(OTHER));
+        }
+        open_win(&c.store, &default_profile(), Some(OTHER));
+        let path = pstr(folder.path());
+        a.engine.turn_on(&path).unwrap();
+        a.cycles(2);
+        for m in [b, c] {
+            m.engine.enter_phrase(&path, &a.words()).unwrap();
+            settle(&[m, a]);
+        }
+        let patch = ProfilePatch {
+            sync_tabs: Some(true),
+            ..ProfilePatch::default()
+        };
+        let profile = default_profile();
+        edit(a, Action::UpdateProfile { profile, patch });
+        settle(&[a, b, c]);
+        settle(&[a, b, c]);
+        let shares = |m: &Mac| m.store.snapshot().profiles[&default_profile()].sync_tabs;
+        assert!(macs.iter().all(shares), "open tabs aren't synced");
+        let left = pinned_tab(b, MAIL);
+        let tab = pinned_tab(c, MAIL);
+        edit(c, Action::SetPin { tab, pin: None });
+        settle(&[c, b, a]);
+        let count = |m: &Mac, urls: &[&str]| {
+            let s = m.store.snapshot();
+            let is_one = |t: &&Arc<Tab>| urls.contains(&t.url.as_str());
+            s.tabs.values().filter(is_one).count()
+        };
+        let before = [a, b, c].map(|m| count(m, &[MAIL, CHANGED]));
+        let update = PageUpdate {
+            url: Some(CHANGED.into()),
+            ..PageUpdate::default()
+        };
+        let tab = left.clone();
+        edit(b, Action::UpdatePage { tab, update });
+        let pin = Some(TabPin::Row);
+        edit(b, Action::SetPin { tab: left, pin });
+        settle(&[b, a, c]);
+        settle(&[b, a, c]);
+        let after = [a, b, c].map(|m| count(m, &[MAIL, CHANGED]));
+        println!("SHARED both {both_had_it}: before {before:?} after {after:?}");
+        assert_eq!(after, before, "both had it {both_had_it}");
     }
 }
