@@ -48,7 +48,7 @@ export function reader(command = []) {
     const [, mark, node, note] = text.match(/^\s*([✔✖﹣]) (.+?) \([\d.]+ms\)(.*)$/) ?? [];
     const [, skipped] = text.match(/ \.\.\. ?(skipped)?/) ?? [];
     const unittest = text.includes(" ... ") && (text.match(/^\w+ \([\w.]+\)/)?.[0] ?? last.match(/^\w+ \([\w.]+\)$/)?.[0]);
-    const [, pytest, outcome] = text.match(/^(\S+::\S+) (PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED)\b/) ?? [];
+    const [, pytest, outcome] = text.match(/^(.+?::.+?) (PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED)(?: \(.*\))?(?: +\[ *\d+%\])?$/) ?? [];
     const name = rust ?? node ?? (unittest || pytest);
     if (name && (ignored || mark === "﹣" || note?.includes("# SKIP") || (unittest && skipped) || outcome === "SKIPPED")) none = true;
     else if (name) ran.add(name);

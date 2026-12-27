@@ -252,6 +252,7 @@ test("the tests that ran are read from Rust, Node and Python output, and skipped
   assert.deepEqual(tests("✖ race: it's late (3.5ms)\n  ✔ inner (1ms)\n✔ later (1ms) # SKIP\nℹ tests 2\n✖ failing tests:\n✖ race: it's late (3.5ms)\n"), ["inner", "race: it's late"]);
   assert.deepEqual(tests("test_a (m.C.test_a) ... ok\r\ntest_b (m.C.test_b)\r\nSays more ... FAIL\r\ntest_c (m.C.test_c) ... skipped 'no'\r\nRan 3 tests in 0.1s\r\n"), ["test_a (m.C.test_a)", "test_b (m.C.test_b)"]);
   assert.deepEqual(tests("a.py::test_a PASSED [ 50%]\na.py::test_b SKIPPED [100%]\n=== 1 passed, 1 skipped in 0.01s ===\n"), ["a.py::test_a"]);
+  assert.deepEqual(tests("a b.py::test_a[hello world] PASSED [ 33%]\na b.py::test_a[it PASSED twice] FAILED [ 66%]\na b.py::test_c SKIPPED (not now) [100%]\nFAILED a b.py::test_a[it PASSED twice] - assert 0\n"), ["a b.py::test_a[hello world]", "a b.py::test_a[it PASSED twice]"]);
   assert.deepEqual(tests("anything else\n"), ["the command itself"]);
   for (const output of ["running 1 test\n.\ntest result: ok. 1 passed\n", "F\nRan 1 test in 0.0s\n", "TAP version 13\nok 1 - race\n", "=== 1 passed in 0.01s ==="]) assert.equal(tests(output), null, output);
   assert.equal(tests(".\n", ["node", "--test", "--test-reporter=dot", "a.mjs"]), null);
