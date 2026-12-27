@@ -4,7 +4,7 @@ import path from "node:path";
 import { sleep } from "../../../../../scripts/lib/instance.mjs";
 
 const BEAT_MS = 100;
-const ANSWERS = { reply: 100, passwordPage: 300, form: 200, click: 50 };
+const ANSWERS = { engine: 400, reply: 100, passwordPage: 300, form: 200, click: 50 };
 const NO_LIMIT_OF_ITS_OWN = { timeout: 600_000 };
 const PASSWORD_FIELD = `document.querySelector("input[type=password]")`;
 
@@ -23,47 +23,59 @@ export const resultLine = (ok, name, detail, secrets) => `${ok ? "PASS" : "FAIL"
 export const signatureProblem = (signature) =>
   /^Signature=adhoc$/m.test(signature) ? null : "the app isn't signed ad hoc, so it would use the real keychain; it wasn't started";
 
-export function commandLineProblem(commandLine) {
+export function commandLineProblem(commandLine, why) {
   if (String(commandLine ?? "").split(/\s+/).includes("--use-mock-keychain")) return null;
-  return `${commandLine ? "the engine doesn't run on the mock keychain" : "the engine didn't say how it was started"}, so no password was saved or read`;
+  return `${commandLine ? "the engine doesn't run on the mock keychain" : `the engine didn't say how it was started${why ? ` (${why})` : ""}`}, so no password was saved or read`;
 }
 
 export const signatureOf = (app) => spawnSync("codesign", ["-dvv", app], { encoding: "utf8", timeout: 30_000 }).stderr ?? "";
 
-export async function engineCommandLine(instance) {
+export async function engineCommandLine(instance, options = {}) {
   const browser = await instance.browser();
   try {
-    return (await browser.send("SystemInfo.getInfo", {}, { timeout: 40_000 })).commandLine;
+    const asked = browser.send("SystemInfo.getInfo", {}, NO_LIMIT_OF_ITS_OWN);
+    return (await new Visit(null, browser, options).reply("asking how it was started", asked, { left: ANSWERS.engine }, ANSWERS.engine)).commandLine;
   } finally {
     browser.close();
   }
 }
 
-export async function keychainProblem(instance) {
-  return commandLineProblem(await engineCommandLine(instance).catch(() => ""));
+export async function keychainProblem(instance, options) {
+  let why;
+  const commandLine = await engineCommandLine(instance, options).catch((error) => { why = error.message; });
+  return commandLineProblem(commandLine, why);
 }
+
+const browserGone = (step) => (error) => { throw Object.assign(new Error(`${step}: ${error.message}`), { browserGone: true }); };
 
 class Visit {
   constructor(page, browser, { pause = sleep, onStep = () => {} }) {
     Object.assign(this, { page, browser, pause, onStep });
   }
-  async beat(budget) {
-    budget.left -= 1;
-    await this.browser.send("Browser.getVersion", {}, NO_LIMIT_OF_ITS_OWN).catch((error) => { throw Object.assign(error, { browserGone: true }); });
-    await this.pause(BEAT_MS);
+  beat() {
+    this.beating ??= (async () => {
+      await this.browser.send("Browser.getVersion", {}, NO_LIMIT_OF_ITS_OWN);
+      await this.pause(BEAT_MS);
+    })().finally(() => { this.beating = null; });
+    return this.beating;
   }
-  async reply(step, work, budget = { left: ANSWERS.reply }) {
+  async spend(budget, step) {
+    await this.beat().catch(browserGone(step));
+    budget.left -= 1;
+  }
+  async reply(step, work, budget = { left: ANSWERS.reply }, most = ANSWERS.reply) {
     this.onStep(step);
-    const last = Math.max(0, budget.left - ANSWERS.reply);
+    const last = Math.max(0, budget.left - most);
     const given = budget.left - last;
     let settled = null;
     const answer = work.then((value) => { settled = { value }; }, (error) => { settled = { error }; });
     while (!settled && budget.left > last) {
-      const beat = this.beat(budget);
+      const beat = this.beat().then(() => true);
       beat.catch(() => {});
-      await Promise.race([answer, beat]).catch((error) => { throw Object.assign(new Error(`${step}: ${error.message}`), { browserGone: true }); });
+      const passed = await Promise.race([answer, beat]).catch(browserGone(step));
+      if (passed) budget.left -= 1;
     }
-    if (!settled) throw new Error(`${step}: the page gave no answer while the browser answered ${given} times`);
+    if (!settled) throw new Error(`${step}: the ${this.page ? "page" : "engine"} gave no answer while the browser answered ${given} times`);
     if (settled.error) throw new Error(`${step}: ${settled.error.message}`);
     return settled.value;
   }
@@ -73,19 +85,21 @@ class Visit {
     for (const budget = { left: answers }; budget.left > 0;) {
       const value = await this.eval(step, expression, budget).catch((error) => { if (error.browserGone) throw error; return null; });
       if (value) return value;
-      if (budget.left > 0) await this.beat(budget);
+      if (budget.left > 0) await this.spend(budget, step);
     }
     return null;
   }
 }
 
 async function tabAt(instance, url, options, work) {
-  const browser = await instance.browser();
+  const step = "finding the login page";
+  options.onStep?.(step);
+  const browser = await instance.browser().catch(browserGone(step));
   try {
     let page = null;
     for (const budget = { left: ANSWERS.reply }; !page && budget.left > 0;) {
       page = await instance.page((target) => target.url === url, { timeout: 0 }).catch(() => null);
-      if (!page) await new Visit(null, browser, options).beat(budget);
+      if (!page) await new Visit(null, browser, options).spend(budget, step);
     }
     if (!page) throw new Error("the login page isn't open");
     try {

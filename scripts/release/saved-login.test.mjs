@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { testFolder } from "../lib/test-folder.mjs";
 
 const scripts = fileURLToPath(new URL("../../.agents/skills/release/scripts/", import.meta.url));
-const { commandLineProblem, judgeLogin, loginOf, loginSteps, madeUpLogin, preparing, resultLine, scrubbed, signatureProblem, tryLogin } = await import(join(scripts, "lib/saved-login.mjs"));
+const { commandLineProblem, judgeLogin, keychainProblem, loginOf, loginSteps, madeUpLogin, preparing, resultLine, scrubbed, signatureProblem, tryLogin } = await import(join(scripts, "lib/saved-login.mjs"));
 const saved = { url: "http://127.0.0.1:9/page1.html", username: "carry-1", password: "made-up-1" };
 
 test("only the saved password itself passes, and every other outcome says plainly what is wrong", () => {
@@ -101,22 +101,23 @@ function virtualTime() {
   return { now: () => now, later, within, pause: (ms) => later(ms) };
 }
 
-function pretendBuild({ keeps = (password) => password, readable = true, open = true, blankLooks = 0, time = virtualTime(), answersAfter = () => 1, browserAfter = () => 1 }) {
+function pretendBuild({ keeps = (password) => password, readable = true, open = true, blankLooks = 0, time = virtualTime(), answersAfter = () => 1, browserAfter = () => 1, readyAfter = 0, fillsAfter = 150 }) {
   let entry = { username: saved.username, password: keeps(saved.password) };
   let at = saved.url;
   let stale = false;
+  let readyAt = 0;
   let looksLeft = 0;
   let watched = false;
   let clicked = false;
   const seen = [];
   const page = {
     close() {},
-    async send(method, params, { timeout = 10_000 } = {}) { seen.push(method); await time.within(time.later(answersAfter(method, params)), timeout, `${method}: "cdp timeout"`); if (method === "Page.navigate") at = params.url; if (method === "Page.reload") { time.later(150).then(() => (stale = false)); looksLeft = blankLooks; clicked = false; } if (method === "Input.dispatchMouseEvent" && !stale && looksLeft <= 0) clicked = true; },
+    async send(method, params, { timeout = 10_000 } = {}) { seen.push(method); await time.within(time.later(answersAfter(method, params)), timeout, `${method}: "cdp timeout"`); if (method === "Page.navigate") { at = params.url; readyAt = time.now() + readyAfter; } if (method === "Page.reload") { time.later(fillsAfter).then(() => (stale = false)); looksLeft = blankLooks; clicked = false; } if (method === "Input.dispatchMouseEvent" && !stale && looksLeft <= 0) clicked = true; },
     async eval(expression) {
       await time.later(1);
       if (expression.includes("addPassword(")) { entry = { username: saved.username, password: keeps(saved.password) }; return true; }
       if (expression.includes("getCredentialGroups")) return readable;
-      if (expression.includes("typeof globalThis.chrome")) return at.startsWith("chrome:");
+      if (expression.includes("typeof globalThis.chrome")) return at.startsWith("chrome:") && time.now() >= readyAt;
       if (expression.includes("location.href")) return at === saved.url;
       if (expression === "globalThis.beforeReload = true") return (stale = true);
       if (expression.includes(":autofill")) return readable && !stale;
@@ -182,6 +183,30 @@ test("a Mac too busy to answer anyone for a minute doesn't count against the pag
   assert.ok(time.now() > 48_000, `${time.now()} ms`);
 });
 
+test("a busy Mac has time to say it uses the mock keychain, and without that answer nothing goes on", async () => {
+  const ask = async (engine, beat, commandLine = "/x/ardia --use-mock-keychain") => {
+    const time = virtualTime();
+    const browser = { close() {}, send: async (method, params, { timeout = 10_000 } = {}) => { await time.within(time.later(method === "SystemInfo.getInfo" ? engine : beat), timeout, `${method}: "cdp timeout"`); return { commandLine }; } };
+    return [await keychainProblem({ browser: async () => browser }, { pause: time.pause }), time.now()];
+  };
+  assert.deepEqual((await ask(90_000, 5_000))[0], null);
+  const [silent, after] = await ask(Infinity, 1);
+  assert.match(silent, /didn't say how it was started \(asking how it was started: the engine gave no answer while the browser answered 400 times\), so no password was saved or read/);
+  assert.ok(after >= 40_000 && after < 45_000, `${after} ms`);
+  assert.match((await ask(1, 1, "/x/ardia"))[0], /doesn't run on the mock keychain/);
+  assert.match(await keychainProblem({ browser: async () => { throw new Error("no browser"); } }), /\(no browser\), so no password/);
+});
+
+test("a slow page has its whole time: 30 s for the password page, 20 s for the login form", async () => {
+  for (const [slow, passes] of [[{ readyAfter: 29_000 }, true], [{ readyAfter: 33_000 }, false], [{ fillsAfter: 19_000 }, true], [{ fillsAfter: 23_000 }, false]]) {
+    for (const page of [1, 60]) {
+      const build = pretendBuild({ ...slow, answersAfter: () => page });
+      const tried = await tryLogin(build.instance, saved, { save: true, ...build.options });
+      assert.equal(judgeLogin({ stored: true, ...tried }, saved) === null, passes, `${JSON.stringify(slow)}: ${tried.untested ?? loginSteps(tried)}`);
+    }
+  }
+});
+
 test("a page that hangs while the browser answers fails in about the old ten seconds, and the step is named", async () => {
   for (const [hangs, step] of [
     [goingBack, "going back to the login page"],
@@ -193,7 +218,7 @@ test("a page that hangs while the browser answers fails in about the old ten sec
     const { untested } = await tryLogin(build.instance, saved, { save: true, onStep: (name) => steps.push(name), ...build.options });
     assert.equal(untested, `NOT TESTED: ${step}: the page gave no answer while the browser answered 100 times`);
     assert.ok(steps.includes(step));
-    assert.ok(build.time.now() > 9_000 && build.time.now() < 25_000, `${step}: ${build.time.now()} ms`);
+    assert.ok(build.time.now() >= 10_000 && build.time.now() < 25_000, `${step}: ${build.time.now()} ms`);
   }
 });
 
@@ -202,6 +227,10 @@ test("a browser that is gone ends the check at once", async () => {
   const { untested } = await tryLogin(build.instance, saved, { save: true, ...build.options });
   assert.match(untested, /^NOT TESTED: .*the target closed before replying$/);
   assert.ok(build.time.now() < 2_000, `${build.time.now()} ms`);
+  for (const [given, step] of [[{ readyAfter: 5_000 }, "loading the password page"], [{ open: false }, "finding the login page"]]) {
+    const polled = pretendBuild({ ...given, browserAfter: (now) => (now > 1_000 ? "gone" : 1) });
+    assert.equal((await tryLogin(polled.instance, saved, { save: true, ...polled.options })).untested, `NOT TESTED: ${step}: the target closed before replying`);
+  }
 });
 
 test("trouble while the previous build prepares the login is told apart from a fault in the new build", () => {
@@ -209,5 +238,10 @@ test("trouble while the previous build prepares the login is told apart from a f
   for (const result of [null, "the saved login is gone"]) assert.equal(preparing(result), result);
   const source = readFileSync(join(scripts, "gpui-update-carryover.mjs"), "utf8");
   assert.match(source, /phase === "create" \? preparing\(judged\) : judged/);
-  for (const name of ["gpui-update-carryover.mjs", "gpui-carryover.mjs"]) assert.match(readFileSync(join(scripts, name), "utf8"), /the last step was \$\{doing\}/, name);
+  for (const name of ["gpui-update-carryover.mjs", "gpui-carryover.mjs"]) {
+    const script = readFileSync(join(scripts, name), "utf8");
+    assert.match(script, /the last step was \$\{doing\}\)`\); instance\?\.kill\("SIGKILL"\); process\.exit\(3\)/, `${name} leaves no app on the test folder`);
+    const order = ["await launch(app", 'doing = "asking for its mock keychain"', "await keychainProblem(", 'doing = "waiting for its tabs', "await sleep(8000)", "await tryLogin("].map((step) => script.indexOf(step));
+    assert.ok(order.every((at, n) => at > (order[n - 1] ?? 0)), `${name}: ${order}`);
+  }
 });
