@@ -367,7 +367,11 @@ fn meet(rejoins: &Mac, stays: &Mac, folder: &tempfile::TempDir) -> Vec<String> {
     found
 }
 
-fn in_both_orders(shared: impl Fn(&Mac), own: impl Fn(&Mac), check: impl Fn(bool, Vec<String>)) {
+fn in_both_orders(
+    shared: impl Fn(&Mac),
+    own: impl Fn(&Mac),
+    check: impl Fn(bool, Vec<String>, &Mac),
+) {
     let now = ardia_state::store::now_ms();
     for own_is_later in [false, true] {
         let ([stays, rejoins], folder) = two_computers();
@@ -394,7 +398,8 @@ fn in_both_orders(shared: impl Fn(&Mac), own: impl Fn(&Mac), check: impl Fn(bool
             change(&rejoins, false, &stays);
             change(&stays, true, &rejoins);
         }
-        check(own_is_later, meet(&rejoins, &stays, &folder));
+        let found = meet(&rejoins, &stays, &folder);
+        check(own_is_later, found, &stays);
     }
 }
 
@@ -420,15 +425,29 @@ fn of_a_removal_and_a_move_the_newer_one_wins() {
     in_both_orders(
         remove,
         |m| mail_in(m, "Work"),
-        |own_is_later, found| {
+        |own_is_later, found, _| {
             let want = own_is_later.then_some("Work");
             assert_eq!(place_of_mail(&found), want, "{own_is_later}: {found:?}");
         },
     );
     let into_a_new_one = |m: &Mac| group(m, "New", vec![tab_at(m, MAIL)]);
-    in_both_orders(remove, into_a_new_one, |own_is_later, found| {
+    in_both_orders(remove, into_a_new_one, |own_is_later, found, _| {
         let want = own_is_later.then_some("New");
         assert_eq!(place_of_mail(&found), want, "{own_is_later}: {found:?}");
+    });
+}
+
+#[test]
+fn of_a_removal_and_a_change_to_a_top_app_the_newer_one_wins() {
+    let remove = |m: &Mac| {
+        let tab = tab_at(m, MAIL);
+        edit(m, Action::SetPin { tab, pin: None });
+    };
+    let to_the_top_apps = |m: &Mac| set_pin(m, TabPin::TILE);
+    in_both_orders(remove, to_the_top_apps, |own_is_later, found, stays| {
+        let want = own_is_later.then_some("");
+        assert_eq!(place_of_mail(&found), want, "{own_is_later}: {found:?}");
+        assert!(!own_is_later || is_top_app(stays), "{found:?}");
     });
 }
 
@@ -446,7 +465,7 @@ fn a_folder_that_was_ungrouped_comes_back_only_for_a_newer_move_into_it() {
         in_both_orders(
             ungroup,
             |m| mail_in(m, name),
-            |own_is_later, found| {
+            |own_is_later, found, _| {
                 let place = place_of_mail(&found).expect("Mail is still a pin");
                 let is_in_it = place.split('/').any(|folder| folder == name);
                 assert_eq!(is_in_it, own_is_later, "{name}, {own_is_later}: {found:?}");
@@ -457,13 +476,91 @@ fn a_folder_that_was_ungrouped_comes_back_only_for_a_newer_move_into_it() {
 
 #[test]
 fn a_page_moved_into_a_folder_goes_along_when_that_folder_was_moved_elsewhere() {
-    let move_it = |m: &Mac| nest(m, "Inner", "Other");
+    let cases = [
+        ("Inner", "Other", "Other/Inner"),
+        ("Other", "Work", "Work/Other"),
+        ("Other", "Inner", "Work/Inner/Other"),
+    ];
+    for (name, into, want) in cases {
+        let move_it = |m: &Mac| nest(m, name, into);
+        in_both_orders(
+            move_it,
+            |m| mail_in(m, name),
+            |own_is_later, found, _| {
+                assert_eq!(
+                    place_of_mail(&found),
+                    Some(want),
+                    "{own_is_later}: {found:?}"
+                );
+            },
+        );
+    }
+    let to_the_top = |m: &Mac| {
+        let group = folder(m, "Inner");
+        let out = Action::MoveGroup {
+            group,
+            before: None,
+            pinned: true,
+            parent: None,
+        };
+        edit(m, out);
+    };
     in_both_orders(
-        move_it,
+        to_the_top,
         |m| mail_in(m, "Inner"),
-        |own_is_later, found| {
-            let place = place_of_mail(&found);
-            assert_eq!(place, Some("Other/Inner"), "{own_is_later}: {found:?}");
+        |own_is_later, found, _| {
+            assert_eq!(
+                place_of_mail(&found),
+                Some("Inner"),
+                "{own_is_later}: {found:?}"
+            );
         },
     );
+}
+
+#[test]
+fn of_two_pins_only_the_one_moved_after_the_ungrouping_brings_the_folder_back() {
+    const SECOND: &str = "https://second.example/";
+    let now = ardia_state::store::now_ms();
+    for older in [MAIL, SECOND] {
+        for newer_is_first in [false, true] {
+            let newer = if older == MAIL { SECOND } else { MAIL };
+            let ([stays, rejoins], folder) = two_computers();
+            let tab = open(&stays, SECOND);
+            let pin = Some(TabPin::Row);
+            edit(&stays, Action::SetPin { tab, pin });
+            settle(&[&stays, &rejoins]);
+            let into_work = |url: &str| {
+                let tabs = vec![tab_at(&rejoins, url)];
+                let group = self::folder(&rejoins, "Work");
+                edit(&rejoins, Action::DropIntoGroup { group, tabs });
+            };
+            rejoins.engine.stop(false);
+            into_work(older);
+            change_next(&stays, &rejoins, now);
+            let group = self::folder(&stays, "Work");
+            edit(&stays, Action::Ungroup { group });
+            stays.cycles(1);
+            change_next(&rejoins, &stays, now);
+            into_work(newer);
+            if newer_is_first {
+                let order = Action::MoveTabs {
+                    tabs: vec![tab_at(&rejoins, newer)],
+                    window: window(&rejoins),
+                    before: Some(tab_at(&rejoins, older)),
+                };
+                edit(&rejoins, order);
+            }
+            let case = format!("{older} is older, newer first {newer_is_first}");
+            let own = pins(&rejoins.store.snapshot());
+            assert!(own.contains(&format!("Work {MAIL}")), "{case}: {own:?}");
+            assert!(own.contains(&format!("Work {SECOND}")), "{case}: {own:?}");
+            let found = meet(&rejoins, &stays, &folder);
+            assert!(
+                found.contains(&format!("Work {newer}")),
+                "{case}: {found:?}"
+            );
+            assert!(found.contains(&format!(" {older}")), "{case}: {found:?}");
+        }
+    }
 }
