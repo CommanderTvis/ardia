@@ -310,7 +310,7 @@ class DocumentSyncFolder(
         val handed = AtomicReference<Uri?>()
         try {
             return timed { signal ->
-                val made = DocumentsContract.createDocument(resolver, document(parent), mime, name) ?: throw IOException("the folder refused a new item")
+                val made = inThisFolder(DocumentsContract.createDocument(resolver, document(parent), mime, name) ?: throw IOException("the folder refused a new item"))
                 if (!handed.compareAndSet(null, made)) {
                     if (!directory) DocumentsContract.deleteDocument(resolver, made)
                     throw Stopped()
@@ -322,6 +322,13 @@ class DocumentSyncFolder(
             if (made != null && !directory) discard(made)
             throw failed
         }
+    }
+
+    private fun inThisFolder(uri: Uri): Uri {
+        val same = uri.scheme == treeUri.scheme && uri.authority == treeUri.authority &&
+            DocumentsContract.isTreeUri(uri) && DocumentsContract.getTreeDocumentId(uri) == treeRootId
+        if (!same) throw OutsideFolder()
+        return uri
     }
 
     private fun discard(uri: Uri) {
@@ -338,7 +345,7 @@ class DocumentSyncFolder(
     }
 
     private fun rename(id: String, name: String): Item = timed { signal ->
-        val renamed = DocumentsContract.renameDocument(resolver, document(id), name) ?: document(id)
+        val renamed = inThisFolder(DocumentsContract.renameDocument(resolver, document(id), name) ?: document(id))
         query(renamed, signal) ?: throw IOException("the folder lost a renamed item")
     }
 
@@ -492,6 +499,7 @@ class DocumentSyncFolder(
     private class Stopped : IOException("the sync was stopped")
     private class NotProven : IOException("the folder couldn't read back what it was given")
     private class Altered : IOException("the folder gave back something else than it was given")
+    private class OutsideFolder : IOException("the folder answered with an item outside it")
     private class AlreadyThere : IOException("that item is already in the sync folder")
     private class TooLarge : IOException("that file is larger than sync reads")
     private class NotDownloaded : IOException("that file isn't on this phone yet")

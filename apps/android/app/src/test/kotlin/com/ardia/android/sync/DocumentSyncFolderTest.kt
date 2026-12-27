@@ -3,6 +3,8 @@ package com.ardia.android.sync
 import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.net.Uri
+import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -260,6 +262,35 @@ class DocumentSyncFolderTest {
     }
 
     @Test
+    fun aFolderThatAnswersWithAnItemOutsideItNeverGetsToThatItem() {
+        for (late in listOf(false, true)) {
+            for (kind in 0..3) {
+                val case = "late $late, answer $kind"
+                val other = cloud(notedAfter = 0, uploadedAfter = 0)
+                folder(OTHER, other)
+                val victim = other.create("letter.txt")
+                val cloud = if (kind == 3) cloud(notedAfter = 0, uploadedAfter = 0, sizes = false) else cloud(notedAfter = 1, uploadedAfter = 1)
+                val folder = folder(if (kind == 3) DocumentSyncFolder.DEVICE_STORAGE else NEXTCLOUD, cloud)
+                val own = cloud.create("letter.txt")
+                cloud.answer = when (kind) {
+                    0 -> "android:createDocument" to DocumentsContract.buildDocumentUriUsingTree(DocumentsContract.buildTreeDocumentUri(OTHER, UploadingFolder.ROOT), victim)
+                    1 -> "android:createDocument" to DocumentsContract.buildDocumentUriUsingTree(DocumentsContract.buildTreeDocumentUri(NEXTCLOUD, "account/2"), own)
+                    2 -> "android:createDocument" to DocumentsContract.buildDocumentUri(NEXTCLOUD, own)
+                    else -> "android:renameDocument" to DocumentsContract.buildDocumentUriUsingTree(DocumentsContract.buildTreeDocumentUri(OTHER, UploadingFolder.ROOT), victim)
+                }
+                if (late) cloud.creating = { folder.cancelAll() }
+                val written = runCatching { folder.write("scope.nns", sealed) }
+                awaitWorkers()
+                assertEquals(case, kind == 3 && !late, written.isSuccess)
+                assertEquals(case, 0, other.calls.get())
+                assertEquals(case, setOf("letter.txt"), other.server.keys)
+                assertTrue(case, "letter.txt" in cloud.server)
+                cloud.device.listFiles()?.forEach { it.delete() }
+            }
+        }
+    }
+
+    @Test
     fun aRefusedWriteIsReported() {
         val cloud = cloud(notedAfter = 1, uploadedAfter = 1).apply { refuses = true }
         val folder = folder(NEXTCLOUD, cloud)
@@ -268,6 +299,7 @@ class DocumentSyncFolderTest {
 
     companion object {
         const val NEXTCLOUD = "org.nextcloud.documents"
+        const val OTHER = "com.example.letters"
     }
 }
 
@@ -289,7 +321,8 @@ class UploadingFolder : DocumentsProvider() {
         var keepsRemoved = false
         var removedDuringUpload = false
         var onCall: (Int) -> Unit = {}
-        private val calls = AtomicInteger()
+        val calls = AtomicInteger()
+        var answer: Pair<String, Uri>? = null
         val names = LinkedHashMap<String, String>()
         val lengths = HashMap<String, Long>()
         val kept = HashMap<String, File>()
@@ -404,7 +437,13 @@ class UploadingFolder : DocumentsProvider() {
 
     override fun queryRoots(projection: Array<String>?): Cursor = MatrixCursor(projection ?: arrayOf())
 
-    override fun isChildDocument(parentDocumentId: String, documentId: String) = parentDocumentId == ROOT
+    override fun isChildDocument(parentDocumentId: String, documentId: String) = true
+
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        val result = super.call(method, arg, extras)
+        val (redirected, uri) = cloud.answer ?: return result
+        return if (method == redirected) Bundle().apply { putParcelable("uri", uri) } else result
+    }
 
     private fun row(cursor: MatrixCursor, id: String) {
         val name = if (id == ROOT) "Sync" else cloud.names[id] ?: throw FileNotFoundException(id)
