@@ -4339,7 +4339,10 @@ fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_betwe
                 CameHome => came(0),
                 CameToOther => came(1),
                 CameOutside => came(2),
-                Quits => EngineEvent::WillShutDown,
+                Quits => {
+                    h.engine.set_trying_to_quit(true);
+                    continue;
+                }
             });
             match told {
                 LeftHome => left = left.or((place == 0).then_some(0)),

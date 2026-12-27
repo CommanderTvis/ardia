@@ -41,7 +41,6 @@ impl AppCoordinator {
                 .is_some_and(|home| *home == window && !bridge.closing_windows.contains_key(home))
         };
         still_listed
-            && !self.is_shutting_down()
             && !self.engine_is_quitting()
             && self
                 .engine()

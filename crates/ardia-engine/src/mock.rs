@@ -117,6 +117,7 @@ type HeldComponentLoad = (Responder<Option<String>>, EngineResult<Option<String>
 struct MockState {
     started: bool,
     quit: bool,
+    trying_to_quit: bool,
     next_id: u64,
     next_chrome_tab: i32,
     page_script: Option<String>,
@@ -519,6 +520,10 @@ impl MockBrowserEngine {
         evaluator: impl Fn(EngineTabId, &str) -> EngineResult<Option<Value>> + Send + Sync + 'static,
     ) {
         *self.evaluator.write() = Some(Arc::new(evaluator));
+    }
+
+    pub fn set_trying_to_quit(&self, trying: bool) {
+        self.state.lock().trying_to_quit = trying;
     }
 
     pub fn set_native_display_picker(&self, enabled: bool) {
@@ -1204,6 +1209,7 @@ impl BrowserEngine for MockBrowserEngine {
         let state = self.state.lock();
         Ok(match query {
             EngineQuery::ChromiumVersion => json!("0.0.0.0-mock"),
+            EngineQuery::KeepAliveState if state.trying_to_quit => json!("trying_to_quit=1"),
             EngineQuery::KeepAliveState => json!(if state.started { "mock" } else { "" }),
             EngineQuery::PictureInPictureCloses => json!(""),
             EngineQuery::VideoUpscalingState => json!({ "enabled": state.video_upscaling }),
