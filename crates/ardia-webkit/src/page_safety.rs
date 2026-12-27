@@ -3780,6 +3780,7 @@ mod history_tests {
     #[test]
     fn a_fresh_open_consumes_the_copy_without_restoring_either_list() {
         use crate::page::OpeningHistory;
+        use saved_lists::SAVED_HISTORY_LOOKUPS;
         let dir = tempfile::tempdir().unwrap();
         let previous = HISTORY_DIR.replace(Some(dir.path().to_owned()));
         let mut spec = PageSpec {
@@ -3803,11 +3804,15 @@ mod history_tests {
         copy_history(&spec.tab, &spec.tab, &spec.profile);
         let copied = || COPIED_HISTORY.with_borrow(|copies| copies.contains_key(&spec.tab));
         assert!(copied());
+        SAVED_HISTORY_LOOKUPS.set(0);
         assert!(history_to_restore(&spec).is_none());
+        assert_eq!(SAVED_HISTORY_LOOKUPS.get(), 0);
         assert!(!copied());
         assert!(history_to_restore(&spec).is_none());
+        assert_eq!(SAVED_HISTORY_LOOKUPS.get(), 0);
         spec.history = OpeningHistory::Saved;
         assert!(history_to_restore(&spec).is_some());
+        assert_eq!(SAVED_HISTORY_LOOKUPS.get(), 1);
         HISTORY_DIR.set(previous);
     }
 
