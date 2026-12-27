@@ -13,6 +13,7 @@
 #include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_launch_links.h"
 #include "ardia/desktop/ac_desktop_memory_policy.h"
 #include "ardia/desktop/ac_desktop_quit_stall.h"
 #include "ardia/linux/ac_linux_close_hooks.h"
@@ -954,7 +955,12 @@ bool Relaunched(const base::CommandLine& command_line,
   base::ListValue urls;
   for (const base::CommandLine::StringType& argument :
        command_line.GetArgs()) {
-    GURL url(base::WideToUTF8(argument));
+    const std::string link = base::WideToUTF8(argument);
+    if (ardia::desktop_launch_links::OpensInTheApp(link)) {
+      urls.Append(link);
+      continue;
+    }
+    GURL url(link);
     if (!url.is_valid()) {
       url = url_formatter::FixupRelativeFile(cur_dir,
                                              base::FilePath(argument));

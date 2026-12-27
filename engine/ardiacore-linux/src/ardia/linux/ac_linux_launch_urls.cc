@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/desktop/ac_desktop_launch_links.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_open_urls.h"
 #include "base/command_line.h"
@@ -60,6 +61,7 @@ bool TakeLinuxLaunchUrls(const base::CommandLine& command_line, const std::vecto
   launch.has_window = !process_startup && Sink().has_window && Sink().has_window.Run();
   const bool app_library = ardiacore::LinuxAppLibraryMode();
   if (app_library && process_startup) return false;
+  launch.app = app_library;
   for (const auto& [name, value] : command_line.GetSwitches()) {
     if (app_library && name == "no-startup-window") continue;
     launch.switches.push_back(name);
@@ -68,6 +70,7 @@ bool TakeLinuxLaunchUrls(const base::CommandLine& command_line, const std::vecto
     if (!url.is_valid()) return false;
     launch.urls.push_back(url.spec());
   }
+  if (app_library) launch.urls = desktop_launch_links::InLaunchOrder(command_line.GetArgs(), launch.urls);
   auto activation = linux_open_urls::LinkActivation(
       command_line.GetSwitchValueNative(base::nix::kXdgActivationTokenSwitch),
       command_line.GetSwitchValueNative(base::nix::kDesktopStartupIdSwitch),

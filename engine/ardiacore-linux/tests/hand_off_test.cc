@@ -447,11 +447,14 @@ void Plans() {
   assert(bare.kind == Kind::kWindow && bare.bare && !bare.private_window && bare.window_urls.empty() && bare.reason.empty());
   const hand_off::Plan links = hand_off::PlanLaunch({"ardia"}, {"https://b/", "https://a/"});
   assert(links.kind == Kind::kLinks && links.takeable.urls == (Strings{"https://b/", "https://a/"}));
-  const hand_off::Plan foreign = hand_off::PlanLaunch({"ardia"}, {"https://a/", "chrome://settings/", ""});
+  const hand_off::Plan foreign = hand_off::PlanLaunch({"ardia"}, {"https://a/", "mailto:a@b.c", ""});
   assert(foreign.kind == Kind::kWindow && !foreign.bare && !foreign.private_window);
-  assert(foreign.window_urls == (Strings{"https://a/", "chrome://settings/"}));
-  assert(foreign.reason == "it takes only http, https and file links from other apps");
+  assert(foreign.window_urls == (Strings{"https://a/", "mailto:a@b.c"}));
+  assert(foreign.reason == "it takes only http, https, file and ardia links from other apps");
   assert(foreign.unread == 1 && !foreign.switched);
+  const hand_off::Plan settings = hand_off::PlanLaunch({"ardia"}, {"ardia://settings/tabs", "https://a/", "chrome://version"});
+  assert(settings.kind == Kind::kLinks && settings.takeable.unsupported == 0);
+  assert(settings.takeable.urls == (Strings{"ardia://settings/tabs", "https://a/", "chrome://version"}));
   const hand_off::Plan unreadable = hand_off::PlanLaunch({"ardia"}, {"https://a/", ""});
   assert(unreadable.kind == Kind::kLinks && unreadable.takeable.urls == (Strings{"https://a/"}));
   assert(unreadable.takeable.asked == 2 && unreadable.takeable.unsupported == 1);
@@ -665,7 +668,7 @@ void Window(const std::string& directory) {
   Running older_foreign(directory + "/older-foreign", Mine());
   older_foreign.server.answer = BeforeBatches;
   assert(older_foreign.HandOff({"mailto:a@b.c"}).err ==
-         Refusal(directory + "/older-foreign", "it takes only http, https and file links from other apps"));
+         Refusal(directory + "/older-foreign", "it takes only http, https, file and ardia links from other apps"));
   Running refused(directory + "/refused", Mine());
   refused.server.answer = [](const std::string&, size_t index) {
     return "{\"id\":" + std::to_string(index) + ",\"error\":{\"code\":\"failed\",\"message\":\"Ardia is quitting.\"}}\n";
@@ -690,12 +693,12 @@ void Window(const std::string& directory) {
   Running mixed_unread(directory + "/mixed-unread", Mine());
   assert(mixed_unread.HandOff({"https://a/", ""}).err ==
          "Ardia hand-off: Another Ardia (pid " + pid + ") is running with " + directory +
-             "/mixed-unread, but it accepted only 1 of 2 links, because it takes only http, https and file links from "
+             "/mixed-unread, but it accepted only 1 of 2 links, because it takes only http, https, file and ardia links from "
              "other apps.");
   assert((mixed_unread.server.lines == Strings{hand_off::OpenUrlRequest(1, "https://a/")}));
   Running only_unread(directory + "/only-unread", Mine());
   assert(only_unread.HandOff({"", ""}).err ==
-         Refusal(directory + "/only-unread", "it takes only http, https and file links from other apps"));
+         Refusal(directory + "/only-unread", "it takes only http, https, file and ardia links from other apps"));
   assert(only_unread.server.lines.empty());
   const std::vector<std::pair<std::string, decltype(&BeforeBatches)>> olders = {{"unknown", &BeforeBatches},
                                                                                {"launch-only", &BeforeBatchesToALaunch}};
@@ -705,7 +708,7 @@ void Window(const std::string& directory) {
     mixed_older.server.answer = older;
     assert(mixed_older.HandOff({"https://a/", "mailto:a@b.c"}).err ==
            "Ardia hand-off: Another Ardia (pid " + pid + ") is running with " + folder +
-               ", but it accepted only 1 of 2 links, because it takes only http, https and file links from other apps.");
+               ", but it accepted only 1 of 2 links, because it takes only http, https, file and ardia links from other apps.");
     assert((mixed_older.server.lines == Strings{hand_off::OpenWindowRequest(1, false, {"https://a/", "mailto:a@b.c"}),
                                                 hand_off::OpenUrlRequest(2, "https://a/")}));
   }

@@ -31,6 +31,9 @@ class OpenUrlsTests(unittest.TestCase):
     def test_only_plain_web_and_file_links_without_a_chromium_window_switch_go_to_the_shell(self):
         self.run_case('policy')
 
+    def test_a_running_ardia_gets_the_links_that_only_the_app_can_open(self):
+        self.run_case('app-links')
+
     def test_background_instances_and_a_running_ardia_without_a_window_leave_links_to_chromium(self):
         self.run_case('instances')
 
@@ -98,7 +101,9 @@ class OpenUrlsTests(unittest.TestCase):
         strip = glue[glue.index('base::CommandLine LinuxLaunchWithoutUrls('):glue.index('bool LinuxOpenUrlsPending(')]
         self.assertIn('base::CommandLine launch(command_line.GetProgram());', strip)
         self.assertIn('for (const auto& [name, value] : command_line.GetSwitches()) launch.AppendSwitchNative(name, value);', strip)
-        self.assertNotIn('GetArgs', glue)
+        self.assertLess(take.index('launch.app = app_library;'), take.index('InLaunchOrder(command_line.GetArgs(), launch.urls)'))
+        self.assertLess(take.index('InLaunchOrder('), take.index('ShellWindowFor(launch)'))
+        self.assertEqual(glue.count('GetArgs'), 1)
         self.assertNotIn('getenv', glue)
 
     def test_the_host_delivers_to_the_last_active_listening_browser_window_and_advertises_the_event(self):
@@ -129,7 +134,8 @@ class OpenUrlsTests(unittest.TestCase):
         core_target = build[build.index('source_set("open_urls_core") {'):build.index('source_set("hand_off") {')]
         for name in ('ac_linux_open_urls.cc', 'ac_linux_open_urls.h'):
             self.assertIn(f'"{name}"', core_target)
-        self.assertNotIn('deps', core_target)
+        self.assertIn('public_deps = [ "//ardia/desktop:launch_links" ]', core_target)
+        self.assertEqual(core_target.count('deps'), 1)
         self.assertIn('    ":open_urls",', build[build.index('source_set("linux") {'):])
 
 

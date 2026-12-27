@@ -360,6 +360,12 @@ class LaunchSwitches(unittest.TestCase):
         self.assertIn('payload.Set("newWindow", command_line.HasSwitch("new-window"));', relaunched)
         self.assertLess(relaunched.index('payload.Set("newWindow"'), relaunched.index('Emit("relaunch", std::move(payload));'))
 
+    def test_a_relaunch_hands_the_app_the_links_only_it_can_open(self):
+        relaunched = function((WIN / 'main.cc').read_text(), 'bool Relaunched(')
+        kept = relaunched.index('if (ardia::desktop_launch_links::OpensInTheApp(link)) {\n      urls.Append(link);\n      continue;')
+        self.assertLess(kept, relaunched.index('GURL url(link);'))
+        self.assertLess(kept, relaunched.index('SchemeIsHTTPOrHTTPS()'))
+
     def test_disk_cache_size_and_feature_switches_preserve_explicit_overrides(self):
         compiler = shutil.which('clang++') or shutil.which('c++')
         if compiler is None:
