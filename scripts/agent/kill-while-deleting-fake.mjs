@@ -127,6 +127,7 @@ net.createServer((socket) => {
       const { id, method, params } = JSON.parse(line);
       if (method === "quit") {
         writeFileSync(file, JSON.stringify(state));
+        if (faults.includes("crashes") && data.includes("/restarts/")) process.kill(process.pid, "SIGKILL");
         process.exit(0);
       }
       new Promise((done) => done(methods[method](params))).then(

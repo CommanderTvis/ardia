@@ -58,6 +58,7 @@ test("kills of the app", unix, async (t) => {
     ["forgets", 1, /cookies left: /, ["--only", "saved"]],
     ["neighbour", 1, /the neighbour's files changed: touched/, ["--only", "own saved"]],
     ["opens-neighbour", 1, /FAIL {2}ordinary restarts\n {6}two restarts changed 1 files in Profile neighbour, which no window uses: LOG\n/, ["--only", "restarts"]],
+    ["crashes", 1, /FAIL {2}ordinary restarts\n {6}start 1 didn't quit cleanly: SIGKILL\n {6}start 2 didn't quit cleanly: SIGKILL\n/, ["--only", "restarts"]],
     ["keeps-name", 1, /still mentioned in names\.json/, ["--only", "shared saved"]],
     ["loses-history", 1, /gone came back without its history/, ["--only", "own confirmed+0ms"]],
     ["saves-first", 2, /NOT REACHED {2}own: no kill landed before the save\nNOT REACHED {2}shared: no kill landed before the save/, ["--only", "confirmed+0ms"]],

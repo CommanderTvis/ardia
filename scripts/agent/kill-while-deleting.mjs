@@ -142,20 +142,22 @@ async function restarted({ app, prepared, folders, root, keep }) {
   const unused = Object.values(folders);
   const now = () => unused.map((folder) => sums(join(home.engine, folder)));
   const before = now();
-  for (let start = 0; start < 2; start += 1) {
+  const problems = [];
+  for (let start = 1; start <= 2; start += 1) {
     const ardia = await Ardia.start(app, home, join(home.root, "ardia.log"));
     try {
       await settle(1500);
       await ardia.quit();
+      if (ardia.exit !== 0) problems.push(`start ${start} didn't quit cleanly: ${ardia.exit}`);
     } finally {
       if (!ardia.ended) await ardia.kill();
     }
   }
   const after = now();
-  const problems = unused.flatMap((folder, at) => {
+  for (const [at, folder] of unused.entries()) {
     const changed = changedFiles(before[at], after[at]);
-    return changed.length ? [`two restarts changed ${changed.length} files in ${folder}, which no window uses: ${changed.slice(0, 8).join(", ")}`] : [];
-  });
+    if (changed.length) problems.push(`two restarts changed ${changed.length} files in ${folder}, which no window uses: ${changed.slice(0, 8).join(", ")}`);
+  }
   if (problems.length) problems.push(`its folder: ${home.root}`);
   else if (!keep) rmSync(home.root, { recursive: true, force: true });
   return { case: RESTARTS, outcome: "restarted", problems };
