@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ardia_state::actions::{Action, GroupPatch, NewTab};
+use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate};
 use ardia_state::groups::{MAX_GROUP_DEPTH, TabGroup, pinned_group_members};
 use ardia_state::model::TabPin;
 use ardia_state::sync_engine::IndexSet;
@@ -977,6 +977,127 @@ fn a_removed_pin_that_comes_back_takes_the_tab_that_is_still_open() {
                     .any(|pin| pin.contains("New") && pin.contains(MAIL)),
                 "{case}: {:?}",
                 pins(&s)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tab_that_moved_on_after_its_pin_was_removed_keeps_its_page_when_the_pin_comes_back() {
+    const SHOWN: [(&str, bool); 6] = [
+        ("https://mail.example/", true),
+        ("https://mail.example", true),
+        ("https://mail.example/#/salary", false),
+        ("https://mail.example/salary", false),
+        ("https://mail.example/?q=salary", false),
+        (CHANGED, false),
+    ];
+    for case in 0..48 {
+        let (shown, is_the_pins_page) = SHOWN[case / 8];
+        let [is_loaded, both_had_it, is_the_remover] = [1, 2, 4].map(|bit| case & bit != 0);
+        let case = format!(
+            "{shown}, loaded {is_loaded}, both had it {both_had_it}, the remover {is_the_remover}"
+        );
+        let folder = tmp();
+        let macs = [mac("pc-a"), mac("pc-b"), mac("pc-c")];
+        let [a, b, c] = &macs;
+        pin_and_folder(a);
+        if both_had_it {
+            pin_and_folder(b);
+        } else {
+            open_win(&b.store, &default_profile(), Some(OTHER));
+        }
+        open_win(&c.store, &default_profile(), Some(OTHER));
+        let path = pstr(folder.path());
+        a.engine.turn_on(&path).unwrap();
+        a.cycles(2);
+        for m in [b, c] {
+            m.engine.enter_phrase(&path, &a.words()).unwrap();
+            settle(&[m, a]);
+        }
+        settle(&[a, b, c]);
+        let moves_on = if is_the_remover { c } else { b };
+        let left = pinned_tab(moves_on, MAIL);
+        edit(moves_on, Action::ActivateTab { tab: left.clone() });
+        a.engine.stop(false);
+        let tab = pinned_tab(c, MAIL);
+        edit(c, Action::SetPin { tab, pin: None });
+        settle(&[c, b]);
+        let update = PageUpdate {
+            url: Some(shown.into()),
+            ..PageUpdate::default()
+        };
+        edit(
+            moves_on,
+            Action::UpdatePage {
+                tab: left.clone(),
+                update,
+            },
+        );
+        if !is_loaded {
+            let window = moves_on.store.snapshot().tabs[&left].window_id.clone();
+            open(moves_on, &window, OTHER);
+            edit(
+                moves_on,
+                Action::SleepTabs {
+                    tabs: vec![left.clone()],
+                },
+            );
+        }
+        let before = moves_on.store.snapshot().tabs[&left].clone();
+        assert_eq!(
+            (before.url.as_str(), before.pin.is_some()),
+            (shown, false),
+            "{case}"
+        );
+        assert_eq!(before.page.is_asleep(), !is_loaded, "{case}");
+        while a.engine.edit_clock.lock().last() <= c.engine.edit_clock.lock().last() {
+            a.engine.edit_clock.lock().tick();
+        }
+        let tabs = vec![pinned_tab(a, MAIL)];
+        let name = "New".into();
+        edit(
+            a,
+            Action::GroupTabs {
+                tabs,
+                name,
+                pinned: true,
+            },
+        );
+        a.engine.enter_phrase(&path, &c.words()).unwrap();
+        settle(&[a, b, c]);
+        let s = moves_on.store.snapshot();
+        if !is_the_pins_page {
+            moves_on.cycles(3);
+            let after = moves_on.store.snapshot().tabs[&left].clone();
+            assert_eq!(
+                (after.url.as_str(), after.pin.is_some()),
+                (shown, false),
+                "{case}: its page is gone"
+            );
+            for m in macs.iter().filter(|m| m.name != moves_on.name) {
+                let s = m.store.snapshot();
+                assert!(
+                    s.tabs.values().all(|t| t.url != shown),
+                    "{case}: {} has it",
+                    m.name
+                );
+            }
+        }
+        assert_eq!(
+            pinned_tab(moves_on, MAIL) == left,
+            is_the_pins_page,
+            "{case}"
+        );
+        let keys: Vec<&str> = s.tabs.values().map(|t| t.pin_key()).collect();
+        let different: BTreeSet<&str> = keys.iter().copied().collect();
+        assert_eq!(different.len(), keys.len(), "{case}: {keys:?}");
+        for m in [a, b, c] {
+            let found = pins(&m.store.snapshot());
+            assert!(
+                found.contains(&format!("New {MAIL}")),
+                "{case}, {}: {found:?}",
+                m.name
             );
         }
     }
