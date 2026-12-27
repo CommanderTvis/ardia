@@ -212,7 +212,8 @@ execution environment.
   GitHub's runners `pnpm typecheck` and the turbo test tasks run in full.
 - `mobile-core.yml` `rust` and `android` keep Cargo, rustup and `target` on two Blacksmith sticky disks,
   `mobile-core-lint-linux-v1` and `mobile-core-android-linux-v1` (#18497). Only a successful push to `main` commits them;
-  every other run mounts them with `commit: "false"` under a throwaway overlay. `prune-sticky` holds each to 20 GiB.
+  every other run mounts them with `commit: "false"` under a throwaway overlay. Above 20 GiB, `prune-sticky` first drops the
+  Cargo and Gradle downloads read longest ago, until they take a quarter of that, and only then build outputs.
 - The Android job in `mobile-core.yml` runs Gradle with `--build-cache`, and `~/.gradle` links to its sticky disk. The
   Gradle cache in `actions/cache` stays, because `android-engine` and `android-release.yml` restore it: pushes to `main` save it
   when no copy for the build file hash is left. That save trims a hard-linked copy, so the disk keeps the transforms.

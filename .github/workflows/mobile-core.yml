@@ -1014,13 +1014,15 @@ jobs:
         if: always() && steps.sticky.outcome == 'success'
         run: |
           set -euo pipefail
+          rc=0
           for pid in $(pgrep -f org.gradle.launcher.daemon.bootstrap.GradleDaemon || true); do
-            timeout 60 tail --pid="$pid" -f /dev/null || { echo "::error::Gradle daemon $pid is still running after 60 seconds"; exit 1; }
+            timeout 60 tail --pid="$pid" -f /dev/null || { echo "::error::Gradle daemon $pid is still running after 60 seconds"; rc=1; }
           done
           for pid in $(pgrep -f org.jetbrains.kotlin.daemon.KotlinCompileDaemon || true); do
             kill "$pid" 2>/dev/null || true
-            timeout 60 tail --pid="$pid" -f /dev/null || { echo "::error::Kotlin daemon $pid is still running after 60 seconds"; exit 1; }
+            timeout 60 tail --pid="$pid" -f /dev/null || { echo "::error::Kotlin daemon $pid is still running after 60 seconds"; rc=1; }
           done
+          if [ "$rc" != 0 ]; then exit "$rc"; fi
           if [ "$GITHUB_EVENT_NAME $GITHUB_REF" = "push refs/heads/main" ]; then
             size=$(du -sk "$STICKY_ROOT/gradle" | cut -f1)
             echo "Gradle home: $((size / 1024)) MiB"

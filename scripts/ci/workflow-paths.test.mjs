@@ -1101,7 +1101,11 @@ test("the Android job keeps Gradle on its sticky disk and trims only a copy for 
   assert.equal(steps[restore].with["lookup-only"], "${{ steps.sticky.outputs.gradle_ready == 'true' }}");
   const settle = steps.find((step) => step.id === "settle");
   assert.equal(settle.if, "always() && steps.sticky.outcome == 'success'", "a daemon left running would keep the disk busy in pull requests too");
-  assert.match(settle.run, /pgrep -f org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon/);
+  const stuck = spawnSync("bash", ["--norc", "-e", "-c", `pgrep() { echo 999; }\nkill() { echo "kill $1"; }\ntimeout() { return 1; }\n${settle.run}`], {
+    encoding: "utf8", env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" },
+  });
+  assert.equal(stuck.status, 1, stuck.stderr);
+  assert.match(stuck.stdout, /Gradle daemon 999 is still running[\s\S]*kill 999\n[\s\S]*Kotlin daemon 999 is still running/, "a stuck Gradle daemon doesn't keep the Kotlin daemon from being stopped");
   const copy = at((step) => step.name === "Copy the Gradle home for the cache to trim");
   const save = at((step) => step.uses?.startsWith("actions/cache/save@") && step.with.key === "${{ steps.gradle-key.outputs.save_key }}");
   const remove = at((step) => step.name === "Remove the trimmed Gradle copy");

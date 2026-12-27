@@ -7833,6 +7833,35 @@ class WindowsArchiveTest(unittest.TestCase):
             gpui.prune_sticky(self.root, budget=0)
             self.assertFalse(fresh.exists())
 
+    def test_sticky_budget_evicts_least_recently_read_downloads_before_build_outputs(self):
+        built = self.cargo_unit("one", 1)
+        outside = self.put("outside/data", b"x" * 1000)
+        downloads = [self.put(path, b"x" * 1000) for path in (
+            "cargo/registry/cache/index/old-1.crate", "cargo/registry/src/index/old-1/lib.rs",
+            "cargo-registry/cache/index/older-1.crate", "cargo/git/checkouts/repo/revision/lib.rs",
+            "gradle/caches/modules-2/files-2.1/group/name/1/hash/name.jar",
+            "gradle/caches/modules-2/files-2.1/group/name/2/hash/name.jar",
+        )]
+        for index, path in enumerate(downloads, 1):
+            os.utime(path, (index, 100 - index))
+        link = self.root / "cargo/registry/src/index/link"
+        link.symlink_to(outside.parent, target_is_directory=True)
+
+        def usage(root):
+            return SimpleNamespace(used=sum(path.lstat().st_size for path in root.rglob("*") if path.is_file() and not path.is_symlink()))
+
+        with patch.object(Path, "is_mount", return_value=True), patch.object(gpui.subprocess, "run"):
+            with patch.object(gpui.shutil, "disk_usage", side_effect=usage):
+                gpui.prune_sticky(self.root, budget=5500)
+            self.assertEqual([path.exists() for path in downloads], [False, False, True, True, True, True])
+            self.assertTrue(built.exists())
+            with patch.object(gpui.shutil, "disk_usage", return_value=SimpleNamespace(used=5000)):
+                gpui.prune_sticky(self.root, budget=4000)
+            self.assertEqual([path.exists() for path in downloads], [False] * 5 + [True])
+            self.assertFalse(built.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(outside.exists())
+
     def test_save_preserves_transitive_dependencies_clippy_profiles_and_all_active_batches(self):
         old_script = self.cargo_unit("core", 1, "build-script-build")
         old_lib = self.cargo_unit("core", 2, dependencies=[1])
