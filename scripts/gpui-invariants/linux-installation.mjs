@@ -12,6 +12,7 @@ for (const [file, name] of [
   ["system_probe/linux_browser.rs", "installed"],
   ["system_probe/linux.rs", "resolved_executable"],
   ["plugins/programs/os/platform/unix.rs", "browser_launcher"],
+  ["updater/desktop/linux.rs", "start_backend"],
 ]) {
   test(`${name} uses the original install path across a package swap (#18112)`, () => {
     const body = functionBody(production(read(`${app}/${file}`)), name);

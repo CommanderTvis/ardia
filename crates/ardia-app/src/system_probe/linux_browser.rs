@@ -52,14 +52,20 @@ fn matches_installation(
     launch: &Path,
 ) -> bool {
     let entry = Path::new("applications").join(crate::system_setup::desktop_id(None));
-    for dir in dirs.filter(|dir| dir.is_absolute()) {
+    let nix = exe.ancestors().nth(3).filter(|prefix| {
+        prefix.join("lib/ardia/ardia") == exe
+            && read_desktop_entry(&exe.with_file_name("package-manager"))
+                .is_some_and(|marker| marker.trim_end() == "nix")
+    });
+    let private_share = nix.map(|prefix| prefix.join("share"));
+    for dir in dirs.filter(|dir| dir.is_absolute() && Some(dir) != private_share.as_ref()) {
         let file = dir.join(&entry);
         if std::fs::symlink_metadata(&file).is_err_and(|err| err.kind() == ErrorKind::NotFound) {
             continue;
         }
         return read_desktop_entry(&file)
             .and_then(|text| browser_command(&text, path))
-            .is_some_and(|command| launches_copy(&command, exe, launch))
+            .is_some_and(|command| launches_copy(&command, exe, launch, nix))
             && program("xdg-settings", path).is_some();
     }
     false
@@ -131,6 +137,8 @@ fn web_arguments(tail: &str) -> bool {
                     name,
                     "--ozone-platform"
                         | "--ozone-platform-hint"
+                        | "--password-store"
+                        | "--wayland-text-input-version"
                         | "--force-device-scale-factor"
                         | "--enable-features"
                         | "--disable-features"
@@ -142,7 +150,7 @@ fn web_arguments(tail: &str) -> bool {
         })
 }
 
-fn launches_copy(command: &Path, exe: &Path, launch: &Path) -> bool {
+fn launches_copy(command: &Path, exe: &Path, launch: &Path, nix: Option<&Path>) -> bool {
     let Ok(real) = command.canonicalize() else {
         return false;
     };
@@ -158,21 +166,9 @@ fn launches_copy(command: &Path, exe: &Path, launch: &Path) -> bool {
     {
         return false;
     }
-    if real == launch
+    real == launch
+        || nix.is_some_and(|prefix| real == prefix.join("bin/ardia"))
         || crate::platform::ardia_launcher::launch_script(command).as_deref() == Some(launch)
-    {
-        return true;
-    }
-    let Some(prefix) = exe
-        .ancestors()
-        .nth(3)
-        .filter(|prefix| prefix.join("lib/ardia/ardia") == exe)
-    else {
-        return false;
-    };
-    real == prefix.join("bin/ardia")
-        && read_desktop_entry(&exe.with_file_name("package-manager"))
-            .is_some_and(|marker| marker.trim_end() == "nix")
 }
 
 #[cfg(test)]
@@ -221,7 +217,7 @@ mod tests {
         assert!(!matches(&[&home, &system]));
         let absolute = entry(&linux_escape_exec(running.to_str().unwrap()).unwrap());
         for good in [&absolute, &valid] {
-            let flags = "--ozone-platform=wayland --disable-gpu %u";
+            let flags = "--ozone-platform=wayland --disable-gpu --enable-wayland-ime --wayland-text-input-version=3 --password-store=gnome-libsecret %u";
             fs::write(file(&home), good.replace("%U", flags)).unwrap();
             assert!(matches(&[&system]));
         }
@@ -249,6 +245,50 @@ mod tests {
         fs::remove_file(file(&home)).unwrap();
         symlink("gone", file(&home)).unwrap();
         assert!(!matches(&[&system]));
+    }
+
+    #[test]
+    fn a_nix_wrapper_cannot_register_itself_ahead_of_the_active_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let store = base.join("store");
+        let injected = store.join("share");
+        let profile = base.join("profile");
+        let user = base.join("user");
+        let launcher = crate::platform::ardia_launcher::fixtures::runtime(&store);
+        let exe = launcher.with_file_name("ardia");
+        fs::write(exe.with_file_name("package-manager"), "nix\n").unwrap();
+        fs::create_dir(store.join("bin")).unwrap();
+        let wrapper = store.join("bin/ardia");
+        executable(&wrapper, "generated wrapper");
+        executable(&store.join("bin/xdg-settings"), "");
+        let register = |dir: &Path, target: &Path| {
+            fs::create_dir_all(dir.join("applications")).unwrap();
+            fs::write(
+                dir.join("applications/ardia.desktop"),
+                entry(&linux_escape_exec(target.to_str().unwrap()).unwrap()),
+            )
+            .unwrap();
+        };
+        register(&injected, &wrapper);
+        let eligible = || {
+            matches_installation(
+                [user.clone(), injected.clone(), profile.clone()].into_iter(),
+                store.join("bin").as_os_str(),
+                &exe,
+                &launcher,
+            )
+        };
+        assert!(!eligible());
+        symlink(&injected, &profile).unwrap();
+        assert!(eligible());
+        fs::remove_file(&profile).unwrap();
+        let other = base.join("other");
+        executable(&other, "");
+        register(&profile, &other);
+        assert!(!eligible());
+        register(&user, &wrapper);
+        assert!(eligible());
     }
 
     #[test]
