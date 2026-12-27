@@ -3990,22 +3990,28 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(gpu.start_reading())
 
     def test_a_gpu_hang_names_the_process_macos_blames(self):
-        report = "Event: GPU Reset\nDate/Time:  Sun Dec 27\nApplication:  \nPath:  /x/com.apple.WebKit.GPU\nVersion: 1\n"
-        calls = []
+        facts = "Date/Time:  Sun Dec 27\nApplication:  \nPath:  /x/com.apple.WebKit.GPU\n"
+        waited = []
 
         def root(*command):
-            calls.append(command[0])
-            return report if command[0] == "cat" else "" if calls.count("find") < 2 else "/logs/Kernel_1.gpuRestart\n"
+            if command[0] == "cat":
+                return f"Event: GPU Reset\n{facts}Version: 1\n"
+            return "/logs/Kernel_0.gpuRestart\n" + ("/logs/Kernel_1.gpuRestart\n" if len(waited) > 2 else "")
 
-        hang = [sys.executable, "-c", f"print('{gpui.GPU_HANG}'); raise SystemExit(1)"]
-        options = {"cwd": gpui.REPO, "env": os.environ.copy(), "timeout": 30, "label": "hang"}
-        with patch.object(gpui, "read_as_root", side_effect=root), patch.object(gpui.sys, "platform", "darwin"):
-            code, output = gpui.run_logged(hang, **options)
-        self.assertEqual(code, 1)
-        self.assertIn("GPU reset Kernel_1.gpuRestart\nDate/Time:  Sun Dec 27\nApplication:  \nPath:  /x/com.apple.WebKit.GPU\n", output)
-        self.assertNotIn("Version", output)
+        with patch.object(gpui, "read_as_root", side_effect=root), patch.object(gpui.time, "sleep", side_effect=waited.append):
+            told = gpui.gpu_resets()
+        self.assertEqual(len(waited), 3, "macOS writes a report a moment after the hang, and an earlier one isn't it")
+        self.assertEqual(f"{told}\n", f"GPU reset Kernel_0.gpuRestart\n{facts}GPU reset Kernel_1.gpuRestart\n{facts}")
         with patch.object(gpui, "read_as_root", return_value=""):
             self.assertIn("no GPU reset report", gpui.gpu_resets(wait=0))
+
+    def test_only_a_failed_mac_run_with_a_gpu_hang_reads_the_reports(self):
+        options = {"cwd": gpui.REPO, "env": os.environ.copy(), "timeout": 30, "label": "hang"}
+        for platform, text, code in itertools.product(("darwin", "linux"), (gpui.GPU_HANG, "fine"), (0, 1)):
+            command = [sys.executable, "-c", f"print('{text}'); raise SystemExit({code})"]
+            with patch.object(gpui, "gpu_resets", return_value="blamed"), patch.object(gpui.sys, "platform", platform):
+                _, output = gpui.run_logged(command, **options)
+            self.assertEqual("blamed" in output, (platform, text, code) == ("darwin", gpui.GPU_HANG, 1))
 
     def test_a_failed_lane_still_waits_for_the_others_and_reports_every_failure(self):
         def broken():

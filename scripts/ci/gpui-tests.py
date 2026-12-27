@@ -1928,8 +1928,10 @@ def read_as_root(*command):
 def gpu_resets(wait=GPU_RESET_WAIT):
     deadline = time.monotonic() + wait
     recent = ("find", GPU_RESET_REPORTS, "-name", "*.gpuRestart", "-mmin", "-2")
-    while not (reports := read_as_root(*recent).splitlines()) and time.monotonic() < deadline:
+    earlier = reports = read_as_root(*recent).splitlines()
+    while reports == earlier and time.monotonic() < deadline:
         time.sleep(SIGNAL_CHECK_SECONDS)
+        reports = read_as_root(*recent).splitlines()
     told = []
     for path in sorted(reports):
         rows = [line for line in read_as_root("cat", path).splitlines() if line.startswith(GPU_RESET_FACTS)]
