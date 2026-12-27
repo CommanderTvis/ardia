@@ -4323,6 +4323,8 @@
         "crates/ardia-ui/src/primitives/text_input/stands_for.rs#fn outgoing_selection",
         "crates/ardia-ui/src/tests/readable_address.rs#fn the_menu_copies_the_stored_address_too",
         "crates/ardia-ui/src/tests/readable_address.rs#fn a_lookalike_stays_encoded_while_it_is_edited",
+        "apps/iphone/ArdiaUI/Sources/ArdiaShell/Model/AppModel.swift#public func editAddress",
+        "apps/iphone/ArdiaUI/Tests/ArdiaShellTests/AddressEditingTests.swift#every page address reaches search through editAddress",
         "scripts/gpui-invariants/addresses-are-readable.mjs#no label shows a raw address"
       ],
       "detected": false
