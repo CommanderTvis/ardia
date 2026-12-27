@@ -139,7 +139,7 @@ class ClosedTabsFile(unittest.TestCase):
                          [f'{kind}, {saves} saves, killed' for kind in ('plain', 'encrypted') for saves in (1, 2)])
 
     def test_deleting_before_the_flush_would_lose_kept_tabs_in_a_power_cut(self):
-        driver = build(Path(self.scratch.name) / 'unflushed', change=lambda text: text.replace(' || !open_file_->file->Flush()', ''))
+        driver = build(Path(self.scratch.name) / 'unflushed', change=lambda text: text.replace('if (!open_file_->file->Flush()) {', 'if (false) {'))
         lost = [where for where, root, kind, _ in self.stopping_points(driver) if self.read(root, kind) not in (ALL, KEPT)]
         self.assertTrue(lost)
         self.assertTrue(all('power' in where for where in lost), lost)
@@ -159,6 +159,50 @@ class ClosedTabsFile(unittest.TestCase):
                     self.session(root, kind, *before, f'rewrite:{KEPT}')
                     self.assertEqual(self.files_with(root, 'plum'), [])
                     self.assertEqual(self.read(root, kind), KEPT)
+
+    def in_use(self):
+        for kind in ('plain', 'encrypted'):
+            for saves in (0, 1, 2):
+                with self.subTest(kind=kind, saves=saves):
+                    root = self.profile()
+                    self.session(root, kind, f'rewrite:{ALL}')
+                    yield root, kind, ['read', *[f'rewrite:{ALL}'] * saves, 'hold:delete', f'remove:{KEPT}']
+
+    def test_a_file_in_use_goes_with_the_next_save_once_it_is_free(self):
+        for root, kind, removal in self.in_use():
+            held = shutil.copytree(root, self.profile() / 'held')
+            self.session(held, kind, *removal)
+            self.assertTrue(self.files_with(held, 'plum'))
+            self.assertEqual(self.read(held, kind), KEPT)
+            self.session(root, kind, *removal, 'free:delete', f'rewrite:{KEPT}')
+            self.assertEqual(self.files_with(root, 'plum'), [])
+            self.assertEqual(self.read(root, kind), KEPT)
+
+    def test_a_file_in_use_is_remembered_through_any_number_of_saves(self):
+        for root, kind, removal in self.in_use():
+            self.session(root, kind, *removal, *[f'rewrite:{KEPT}'] * 3, f'remove:{KEPT}', 'free:delete', f'rewrite:{KEPT}')
+            self.assertEqual(self.files_with(root, 'plum'), [])
+            self.assertLessEqual(len(list(root.rglob('Tabs_*'))), 2)
+            self.assertEqual(self.read(root, kind), KEPT)
+
+    def test_a_file_in_use_goes_without_another_save(self):
+        for root, kind, removal in self.in_use():
+            _, said = self.session(root, kind, *removal, 'wait', 'free:delete', 'wait')
+            self.assertEqual(said[-4:], ['after', '10', 'after', '20'])
+            self.assertEqual(self.files_with(root, 'plum'), [])
+            self.assertEqual(self.read(root, kind), KEPT)
+
+    def test_a_failed_flush_is_tried_again_without_another_save(self):
+        for root, kind, removal in self.in_use():
+            self.session(root, kind, *[step.replace('delete', 'flush') for step in removal], 'free:flush', 'wait')
+            self.assertEqual(self.files_with(root, 'plum'), [])
+            self.assertEqual(self.read(root, kind), KEPT)
+
+    def test_a_file_that_never_gets_free_is_not_tried_forever(self):
+        for root, kind, removal in self.in_use():
+            _, said = self.session(root, kind, *removal, *['wait'] * 9)
+            self.assertEqual(said[-10:], ['after', '10', 'after', '20', 'after', '40', 'after', '80', 'after', '160'])
+            self.assertEqual(self.read(root, kind), KEPT)
 
     def test_clearing_everything_leaves_no_address(self):
         root = self.profile()
