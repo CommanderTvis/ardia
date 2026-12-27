@@ -27,7 +27,7 @@ const help = `Core Browser Vitals · desktop
   --settle S            Seconds after opening 20 pages (default 20)
   --idle S              One quiet sample per round (default 30)
   --power               macOS billed power in mW
-  --ratchet             Gate two browsers on all six paired metrics (requires --suite and 120 Hz)
+  --ratchet             Gate two browsers on paired metrics (requires --suite and 120 Hz)
   --include-web         Run Speedometer 3.1 with --suite <local checkout>
   --out DIR             vitals.json and vitals.md (default target/vitals)
   --dry-run             Check fixture and browser discovery without launching apps
