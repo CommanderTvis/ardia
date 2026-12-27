@@ -75,17 +75,69 @@ class LeftoversTest {
             assertTrue(case, "scope.nns" in cloud.server)
             for (round in 1..times) {
                 if (restarts) folder = folder()
-                clock += DocumentSyncFolder.TIDY_AGAIN_MS
+                clock += Leftovers.REMOVE_AGAIN_MS
                 assertTrue(case, "scope.nns" in cloud.server)
                 assertEquals(case, listOf("other.nns"), folder.list("").map { it.name })
             }
             assertEquals(case, setOf("other.nns"), cloud.server.keys)
             assertEquals(case, times + 1, tries)
-            clock += DocumentSyncFolder.TIDY_AGAIN_MS
+            clock += Leftovers.REMOVE_AGAIN_MS
             assertEquals(case, listOf("other.nns"), folder.list("").map { it.name })
             assertEquals(case, times + 1, tries)
             assertFalse(case, File(device, "leftovers.json").exists())
         }
+    }
+
+    @Test
+    fun aFileThatCanNeverBeRemovedDoesNotHoldUpTheOthers() {
+        for (restarts in listOf(false, true)) {
+            val cloud = cloud()
+            var folder = folder()
+            for (name in listOf("a.nns", "b.nns", "c.nns")) saved().add(Leftovers.Entry(tree, UploadingFolder.ROOT, cloud.create(name), name))
+            val stuck = cloud.names.entries.first { it.value == "a.nns" }.key
+            cloud.removing = { if (it == stuck) throw FileNotFoundException("never") }
+            repeat(3) {
+                if (restarts || it == 0) folder = folder()
+                clock += Leftovers.REMOVE_AGAIN_MS
+                assertTrue(folder.list("").isEmpty())
+            }
+            assertEquals(setOf("a.nns"), cloud.server.keys)
+            assertEquals(listOf("a.nns"), saved().of(tree, UploadingFolder.ROOT).map { it.name })
+        }
+    }
+
+    @Test
+    fun aListThatWasCutShortForgetsNothing() {
+        val cloud = cloud()
+        for (n in 1..20_000) cloud.create("file-$n")
+        saved().add(Leftovers.Entry(tree, UploadingFolder.ROOT, cloud.create("scope.nns"), "scope.nns"))
+        folder().list("")
+        assertEquals(listOf("scope.nns"), saved().of(tree, UploadingFolder.ROOT).map { it.name })
+    }
+
+    @Test
+    fun whatCouldNotBeSavedOrReadIsNotLost() {
+        cloud()
+        val file = File(device, "leftovers.json")
+        val names = { saved().of(tree, UploadingFolder.ROOT).map { it.name } }
+        val leftovers = saved()
+        leftovers.of(tree, UploadingFolder.ROOT)
+        File(file, "in the way").mkdirs()
+        leftovers.add(Leftovers.Entry(tree, UploadingFolder.ROOT, "account/1", "first.nns"))
+        val unread = saved()
+        unread.add(Leftovers.Entry(tree, UploadingFolder.ROOT, "account/2", "second.nns"))
+        file.deleteRecursively()
+        leftovers.of(tree, UploadingFolder.ROOT)
+        assertEquals(listOf("first.nns"), names())
+        unread.of(tree, UploadingFolder.ROOT)
+        assertEquals(listOf("first.nns", "second.nns"), names())
+        File(device, "elsewhere").also { file.renameTo(it) }
+        File(file, "in the way").mkdirs()
+        unread.leave(tree)
+        file.deleteRecursively()
+        File(device, "elsewhere").renameTo(file)
+        unread.of(tree, UploadingFolder.ROOT)
+        assertFalse(file.exists())
     }
 
     @Test
@@ -106,9 +158,55 @@ class LeftoversTest {
         failHalfway(cloud, folder)
         repeat(5) { folder.list("") }
         assertEquals(2, tries)
-        clock += DocumentSyncFolder.TIDY_AGAIN_MS
+        clock += Leftovers.REMOVE_AGAIN_MS
         repeat(5) { folder.list("") }
         assertEquals(3, tries)
+        clock -= 7 * 24 * 60 * 60_000L
+        folder.list("")
+        assertEquals(4, tries)
+    }
+
+    @Test
+    fun connectingAgainDoesNotShortenTheWait() {
+        val cloud = cloud()
+        val leftovers = saved()
+        refuses(cloud, 100)
+        failHalfway(cloud, folder(leftovers))
+        repeat(5) { folder(leftovers).list("") }
+        assertEquals(2, tries)
+    }
+
+    @Test
+    fun aSlowFolderIsCleanedUpInParts() {
+        val cloud = cloud()
+        val leftovers = saved()
+        for (n in 1..6) leftovers.add(Leftovers.Entry(tree, UploadingFolder.ROOT, cloud.create("file-$n"), "file-$n"))
+        cloud.removing = { clock += 4_000 }
+        for (left in listOf(4, 2, 0)) {
+            val began = clock
+            assertTrue(folder(leftovers).list("").isEmpty())
+            assertEquals(left, cloud.server.size)
+            assertTrue(clock - began <= 8_000)
+            clock += Leftovers.REMOVE_AGAIN_MS
+        }
+    }
+
+    @Test
+    fun aFolderThatSyncLeftIsNotRememberedAnyMore() {
+        for (comesBack in listOf(false, true)) {
+            val cloud = cloud()
+            val leftovers = saved()
+            val folder = folder(leftovers)
+            refuses(cloud, 1)
+            cloud.creating = {
+                folder.cancelAll()
+                leftovers.leave(tree)
+                if (comesBack) folder(leftovers)
+            }
+            assertThrows(SyncFolderException.TimedOut::class.java) { folder.write("scope.nns", sealed) }
+            awaitWorkers()
+            assertEquals(if (comesBack) listOf("scope.nns") else emptyList(), saved().of(tree, UploadingFolder.ROOT).map { it.name })
+        }
     }
 
     @Test
@@ -126,7 +224,7 @@ class LeftoversTest {
             }
             val name = if (sameId) "letter.txt" else "scope.nns"
             repeat(3) {
-                clock += DocumentSyncFolder.TIDY_AGAIN_MS
+                clock += Leftovers.REMOVE_AGAIN_MS
                 assertEquals(listOf(name), folder().list("").map { it.name })
             }
             assertEquals(setOf(name), cloud.server.keys)
@@ -143,12 +241,12 @@ class LeftoversTest {
         assertThrows(SyncFolderException.Exists::class.java) { folder.write("scope.nns", sealed) }
         folder.write("next.nns", sealed)
         cloud.finish()
-        clock += DocumentSyncFolder.TIDY_AGAIN_MS
+        clock += Leftovers.REMOVE_AGAIN_MS
         folder.list("")
         folder.write("scope.nns", sealed)
         cloud.finish()
         repeat(3) {
-            clock += DocumentSyncFolder.TIDY_AGAIN_MS
+            clock += Leftovers.REMOVE_AGAIN_MS
             assertEquals(listOf("next.nns", "scope.nns"), folder().list("").map { it.name }.sorted())
         }
         for (bytes in cloud.server.values) assertArrayEquals(sealed, bytes)
@@ -163,7 +261,7 @@ class LeftoversTest {
         assertThrows(SyncFolderException.Unavailable::class.java) { folder.write("scope.nns", sealed) }
         cloud.finish()
         repeat(3) {
-            clock += DocumentSyncFolder.TIDY_AGAIN_MS
+            clock += Leftovers.REMOVE_AGAIN_MS
             assertEquals(listOf("scope.nns"), folder().list("").map { it.name })
         }
         assertEquals(0, tries)
@@ -175,12 +273,12 @@ class LeftoversTest {
         cloud()
         val leftovers = saved()
         for (folder in listOf(tree, "content://other/tree/1")) for (n in 1..3) leftovers.add(Leftovers.Entry(folder, "parent/$n", "account/$n", "file-$n"))
-        saved().forgetFolder(tree)
+        saved().leave(tree)
         for (n in 1..3) {
             assertTrue(saved().of(tree, "parent/$n").isEmpty())
             assertEquals(1, saved().of("content://other/tree/1", "parent/$n").size)
         }
-        saved().forgetFolder("content://other/tree/1")
+        saved().leave("content://other/tree/1")
         assertFalse(File(device, "leftovers.json").exists())
     }
 

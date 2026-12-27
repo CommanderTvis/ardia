@@ -312,7 +312,7 @@ class UploadingFolder : DocumentsProvider() {
         var removals = 0
         var creating: () -> Unit = {}
         var keepsRemoved = false
-        var removing: () -> Unit = {}
+        var removing: (String) -> Unit = {}
         var removedDuringUpload = false
         var onCall: (Int) -> Unit = {}
         val calls = AtomicInteger()
@@ -499,7 +499,7 @@ class UploadingFolder : DocumentsProvider() {
 
     override fun deleteDocument(documentId: String) {
         cloud.call()
-        cloud.removing()
+        cloud.removing(documentId)
         if (!cloud.keepsRemoved) cloud.delete(documentId)
     }
 

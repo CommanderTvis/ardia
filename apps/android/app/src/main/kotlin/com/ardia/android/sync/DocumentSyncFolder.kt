@@ -43,13 +43,15 @@ class DocumentSyncFolder(
     private val listings = HashMap<String, Map<String, Item>>()
     private val running = ConcurrentHashMap<CancellationSignal, Future<*>>()
 
-    private var tidiesAt = Long.MIN_VALUE
-
     @Volatile
     private var cancelled = false
 
     @Volatile
     private var lostAccess = false
+
+    init {
+        leftovers.use(place.treeUri)
+    }
 
     override val accessLost: Boolean get() = lostAccess
 
@@ -349,10 +351,20 @@ class DocumentSyncFolder(
         val left = leftovers.of(place.treeUri, parent)
         if (left.isEmpty()) return emptySet()
         val (present, gone) = left.partition { entry -> listed.any { it.id == entry.id && it.name == entry.name && !it.directory } }
-        leftovers.forget(gone)
-        if (now() >= tidiesAt) {
-            val stuck = present.firstOrNull { cancelled || !erase(it.id).also { erased -> if (erased) leftovers.forget(listOf(it)) } }
-            if (stuck != null) tidiesAt = now() + TIDY_AGAIN_MS
+        if (listed.size < MOST_ENTRIES) leftovers.forget(gone)
+        val began = now()
+        if (leftovers.mayRemove(place.treeUri, parent, began)) {
+            for (entry in present) {
+                if (cancelled) break
+                val erased = now() - began < CLEANUP_TIMEOUT_MS && erase(entry.id)
+                if (erased) {
+                    leftovers.forget(listOf(entry))
+                } else {
+                    leftovers.tryLast(entry)
+                    leftovers.waitToRemove(place.treeUri, parent, now())
+                    break
+                }
+            }
         }
         return present.mapTo(HashSet()) { it.id }
     }
@@ -539,7 +551,6 @@ class DocumentSyncFolder(
         const val DEFAULT_TIMEOUT_MS = 20_000L
         private const val UNFINISHED = "unfinished"
         private const val CLEANUP_TIMEOUT_MS = 5_000L
-        const val TIDY_AGAIN_MS = 60_000L
         const val STAGING_SUFFIX = ".ardia-partial"
         const val SEALED_MIME = "application/octet-stream"
         private const val STALE_STAGING_MS = 15L * 60_000

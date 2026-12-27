@@ -1077,7 +1077,7 @@ class AndroidSync(
         val stored = pairingStore.load()
         if (stored == SyncPairingRead.Unavailable || stored.pairing?.treeUri == treeUri) return
         if (SyncStopping.load(directory)?.pending?.treeUri == treeUri) return
-        leftovers.forgetFolder(treeUri)
+        leftovers.leave(treeUri)
         if (previousApp().holdsFolder(treeUri)) return
         try {
             resolver.releasePersistableUriPermission(Uri.parse(treeUri), READ_AND_WRITE)
