@@ -601,7 +601,7 @@ impl Tx<'_> {
                 .zip(made.iter().cloned()),
         );
         let mut groups = (*self.s.groups).clone();
-        let mut restore_token = TabGroup::id_restorer(&groups, &entry.extra);
+        let mut restore_token = TabGroup::id_restorer(&groups, &entry.extra, self.ids);
         let parent = entry.group.parent_id.clone().filter(|p| {
             groups
                 .get(p)
@@ -611,7 +611,7 @@ impl Tx<'_> {
             .as_ref()
             .and_then(|p| groups.get(p))
             .map_or(entry.group.pinned, |g| g.pinned);
-        let gid = TabGroup::restored_id(&groups, &entry.group.id, self.ids, pinned);
+        let gid = TabGroup::reopened_id(&groups, &entry.group.id, self.ids);
         let mut root = TabGroup::new(
             gid.clone(),
             window.clone(),
@@ -662,7 +662,7 @@ impl Tx<'_> {
             if members.is_empty() {
                 continue;
             }
-            let id = TabGroup::restored_id(&groups, &n.id, self.ids, pinned);
+            let id = TabGroup::reopened_id(&groups, &n.id, self.ids);
             let mut child = TabGroup::new(
                 id.clone(),
                 window.clone(),

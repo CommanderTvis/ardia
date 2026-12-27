@@ -453,6 +453,11 @@ fn a_folder_reopened_among_pins_leaves_the_open_one_alone() {
         let other = 1 - from;
         let mut scene = Scene::new(true, None);
         scene.keep_a_new_tab_page_in(INNER, other);
+        let four = page(&scene, "four", from);
+        scene.w.act(Action::CloseTabs {
+            tabs: vec![four],
+            last_closes_window: false,
+        });
         let group = scene.named(INNER, from);
         scene.w.act(Action::CloseGroup { group });
         let open = scene.named(INNER, other);
@@ -472,12 +477,17 @@ fn a_folder_reopened_among_pins_leaves_the_open_one_alone() {
         });
         let before = scene.w.state.groups[&open].clone();
         assert!(!before.pinned && before.parent_id.is_none());
-        scene.w.act(Action::ReopenClosed { window: None });
-        check_invariants(&scene.w.state);
-        let three = page(&scene, "three", from);
+        for _ in ["three", "four"] {
+            scene.w.act(Action::ReopenClosed { window: None });
+            check_invariants(&scene.w.state);
+        }
         let s = &scene.w.state;
-        let back = s.group_of(three.as_str()).expect("a folder");
-        assert!(back.pinned && back.name == INNER, "closed in {from}");
+        let [three, four] = ["three", "four"].map(|name| {
+            let tab = page(&scene, name, from);
+            s.group_of(tab.as_str()).expect("a folder")
+        });
+        assert!(three.pinned && three.name == INNER, "closed in {from}");
+        assert_eq!(three.id, four.id, "closed in {from}");
         let left = s.groups.get(&open);
         let left = left.map(|g| (g.pinned, g.tab_ids.clone()));
         assert_eq!(

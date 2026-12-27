@@ -55,8 +55,13 @@ fn open_keys(groups: &groups::Groups) -> OpenKeys {
         .collect()
 }
 
-fn rejoin(group: &mut TabGroup, key: &str, open: &OpenKeys) {
-    if !group.pinned && open.contains(&(group.profile_id.clone(), key.to_owned())) {
+fn rejoin(group: &mut TabGroup, key: &str, open: &OpenKeys, ids: &IdGen) {
+    let is_open = |key: &str| open.contains(&(group.profile_id.clone(), key.to_owned()));
+    if group.pinned {
+        if is_open(group.pin_key()) {
+            group.pin_key = Some(ids.group().to_string());
+        }
+    } else if is_open(key) {
         group.pin_key = key_field(group.id.as_str(), key);
     }
 }
@@ -66,9 +71,11 @@ impl ClosedGroupInfo {
         &self,
         group: &mut TabGroup,
         groups: &groups::Groups,
+        ids: &IdGen,
     ) {
         let saved = self.extra.get(CLOSED_KEY).and_then(|key| key.as_str());
-        rejoin(group, saved.unwrap_or(self.id.as_str()), &open_keys(groups));
+        let key = saved.unwrap_or(self.id.as_str());
+        rejoin(group, key, &open_keys(groups), ids);
     }
 
     pub(in crate::actions) fn was_joined_with(&mut self, kept: &GroupId) {
@@ -79,12 +86,17 @@ impl ClosedGroupInfo {
 }
 
 impl OriginGroup {
-    pub(in crate::actions) fn give_key_back(&self, group: &mut TabGroup, groups: &groups::Groups) {
+    pub(in crate::actions) fn give_key_back(
+        &self,
+        group: &mut TabGroup,
+        groups: &groups::Groups,
+        ids: &IdGen,
+    ) {
         if group.pinned {
             group.pin_key = self.pin_key.clone();
         } else {
             let key = self.pin_key.as_deref().unwrap_or(self.id.as_str());
-            rejoin(group, key, &open_keys(groups));
+            rejoin(group, key, &open_keys(groups), ids);
         }
     }
 
@@ -121,20 +133,6 @@ impl TabGroup {
         }
     }
 
-    pub(crate) fn restored_id(
-        groups: &groups::Groups,
-        id: &GroupId,
-        ids: &IdGen,
-        pinned: bool,
-    ) -> GroupId {
-        let mut open = groups.values().filter(|g| !g.pinned);
-        if pinned && open.any(|g| g.pin_key() == id.as_str()) {
-            ids.group()
-        } else {
-            Self::reopened_id(groups, id, ids)
-        }
-    }
-
     pub(crate) fn closed_ids<'a>(
         groups: &groups::Groups,
         ids: impl Iterator<Item = &'a GroupId> + Clone,
@@ -155,6 +153,7 @@ impl TabGroup {
     pub(crate) fn id_restorer<'a>(
         groups: &groups::Groups,
         extra: &'a Fields,
+        ids: &'a IdGen,
     ) -> impl FnMut(&mut TabGroup, &GroupId) + 'a {
         let mut restore_chromium_id = Self::chromium_id_restorer(groups, extra);
         let saved = extra.get(CLOSED_KEYS).and_then(|keys| keys.as_object());
@@ -162,7 +161,7 @@ impl TabGroup {
         move |group, original| {
             restore_chromium_id(group, original);
             let key = saved.and_then(|keys| keys.get(original.as_str())?.as_str());
-            rejoin(group, key.unwrap_or(original.as_str()), &open);
+            rejoin(group, key.unwrap_or(original.as_str()), &open, ids);
         }
     }
 
