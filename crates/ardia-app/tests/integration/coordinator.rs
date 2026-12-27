@@ -4340,7 +4340,7 @@ fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_betwe
                 CameToOther => came(1),
                 CameOutside => came(2),
                 Quits => {
-                    h.engine.set_trying_to_quit(true);
+                    h.engine.begin_quitting();
                     continue;
                 }
             });

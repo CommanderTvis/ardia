@@ -117,7 +117,6 @@ type HeldComponentLoad = (Responder<Option<String>>, EngineResult<Option<String>
 struct MockState {
     started: bool,
     quit: bool,
-    trying_to_quit: bool,
     next_id: u64,
     next_chrome_tab: i32,
     page_script: Option<String>,
@@ -136,6 +135,7 @@ struct MockState {
     going_tabs: HashSet<EngineTabId>,
     held_window_closes: HashSet<EngineWindowId>,
     agreed_closes: Vec<(EngineTabId, i32)>,
+    keep_alive: Option<&'static str>,
     unlistable_windows: HashSet<EngineWindowId>,
     video_upscaling: bool,
     pages_pick_display_media: bool,
@@ -522,10 +522,6 @@ impl MockBrowserEngine {
         *self.evaluator.write() = Some(Arc::new(evaluator));
     }
 
-    pub fn set_trying_to_quit(&self, trying: bool) {
-        self.state.lock().trying_to_quit = trying;
-    }
-
     pub fn set_native_display_picker(&self, enabled: bool) {
         self.state.lock().native_display_picker = enabled;
     }
@@ -886,10 +882,6 @@ impl MockBrowserEngine {
         self.state.lock().refuses_popup_windows = refuse;
     }
 
-    pub fn refuse_terminate_answers(&self, refuse: bool) {
-        self.state.lock().refuses_terminate_answers = refuse;
-    }
-
     pub fn refuse_prompt_answers(&self, refuse: bool) {
         self.state.lock().refuses_prompt_answers = refuse;
     }
@@ -1209,8 +1201,7 @@ impl BrowserEngine for MockBrowserEngine {
         let state = self.state.lock();
         Ok(match query {
             EngineQuery::ChromiumVersion => json!("0.0.0.0-mock"),
-            EngineQuery::KeepAliveState if state.trying_to_quit => json!("trying_to_quit=1"),
-            EngineQuery::KeepAliveState => json!(if state.started { "mock" } else { "" }),
+            EngineQuery::KeepAliveState => json!(state.keep_alive_state()),
             EngineQuery::PictureInPictureCloses => json!(""),
             EngineQuery::VideoUpscalingState => json!({ "enabled": state.video_upscaling }),
             EngineQuery::DesktopCaptureAudio => json!({ "system": false, "application": false }),
