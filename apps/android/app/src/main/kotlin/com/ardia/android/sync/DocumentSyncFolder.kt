@@ -26,6 +26,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class DocumentSyncFolder(
@@ -370,7 +371,17 @@ class DocumentSyncFolder(
     }
 
     private fun erase(id: String): Boolean {
-        val removal = workers.submit(Callable { DocumentsContract.deleteDocument(resolver, document(id)) })
+        if (removals.incrementAndGet() > MOST_REMOVALS) {
+            removals.decrementAndGet()
+            return false
+        }
+        val removal = workers.submit(Callable {
+            try {
+                DocumentsContract.deleteDocument(resolver, document(id))
+            } finally {
+                removals.decrementAndGet()
+            }
+        })
         try {
             return removal.get(minOf(timeoutMs, CLEANUP_TIMEOUT_MS), TimeUnit.MILLISECONDS)
         } catch (failed: ExecutionException) {
@@ -551,6 +562,8 @@ class DocumentSyncFolder(
         const val DEFAULT_TIMEOUT_MS = 20_000L
         private const val UNFINISHED = "unfinished"
         private const val CLEANUP_TIMEOUT_MS = 5_000L
+        private const val MOST_REMOVALS = 4
+        private val removals = AtomicInteger()
         const val STAGING_SUFFIX = ".ardia-partial"
         const val SEALED_MIME = "application/octet-stream"
         private const val STALE_STAGING_MS = 15L * 60_000

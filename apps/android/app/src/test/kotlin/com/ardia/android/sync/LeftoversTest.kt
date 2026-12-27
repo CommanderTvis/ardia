@@ -5,6 +5,8 @@ import com.ardia.mobile.SyncFolderException
 import java.io.File
 import java.io.FileNotFoundException
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -38,8 +40,8 @@ class LeftoversTest {
 
     private fun saved() = Leftovers(File(device, "leftovers.json"))
 
-    private fun folder(leftovers: Leftovers = saved()) =
-        DocumentSyncFolder(RuntimeEnvironment.getApplication().contentResolver, SyncFolderPlace(tree, null, "Sync"), now = { clock }, pause = {}, leftovers = leftovers)
+    private fun folder(leftovers: Leftovers = saved(), timeoutMs: Long = DocumentSyncFolder.DEFAULT_TIMEOUT_MS) =
+        DocumentSyncFolder(RuntimeEnvironment.getApplication().contentResolver, SyncFolderPlace(tree, null, "Sync"), timeoutMs, now = { clock }, pause = {}, leftovers = leftovers)
 
     private fun refuses(cloud: UploadingFolder.Cloud, times: Int, how: () -> Exception = { FileNotFoundException("offline") }) {
         tries = 0
@@ -138,6 +140,70 @@ class LeftoversTest {
         File(device, "elsewhere").renameTo(file)
         unread.of(tree, UploadingFolder.ROOT)
         assertFalse(file.exists())
+    }
+
+    @Test
+    fun aFolderLeftWhileTheListCouldNotBeReadStaysForgotten() {
+        for (comesBack in listOf(false, true)) {
+            cloud()
+            val other = "content://other/tree/1"
+            for (folder in listOf(tree, other)) saved().add(Leftovers.Entry(folder, "parent", "account/1", "old.nns"))
+            val file = File(device, "leftovers.json")
+            val aside = File(device, "aside")
+            file.renameTo(aside)
+            File(file, "in the way").mkdirs()
+            val leftovers = saved()
+            leftovers.leave(tree)
+            if (comesBack) {
+                leftovers.use(tree)
+                leftovers.add(Leftovers.Entry(tree, "parent", "account/2", "new.nns"))
+            }
+            file.deleteRecursively()
+            aside.renameTo(file)
+            val expected = if (comesBack) listOf("new.nns") else emptyList()
+            assertEquals(expected, leftovers.of(tree, "parent").map { it.name })
+            assertEquals(expected, saved().of(tree, "parent").map { it.name })
+            assertEquals(listOf("old.nns"), saved().of(other, "parent").map { it.name })
+        }
+    }
+
+    @Test
+    fun whatIsAddedToAFullListAfterAFailedReadStays() {
+        cloud()
+        val file = File(device, "leftovers.json")
+        val aside = File(device, "aside")
+        for (n in 1..Leftovers.MOST) saved().add(Leftovers.Entry(tree, "parent", "account/$n", "file-$n"))
+        file.renameTo(aside)
+        File(file, "in the way").mkdirs()
+        val leftovers = saved()
+        leftovers.add(Leftovers.Entry(tree, "parent", "account/new", "new.nns"))
+        file.deleteRecursively()
+        aside.renameTo(file)
+        leftovers.of(tree, "parent")
+        val names = saved().of(tree, "parent").map { it.name }
+        assertEquals((2..Leftovers.MOST).map { "file-$it" } + "new.nns", names)
+    }
+
+    @Test
+    fun aFolderThatNeverAnswersHoldsOnlyAFewWorkers() {
+        val cloud = cloud()
+        val answers = CountDownLatch(1)
+        val asked = AtomicInteger()
+        cloud.removing = {
+            asked.incrementAndGet()
+            while (answers.count > 0) runCatching { answers.await() }
+        }
+        cloud.failsToWrite = true
+        val folder = folder(timeoutMs = 500)
+        for (n in 1..7) assertThrows(SyncFolderException.Unavailable::class.java) { folder.write("file-$n", sealed) }
+        assertEquals(4, asked.get())
+        assertEquals((1..7).map { "file-$it" }, saved().of(tree, UploadingFolder.ROOT).map { it.name })
+        answers.countDown()
+        awaitWorkers()
+        cloud.removing = {}
+        clock += Leftovers.REMOVE_AGAIN_MS
+        folder.list("")
+        assertTrue(cloud.server.isEmpty())
     }
 
     @Test

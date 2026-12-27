@@ -12,6 +12,7 @@ class Leftovers(private val file: File?) {
     private var loaded = file == null
     private var unsaved = false
     private val left = HashSet<String>()
+    private val leftUnread = HashSet<String>()
     private val refusedAt = HashMap<Pair<String, String>, Long>()
 
     @Synchronized
@@ -36,7 +37,7 @@ class Leftovers(private val file: File?) {
     @Synchronized
     fun add(entry: Entry) {
         if (entry.tree in left || !current().add(entry)) return
-        while (entries.size > MOST) entries.remove(entries.first())
+        dropOldest()
         save()
     }
 
@@ -50,6 +51,7 @@ class Leftovers(private val file: File?) {
         left += tree
         refusedAt.keys.removeAll { it.first == tree }
         forget(current().filter { it.tree == tree })
+        if (!loaded) leftUnread += tree
     }
 
     @Synchronized
@@ -59,6 +61,10 @@ class Leftovers(private val file: File?) {
         save()
     }
 
+    private fun dropOldest() {
+        while (entries.size > MOST) entries.remove(entries.first())
+    }
+
     private fun current(): LinkedHashSet<Entry> {
         val source = file
         if (!loaded && source != null) {
@@ -66,10 +72,12 @@ class Leftovers(private val file: File?) {
             if (read != FileRead.Failed) {
                 val added = entries.toList()
                 entries.clear()
-                entries += parse(read.bytes)
+                entries += parse(read.bytes).filter { it.tree !in leftUnread }
                 entries += added
+                dropOldest()
                 loaded = true
-                unsaved = added.isNotEmpty()
+                unsaved = added.isNotEmpty() || leftUnread.isNotEmpty()
+                leftUnread.clear()
             }
         }
         if (unsaved) save()
