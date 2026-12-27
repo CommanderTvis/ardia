@@ -527,9 +527,19 @@ pub(super) fn adjustable(
             value * scale,
             0.0..=if degrees { 360. } else { 100. },
             Some(move |asked: f64, window: &mut Window, cx: &mut App| {
-                let value = part.notched(asked / scale);
+                let asked = if degrees {
+                    asked.rem_euclid(360.)
+                } else {
+                    asked
+                };
                 set(
-                    &|before| placed(before, part, value, unlinked).filter(|next| next != before),
+                    &|before| {
+                        if part.value(&before.look) * scale == asked {
+                            return None;
+                        }
+                        placed(before, part, part.notched(asked / scale), unlinked)
+                            .filter(|next| next != before)
+                    },
                     window,
                     cx,
                 );

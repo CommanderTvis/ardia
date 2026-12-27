@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use ardia_state::ProfileId;
-use ardia_theme::ThemeLook;
+use ardia_state::actions::ProfilePatch;
+use ardia_state::{Action, ProfileId};
 use ardia_theme::profile_theme::stop_lightness;
+use ardia_theme::{RgbaColor, ThemeLook};
 use gpui::accesskit::{Action as A11yAction, ActionData, Node, NodeId, Role};
 use gpui::{Context, Render, TestAppContext, VisualTestContext, Window, prelude::*};
 
@@ -12,6 +13,7 @@ use super::theme_pad_bursts::{hue, live_look, open_settings_pad};
 use crate::UiHost;
 use crate::media::mini_player::now_ms;
 use crate::primitives::controls::Slider;
+use crate::theme_editor::preset_starting_theme;
 
 fn spoken(visual: &mut VisualTestContext, label: &str) -> (NodeId, Node) {
     visual.update(|window, cx| {
@@ -154,6 +156,39 @@ fn asking_a_theme_slider_for_the_value_it_has_writes_nothing(cx: &mut TestAppCon
     assert!(!written(), "asking for the same value keeps the preset");
     set(&mut visual, "Intensity", 10.);
     assert!(written());
+}
+
+#[gpui::test]
+fn asking_for_the_value_shown_never_tints_a_gray_or_moves_a_fine_grain(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = browser.state().profile_order[0].clone();
+    let mut theme = preset_starting_theme(RgbaColor::parse_hex_rgb("#808080").expect("a color"));
+    theme.look.grain = 0.0125;
+    browser.act(
+        cx,
+        Action::UpdateProfile {
+            profile: profile.clone(),
+            patch: ProfilePatch {
+                theme: Some(Some(Arc::new(theme))),
+                ..ProfilePatch::default()
+            },
+        },
+    );
+    let mut visual = open_settings_pad(&browser, cx);
+    let before = live_look(&browser, &profile);
+    assert_eq!(before.grain, 0.0125, "between two notches");
+
+    for label in ["Color 1", "Grain", "Intensity"] {
+        let shown = value(&mut visual, label);
+        set(&mut visual, label, shown);
+        assert_eq!(live_look(&browser, &profile), before, "{label} at {shown}");
+    }
+    set(&mut visual, "Color 1", 360.);
+    assert_eq!(live_look(&browser, &profile), before, "360 is 0 degrees");
+
+    set(&mut visual, "Color 1", 120.);
+    let turned = hue(&live_look(&browser, &profile), 0);
+    assert!((turned - 120.).abs() < 1e-6, "another hue lands: {turned}");
 }
 
 #[gpui::test]
