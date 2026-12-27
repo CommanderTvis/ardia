@@ -149,12 +149,19 @@ impl BrowserWindowView {
         self.open_panel(false, Some(String::new()), window, cx);
     }
 
-    fn open_window(&mut self, kind: WindowKind, window: &mut Window, cx: &mut Context<Self>) {
-        let profile = self
-            .state
-            .window(self.window_id.as_str())
-            .map(|w| w.profile_id.clone())
-            .filter(|p| !p.is_incognito());
+    fn chosen_profile(&self, arg: Option<&str>) -> Option<ProfileId> {
+        arg.map(ProfileId::new)
+            .filter(|profile| self.state.profile(profile.as_str()).is_some())
+    }
+
+    fn open_window(
+        &mut self,
+        kind: WindowKind,
+        chosen: Option<ProfileId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let profile = chosen.or_else(|| self.window_profile().filter(|own| !own.is_incognito()));
         if kind == WindowKind::Main {
             self.host.open_home_window(profile);
             self.on_store(ardia_state::Topics::ALL, window, cx);
@@ -810,8 +817,8 @@ impl BrowserWindowView {
         };
         match command {
             Command::NewTab => self.new_tab(window, cx),
-            Command::NewWindow => match arg.map(ProfileId::new) {
-                Some(profile) if self.state.profile(profile.as_str()).is_some() => self.dispatch(
+            Command::NewWindow => match self.chosen_profile(arg) {
+                Some(profile) => self.dispatch(
                     Action::OpenWindow {
                         kind: WindowKind::Main,
                         profile: Some(profile),
@@ -821,10 +828,15 @@ impl BrowserWindowView {
                     window,
                     cx,
                 ),
-                _ => self.open_window(WindowKind::Main, window, cx),
+                None => self.open_window(WindowKind::Main, None, window, cx),
             },
-            Command::NewIncognitoWindow => self.open_window(WindowKind::Incognito, window, cx),
-            Command::NewLittleArdia => self.open_window(WindowKind::LittleArdia, window, cx),
+            Command::NewIncognitoWindow => {
+                self.open_window(WindowKind::Incognito, None, window, cx)
+            }
+            Command::NewLittleArdia => {
+                let chosen = self.chosen_profile(arg);
+                self.open_window(WindowKind::LittleArdia, chosen, window, cx)
+            }
             Command::ReopenClosedTab => self.dispatch(
                 Action::ReopenClosed {
                     window: Some(window_id),
