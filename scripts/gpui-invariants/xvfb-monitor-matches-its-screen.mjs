@@ -5,7 +5,7 @@ import { read, root } from "../lib/gpui-source.mjs";
 
 const DEFAULT_MONITOR = "1280x1024";
 const NO_WINDOW_IS_PLACED = ["scripts/linux/smoke-gpui.test.mjs"];
-const screens = (text) => [...text.matchAll(/-screen["', ]+\d+["', ]+(\d+x\d+)x\d+([^\n]*)/g)]
+const screens = (text) => [...text.matchAll(/-screen["', ]+\d+["', ]+(\d+x\d+)x\d+((?:(?!-screen\b)[^\n;|&])*)/g)]
   .filter(([, size, rest]) => size !== DEFAULT_MONITOR && !new RegExp(`-crtcs["', ]+1@${size}\\b`).test(rest)).map(([, size]) => size);
 
 test("Xvfb gets a monitor as large as its screen, since 26.1 gives any other screen a 1280x1024 one (#18540)", () => {
@@ -23,4 +23,7 @@ test("the Xvfb check tells a screen without its monitor from one that has it", (
   assert.deepEqual(screens('["Xvfb", "-screen", "0", "1920x1080x24"]'), ["1920x1080"]);
   assert.deepEqual(screens('xvfb-run -s "-screen 0 1440x960x24 -crtcs 1@1440x960" app'), []);
   assert.deepEqual(screens("Xvfb :9 -screen 0 1280x1024x24"), []);
+  assert.deepEqual(screens("Xvfb :9 -screen 0 1280x1024x24 -screen 1 1440x960x24"), ["1440x960"]);
+  assert.deepEqual(screens("Xvfb :9 -screen 0 1440x960x24 -screen 1 1440x960x24 -crtcs 1@1440x960"), ["1440x960"]);
+  assert.deepEqual(screens("Xvfb :9 -screen 0 1440x960x24 & Xvfb :8 -crtcs 1@1440x960 -screen 0 1280x1024x24"), ["1440x960"]);
 });

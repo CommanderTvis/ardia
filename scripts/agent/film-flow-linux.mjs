@@ -139,21 +139,19 @@ export async function stop(child, signal, timeoutMs = 10_000) {
   clearTimeout(timer);
 }
 
-export async function untilPlaced(display, deadlineMs, grab = grabScreen, listed = windowsOn) {
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function untilPlaced(display, deadlineMs, { grab = grabScreen, listed = windowsOn, now = Date.now, wait = pause } = {}) {
   let previous = null;
-  let still = 0;
-  while (Date.now() < deadlineMs) {
+  for (let still = 0; still < STILL_GRABS && now() < deadlineMs; ) {
     const shown = grab(display);
     still = previous && screenPainted(shown) && shown.equals(previous) ? still + 1 : 0;
-    if (still >= STILL_GRABS) {
-      const problem = placementProblem(listed(display));
-      if (problem) throw new Error(`the film of ${FILMED.width}x${FILMED.height} at ${FILMED.x},${FILMED.y} would hide part of Ardia: ${problem}`);
-      return;
-    }
     previous = shown;
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    if (still < STILL_GRABS) await wait(150);
   }
   if (!previous || !screenPainted(previous)) throw new Error("Ardia's window never painted on the private screen");
+  const problem = placementProblem(listed(display));
+  if (problem) throw new Error(`the film of ${FILMED.width}x${FILMED.height} at ${FILMED.x},${FILMED.y} would hide part of Ardia: ${problem}`);
 }
 
 export function linuxDeps() {

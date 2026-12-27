@@ -91,11 +91,35 @@ test("a film that would cut off a window or show one over another is refused, wi
   assert.equal(placementProblem([]), "the screen shows no window");
 });
 
-test("the windows are checked once they have painted, before the film's first step", async () => {
-  const picture = Buffer.from([0, 200, 0, 200]);
-  const wait = (windows) => untilPlaced(":7", Date.now() + 20_000, () => picture, () => windows);
-  await wait([windowAt("Ardia", 80, 80, 1280, 800)]);
-  await assert.rejects(wait([windowAt("Ardia", 0, 80, 1280, 800)]), /^Error: the film of 1280x800 at 80,80 would hide part of Ardia: "Ardia" \(1280x800 at 0,80\) reaches 80 px past the left edge$/);
+function waitedFor(windows, pictures) {
+  const clock = { now: 0, grabs: 0, lists: 0 };
+  const done = untilPlaced(":7", 3_000, {
+    grab: () => pictures[clock.grabs++ % pictures.length],
+    listed: () => {
+      clock.lists += 1;
+      return windows;
+    },
+    now: () => clock.now,
+    wait: async (ms) => void (clock.now += ms),
+  });
+  return { clock, done };
+}
+
+test("the windows are checked before the film's first step, whether the page stands still or keeps moving (#18540)", async () => {
+  const [one, two] = [Buffer.from([0, 200, 0, 200]), Buffer.from([200, 0, 200, 0])];
+  const whole = [windowAt("Ardia", 80, 80, 1280, 800)];
+  const cut = [windowAt("Ardia", 0, 80, 1280, 800)];
+  const covered = [windowAt("Left", 80, 80, 636, 800), windowAt("Right", 644, 80, 636, 800)];
+  for (const [pictures, grabs] of [[[one], 4], [[one, two], 20]]) {
+    const good = waitedFor(whole, pictures);
+    await good.done;
+    assert.deepEqual([good.clock.grabs, good.clock.lists], [grabs, 1]);
+    await assert.rejects(waitedFor(cut, pictures).done, /^Error: the film of 1280x800 at 80,80 would hide part of Ardia: "Ardia" \(1280x800 at 0,80\) reaches 80 px past the left edge$/);
+    await assert.rejects(waitedFor(covered, pictures).done, /covers 72x800 px/);
+  }
+  const blank = waitedFor(whole, [Buffer.alloc(4)]);
+  await assert.rejects(blank.done, /never painted/);
+  assert.equal(blank.clock.lists, 0);
 });
 
 test("the app opens on the private screen, never on the person's display or Wayland session", () => {
