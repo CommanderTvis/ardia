@@ -339,12 +339,18 @@ fn tick_delay(until: f64, interval: f64) -> f64 {
     until.min(interval.max(GESTURE_RETRY_DELAY))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GestureWake {
+    Immediate,
+    At(f64),
+}
+
 /// Synchronous presentation during trackpad gestures. See [`GesturePresenter`].
 #[derive(Default)]
 struct GestureFrames {
     presenter: RefCell<GesturePresenter>,
     wanted: Cell<bool>,
-    tick_at: Cell<Option<f64>>,
+    wake: Cell<Option<GestureWake>>,
     timer: RefCell<Option<gpui::Task<()>>>,
     frame_timer: RefCell<Option<gesture_timer::GestureTimer>>,
     refresh_interval: Cell<f64>,
@@ -523,7 +529,7 @@ impl MetalFrames {
             gesture.wanted.set(false);
             gesture.timer.take();
             gesture.frame_timer.take();
-            gesture.tick_at.set(None);
+            gesture.wake.set(None);
         }
     }
 
@@ -702,12 +708,23 @@ impl MetalFrames {
         transition
     }
 
+    pub(crate) fn schedule_immediate_gesture(&self) -> bool {
+        self.gesture.as_ref().is_some_and(|gesture| {
+            gesture.presenter.borrow().is_active()
+                && gesture.wake.replace(Some(GestureWake::Immediate))
+                    != Some(GestureWake::Immediate)
+        })
+    }
+
     pub fn schedule_gesture_tick(&self) -> Option<Duration> {
         self.schedule_gesture_tick_at(host_time_seconds())
     }
 
     fn schedule_gesture_tick_at(&self, now: f64) -> Option<Duration> {
         let gesture = self.gesture.as_ref()?;
+        if gesture.wake.get() == Some(GestureWake::Immediate) {
+            return None;
+        }
         gesture.observe_displayed_frames();
         let presenter = gesture.presenter.borrow();
         if !presenter.is_active() {
@@ -722,14 +739,12 @@ impl MetalFrames {
         } else {
             (deadline, (deadline - now).max(GESTURE_RETRY_DELAY))
         };
-        if gesture
-            .tick_at
-            .get()
-            .is_some_and(|scheduled| scheduled == at || (gesture.wanted.get() && scheduled < at))
+        if let Some(GestureWake::At(scheduled)) = gesture.wake.get()
+            && (scheduled == at || (gesture.wanted.get() && scheduled < at))
         {
             return None;
         }
-        gesture.tick_at.set(Some(at));
+        gesture.wake.set(Some(GestureWake::At(at)));
         Some(Duration::from_secs_f64(delay))
     }
 
@@ -757,7 +772,7 @@ impl MetalFrames {
 
     pub fn gesture_tick_fired(&self) {
         if let Some(gesture) = &self.gesture {
-            gesture.tick_at.set(None);
+            gesture.wake.set(None);
         }
     }
 
@@ -1314,6 +1329,54 @@ mod tests {
             frames.schedule_gesture_tick_at(start),
             Some(Duration::from_millis(1))
         );
+    }
+
+    #[test]
+    fn an_immediate_gesture_wake_replaces_the_timer_until_it_fires_or_is_abandoned() {
+        for mut sequence in 0..5u32.pow(7) {
+            let frames = gesture_frames();
+            frames.set_refresh_interval(1. / 120.);
+            let mut pending = None;
+            for _ in 0..7 {
+                let gesture = frames.gesture.as_ref().unwrap();
+                gesture.presenter.borrow_mut().enter_for_material_motion(1.);
+                match sequence % 5 {
+                    0 => {
+                        assert_eq!(frames.schedule_immediate_gesture(), pending != Some(true));
+                        pending = Some(true);
+                    }
+                    1 => {
+                        frames.wake();
+                        assert_eq!(
+                            frames.schedule_gesture_tick_at(1.).is_some(),
+                            pending.is_none()
+                        );
+                        pending.get_or_insert(false);
+                    }
+                    2 => {
+                        frames.gesture_tick_fired();
+                        pending = None;
+                    }
+                    3 => {
+                        frames.abandon_gesture_mode();
+                        assert!(!frames.schedule_immediate_gesture());
+                        pending = None;
+                    }
+                    _ => {
+                        frames.begin_dispatch();
+                        frames.end_dispatch(true);
+                    }
+                }
+                assert_eq!(
+                    gesture
+                        .wake
+                        .get()
+                        .map(|wake| wake == GestureWake::Immediate),
+                    pending
+                );
+                sequence /= 5;
+            }
+        }
     }
 
     #[test]
