@@ -2,7 +2,7 @@ import argparse
 from collections import Counter
 import concurrent.futures
 from concurrent.futures import CancelledError, ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import faulthandler
 import filecmp
 import json
@@ -1924,14 +1924,22 @@ def tracked_child(command, label, **options):
 def read_as_root(budget, *command):
     left = budget.remaining(GPU_RESET_BUDGET)
     if not left:
-        return ""
-    try:
-        shown = subprocess.run(
-            ["sudo", "-n", *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=left,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return shown.stdout.decode(errors="replace")
+        return None
+    with tempfile.TemporaryFile() as shown:
+        try:
+            process = subprocess.Popen(
+                ["sudo", "-n", *map(str, command)],
+                stdin=subprocess.DEVNULL, stdout=shown, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return ""
+        try:
+            process.wait(timeout=left)
+        except subprocess.TimeoutExpired:
+            with suppress(OSError):
+                process.kill()
+            return None
+        return read_log(shown)
 
 
 def gpu_reset_budget():
@@ -1939,19 +1947,21 @@ def gpu_reset_budget():
 
 
 def recent_gpu_resets(budget):
-    return set(read_as_root(budget, "find", GPU_RESET_REPORTS, "-name", "*.gpuRestart", "-mmin", "-2").splitlines())
+    found = read_as_root(budget, "find", GPU_RESET_REPORTS, "-name", "*.gpuRestart", "-mmin", "-2")
+    return set((found or "").splitlines())
 
 
 def gpu_resets(earlier):
     budget = gpu_reset_budget()
     wait = Deadline(budget.remaining(GPU_RESET_WAIT), clock=budget.clock)
-    while not (reports := recent_gpu_resets(budget) - earlier) and wait.remaining(1):
-        time.sleep(SIGNAL_CHECK_SECONDS)
+    while not (reports := recent_gpu_resets(budget) - earlier) and (pause := wait.remaining(SIGNAL_CHECK_SECONDS)):
+        time.sleep(pause)
     told = []
     for path in sorted(reports):
-        rows = [line for line in read_as_root(budget, "cat", path).splitlines() if line.startswith(GPU_RESET_FACTS)]
-        unread = "unreadable" if budget.remaining(1) else "not read: no time left"
-        told.append("\n".join([f"GPU reset {Path(path).name}", *(rows or [unread])]))
+        report = read_as_root(budget, "cat", path)
+        rows = [line for line in (report or "").splitlines() if line.startswith(GPU_RESET_FACTS)]
+        missing = "not read: no time left" if report is None else "unreadable"
+        told.append("\n".join([f"GPU reset {Path(path).name}", *(rows or [missing])]))
     return "\n".join(told) or f"no new GPU reset report from macOS within {wait.seconds:.0f} s"
 
 

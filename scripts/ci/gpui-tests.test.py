@@ -4165,8 +4165,8 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(f"{told}\n", f"GPU reset Kernel_1.gpuRestart\n{facts}")
 
     def test_a_failure_is_kept_when_the_reports_cannot_be_read(self):
-        for problem in (FileNotFoundError("sudo"), PermissionError("sudo"), subprocess.TimeoutExpired("sudo", 10)):
-            with patch.object(gpui.subprocess, "run", side_effect=problem), patch.object(gpui, "GPU_RESET_WAIT", 0):
+        for problem in (FileNotFoundError("sudo"), PermissionError("sudo")):
+            with patch.object(gpui.subprocess, "Popen", side_effect=problem), patch.object(gpui, "GPU_RESET_WAIT", 0):
                 self.assertEqual(gpui.recent_gpu_resets(gpui.gpu_reset_budget()), set())
                 self.assertIn("no new GPU reset report", gpui.gpu_resets(set()))
 
@@ -4178,7 +4178,7 @@ class RunnerTest(unittest.TestCase):
                 spent = budget.remaining(9)
                 now[0] += spent
                 if spent < 9:
-                    return ""
+                    return None
                 return "\n".join(listed) if command[0] == "find" else "Path:  /x/WebKit.GPU\n"
 
             deadline = gpui.Deadline(left, clock=lambda: now[0])
@@ -4198,7 +4198,9 @@ class RunnerTest(unittest.TestCase):
         def root(budget, *command):
             spent = budget.remaining(1 if command[0] == "find" else 6)
             now[0] += spent
-            return "/a.gpuRestart\n/b.gpuRestart\n/c.gpuRestart" if command[0] == "find" else "Path:  /x\n" * (spent == 6)
+            if command[0] == "find":
+                return "/a.gpuRestart\n/b.gpuRestart\n/c.gpuRestart"
+            return "Path:  /x\n" if spent == 6 else None
 
         with (
             patch.object(gpui, "TEST_DEADLINE", gpui.Deadline(None, clock=lambda: now[0])),
@@ -4211,13 +4213,68 @@ class RunnerTest(unittest.TestCase):
         )))
 
     def test_a_read_gets_only_the_time_that_is_left(self):
-        now = [0.0]
+        now, waits = [0.0], []
         budget = gpui.Deadline(4, clock=lambda: now[0])
-        with patch.object(gpui.subprocess, "run", return_value=SimpleNamespace(stdout=b"shown")) as run:
-            for spent, shown in ((0, "shown"), (3, "shown"), (1, "")):
+        child = SimpleNamespace(wait=lambda timeout: waits.append(timeout))
+        with patch.object(gpui.subprocess, "Popen", return_value=child):
+            for spent, shown in ((0, ""), (3, ""), (1, None)):
                 now[0] += spent
                 self.assertEqual(gpui.read_as_root(budget, "cat", "/a"), shown)
-        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [4, 1])
+        self.assertEqual(waits, [4, 1])
+
+    def test_a_read_that_cannot_be_killed_is_left_behind_at_the_limit(self):
+        for refused in (None, PermissionError("a process of root")):
+            waits = []
+
+            def wait(timeout=None):
+                waits.append(timeout)
+                raise subprocess.TimeoutExpired("sudo", timeout)
+
+            child = SimpleNamespace(wait=wait, kill=unittest.mock.Mock(side_effect=refused))
+            with patch.object(gpui.subprocess, "Popen", return_value=child):
+                self.assertIsNone(gpui.read_as_root(gpui.Deadline(4, clock=lambda: 0), "cat", "/a"))
+            self.assertEqual(waits, [4], "it waited for the read to end")
+            child.kill.assert_called_once_with()
+
+    @unittest.skipIf(os.name == "nt", "needs a POSIX shebang")
+    def test_a_real_read_shows_what_the_command_printed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            sudo = Path(folder, "sudo")
+            sudo.write_text(f"#!{sys.executable}\nimport sys\nprint(*sys.argv[1:])\n")
+            sudo.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": folder}):
+                self.assertEqual(gpui.read_as_root(gpui.Deadline(30), "cat", "/a"), "-n cat /a\n")
+
+    def test_a_report_that_was_read_without_facts_is_never_called_unread(self):
+        for left_after in (5, 0):
+            now = [0.0]
+
+            def root(budget, *command):
+                if command[0] == "find":
+                    return "/a.gpuRestart"
+                now[0] = 15 - left_after
+                return "Version: 1\n"
+
+            deadline = gpui.Deadline(None, clock=lambda: now[0])
+            with patch.object(gpui, "TEST_DEADLINE", deadline), patch.object(gpui, "read_as_root", side_effect=root):
+                self.assertEqual(gpui.gpu_resets(set()), "GPU reset a.gpuRestart\nunreadable")
+
+    def test_waiting_for_a_report_never_sleeps_past_the_limit(self):
+        for left in (0.05, 0.2, 0.5, 5, 100):
+            now, slept = [1000.0], []
+
+            def sleep(seconds):
+                slept.append(seconds)
+                now[0] += seconds
+
+            deadline = gpui.Deadline(left, clock=lambda: now[0])
+            with (
+                patch.object(gpui, "TEST_DEADLINE", deadline), patch.object(gpui, "read_as_root", return_value=""),
+                patch.object(gpui.time, "sleep", side_effect=sleep),
+            ):
+                gpui.gpu_resets(set())
+            self.assertAlmostEqual(sum(slept), min(left, gpui.GPU_RESET_WAIT))
+            self.assertLessEqual(max(slept), gpui.SIGNAL_CHECK_SECONDS)
 
     def test_only_a_failed_mac_run_with_a_gpu_hang_reads_the_reports(self):
         options = {"cwd": gpui.REPO, "env": os.environ.copy(), "timeout": 30, "label": "hang"}
