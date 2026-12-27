@@ -23,8 +23,10 @@ Linux writes allow 12 seconds beyond the normal 10-second deadline because `xdg-
 
 The status probe and the write use the same eligibility check. If XDG cannot safely use an entry, Settings omits the action and the launch counter skips it even when that desktop ID is already selected (#18548).
 
-Use Unix line endings, unpadded group headers and a newline at the end of the `Exec=` line. Keep arguments free of backslash escapes. Otherwise the generic `xdg-open` reader can misread the command or launch a lower-priority copy even when `xdg-settings check` reports success (#18548).
+Use Unix line endings and a newline at the end of the `Exec=` line. Otherwise the generic `xdg-open` reader can launch a lower-priority copy even when `xdg-settings check` reports success (#18548). Keep arguments free of backslash escapes and start every group header at the first column so the readers agree on arguments and group boundaries.
 
 Set `XDG_DATA_HOME` and each `XDG_DATA_DIRS` component to a literal absolute path. The shell helpers split on colons, expand wildcards and resolve relative paths from the caller's working directory. Ardia stops at an ambiguous path before a match. An unset or empty data home still defaults to `$HOME/.local/share` (#18548).
+
+An empty component before a match in `XDG_DATA_DIRS` makes generic `xdg-open` search `/applications`. Ardia checks that directory for conflicting launchers and never uses the empty component to register a copy (#18548).
 
 When a direct entry is missing, generic `xdg-open` searches non-hidden subdirectories before moving to the next XDG data directory (#18548). Ardia declines a later registration if an earlier folder contains a nested `ardia.desktop` or the search cannot finish within 32 directory levels and 8,192 entries. The limits bound work on the probe thread even when directory symlinks form a loop.
