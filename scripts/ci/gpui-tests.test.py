@@ -2576,9 +2576,21 @@ class RunnerTest(unittest.TestCase):
 
     def test_every_quit_that_waits_out_its_deadline_runs_in_a_waiting_lane(self):
         source = (gpui.REPO / "crates/ardia-app/tests/integration/shutdown_exit.rs").read_text()
-        bodies = re.findall(r"^#\[test\]\n(?:#\[[^\n]*\n)*fn (\w+)\(\)[^{]*\{\n(.*?)^\}", source, re.MULTILINE | re.DOTALL)
-        names = [f"shutdown_exit::{name}" for name, body in bodies if re.search(r"\brun_(?:logging_)?child\(", body)]
-        self.assertIn("shutdown_exit::usage_counts_stuck_on_their_way_to_the_disk_neither_hold_up_nor_fail_a_quit", names)
+        bodies = dict(re.findall(r"^fn (\w+)\([^{]*\{\n(.*?)^\}", source, re.MULTILINE | re.DOTALL))
+        tests = re.findall(r"^#\[test\]\n(?:#\[[^\n]*\n)*fn (\w+)\(", source, re.MULTILINE)
+        self.assertLessEqual({"run_logging_child", *tests}, set(bodies))
+        runs_a_child = {"run_logging_child"}
+        while callers := {
+            name for name, body in bodies.items()
+            if name not in runs_a_child and runs_a_child & set(re.findall(r"\b(\w+)\(", body))
+        }:
+            runs_a_child |= callers
+        names = [f"shutdown_exit::{name}" for name in tests if name in runs_a_child]
+        for name in (
+            "usage_counts_stuck_on_their_way_to_the_disk_neither_hold_up_nor_fail_a_quit",
+            "stalled_sync_ends_the_quit_on_time_and_the_session_is_saved_anyway",
+        ):
+            self.assertIn(f"shutdown_exit::{name}", names)
         for name in names:
             with self.subTest(name=name):
                 job = gpui.LibtestJob("ardia-app", "integration", Path("integration"), self.scratch, [name])
@@ -9643,6 +9655,7 @@ REPO_INVARIANT_TESTS = (
     "test_discovers_webkit_macos_adapter_tests",
     "test_expected_macos_harnesses_cover_every_workspace_custom_harness",
     "test_every_linux_waiting_prefix_is_weighted_and_names_a_real_test",
+    "test_every_quit_that_waits_out_its_deadline_runs_in_a_waiting_lane",
     "test_every_known_issue_names_a_test_or_message_that_still_exists",
     "test_windows_message_pump_rechecks_time_even_with_a_continuous_backlog",
     "test_macos_harnesses_have_distinct_objc_classes_and_relaunch_with_a_selector",
