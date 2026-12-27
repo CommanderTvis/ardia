@@ -17,7 +17,7 @@ pub(super) fn installed() -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(exe) = crate::control_peer::own_executable().map(PathBuf::from) else {
         return false;
     };
     let Some(launch) = crate::platform::relaunch::program(&exe) else {
@@ -111,29 +111,56 @@ fn browser_command(text: &str, path: &OsStr) -> Option<PathBuf> {
         program(try_exec, path)?;
     }
     let raw = fields.get("Exec")?;
-    if let Some(("ardia", "%u" | "%U")) = raw.split_once(' ') {
-        return program("ardia", path);
+    if let Some(tail) = raw.strip_prefix("ardia ") {
+        return web_arguments(tail)
+            .then(|| program("ardia", path))
+            .flatten();
     }
-    let executable = parse_exec(raw, |tail| {
-        matches!(tail.trim_matches([' ', '\t']), "%u" | "%U")
-    })?;
-    program(&executable, path)
+    program(&parse_exec(raw, web_arguments)?, path)
+}
+
+fn web_arguments(tail: &str) -> bool {
+    let mut args = tail.split_ascii_whitespace();
+    matches!(args.next_back(), Some("%u" | "%U"))
+        && args.all(|arg| {
+            matches!(
+                arg,
+                "--disable-gpu" | "--enable-wayland-ime" | "--enable-gpu-rasterization"
+            ) || arg.split_once('=').is_some_and(|(name, value)| {
+                matches!(
+                    name,
+                    "--ozone-platform"
+                        | "--ozone-platform-hint"
+                        | "--force-device-scale-factor"
+                        | "--enable-features"
+                        | "--disable-features"
+                ) && !value.is_empty()
+                    && value
+                        .bytes()
+                        .all(|ch| ch.is_ascii_alphanumeric() || b"_-.,:".contains(&ch))
+            })
+        })
 }
 
 fn launches_copy(command: &Path, exe: &Path, launch: &Path) -> bool {
-    let Ok(command) = command.canonicalize() else {
+    let Ok(real) = command.canonicalize() else {
         return false;
     };
     if launch != exe.with_file_name("ardia-launch") {
-        return launch.canonicalize().is_ok_and(|file| file == command);
+        return launch.canonicalize().is_ok_and(|file| file == real);
     }
-    if command == exe {
+    if real == exe {
         return true;
     }
-    if exe.file_name() != Some(OsStr::new("ardia")) || launch.is_symlink() {
+    if exe.file_name() != Some(OsStr::new("ardia"))
+        || !is_executable_file(exe)
+        || launch.is_symlink()
+    {
         return false;
     }
-    if command == launch {
+    if real == launch
+        || crate::platform::ardia_launcher::launch_script(command).as_deref() == Some(launch)
+    {
         return true;
     }
     let Some(prefix) = exe
@@ -143,15 +170,15 @@ fn launches_copy(command: &Path, exe: &Path, launch: &Path) -> bool {
     else {
         return false;
     };
-    command == prefix.join("bin/ardia")
-        && read_desktop_entry(&command).is_some_and(|script| {
-            script == format!("#!/usr/bin/env sh\nexec \"{}\" \"$@\"\n", launch.display())
-        })
+    real == prefix.join("bin/ardia")
+        && read_desktop_entry(&exe.with_file_name("package-manager"))
+            .is_some_and(|marker| marker.trim_end() == "nix")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::ardia_launcher::fixtures::{installed_stub, packaged_stub};
     use crate::platform::linux_login::linux_escape_exec;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -170,8 +197,9 @@ mod tests {
     #[test]
     fn the_first_entry_can_mask_but_never_borrow_a_lower_priority_installation() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let system = root.path().join("system");
+        let base = root.path().canonicalize().unwrap();
+        let home = base.join("home");
+        let system = base.join("system");
         let file = |dir: &Path| dir.join("applications/ardia.desktop");
         for dir in [&home, &system] {
             fs::create_dir_all(dir.join("applications")).unwrap();
@@ -191,6 +219,12 @@ mod tests {
         fs::write(file(&system), &valid).unwrap();
         assert!(matches(&[&system]));
         assert!(!matches(&[&home, &system]));
+        let absolute = entry(&linux_escape_exec(running.to_str().unwrap()).unwrap());
+        for good in [&absolute, &valid] {
+            let flags = "--ozone-platform=wayland --disable-gpu %u";
+            fs::write(file(&home), good.replace("%U", flags)).unwrap();
+            assert!(matches(&[&system]));
+        }
         for bad in [
             entry(home.join("ardia").to_str().unwrap()),
             entry("/missing/ardia"),
@@ -201,9 +235,12 @@ mod tests {
             valid.replace("https;", "ftp;"),
             valid.replace("http;", "ftp;"),
             valid.replace("Application", "Link"),
-            valid.replace("%U", "%U %u"),
-            valid.replace("%U", "--other %u"),
-            valid.replace("%U", "%F"),
+            absolute.replace("%U", "%U %u"),
+            absolute.replace("%U", "--data-dir=/other %u"),
+            absolute.replace("%U", "--version %u"),
+            absolute.replace("%U", "--ozone-platform=%u %U"),
+            absolute.replace("%U", "%F"),
+            absolute.replace("%U", ""),
             format!("{valid}#{}", "a".repeat(65536)),
         ] {
             fs::write(file(&home), &bad).unwrap();
@@ -217,7 +254,7 @@ mod tests {
     #[test]
     fn the_packaged_launcher_and_integrated_image_identify_different_copies() {
         let root = tempfile::tempdir().unwrap();
-        let prefix = root.path();
+        let prefix = &root.path().canonicalize().unwrap();
         for dir in ["bin", "lib/ardia", "applications"] {
             fs::create_dir_all(prefix.join(dir)).unwrap();
         }
@@ -241,13 +278,13 @@ mod tests {
         symlink("../lib/ardia/ardia-launch", &wrapper).unwrap();
         assert!(matches(&launcher, &wrapper));
         fs::remove_file(&wrapper).unwrap();
-        executable(
-            &wrapper,
-            &format!(
-                "#!/usr/bin/env sh\nexec \"{}\" \"$@\"\n",
-                launcher.display()
-            ),
-        );
+        executable(&wrapper, packaged_stub());
+        assert!(matches(&launcher, &wrapper));
+        let alias = prefix.join("alias");
+        symlink(prefix, &alias).unwrap();
+        executable(&wrapper, &installed_stub(&alias));
+        assert!(matches(&launcher, &alias.join("bin/ardia")));
+        executable(&wrapper, &installed_stub(prefix));
         assert!(matches(&launcher, &wrapper));
         assert!(matches(&launcher, &exe));
         assert!(!matches(&image, &wrapper));
@@ -256,6 +293,24 @@ mod tests {
         assert!(!matches(&launcher, &image));
         executable(&wrapper, "#!/bin/sh\nexec /other/ardia \"$@\"\n");
         assert!(!matches(&launcher, &wrapper));
+        let marker = exe.with_file_name("package-manager");
+        fs::write(&marker, "nix\n").unwrap();
+        executable(
+            &wrapper,
+            &format!(
+                "#!/bin/sh\nexport QT_PLUGIN_PATH=/plugins\nexec {} \"$@\"\n",
+                launcher.display()
+            ),
+        );
+        assert!(matches(&launcher, &wrapper));
+        assert!(!matches(&launcher, &image));
+        let moved = prefix.join("lib/ardia.old-42");
+        fs::rename(exe.parent().unwrap(), &moved).unwrap();
+        assert!(!matches(&launcher, &wrapper));
+        crate::platform::ardia_launcher::fixtures::runtime(prefix);
+        fs::write(&marker, "nix\n").unwrap();
+        assert!(matches(&launcher, &wrapper));
+        assert!(!matches(&moved.join("ardia-launch"), &wrapper));
         fs::remove_file(&image).unwrap();
         assert!(!matches(&image, &image));
     }

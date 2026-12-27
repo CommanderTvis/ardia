@@ -2625,6 +2625,7 @@ To make a particular installation the default from GPUI Settings, install `xdg-u
 `<prefix>/share` in `XDG_DATA_DIRS`. Check for an older `applications/ardia.desktop` under `XDG_DATA_HOME`
 (default `~/.local/share`) before updating it. It takes precedence over the system entry.
 
+For an extracted tarball, use the absolute path to its `bin/ardia` in the entry below.
 For an AppImage, keep the executable in a stable location. To register it for your account, save this as
 `applications/ardia.desktop` under `XDG_DATA_HOME` with the absolute path to your image. Back up any existing
 entry first. Replacing it redirects existing links associated with that desktop ID. Start that image and open
