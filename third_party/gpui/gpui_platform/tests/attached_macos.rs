@@ -3707,25 +3707,32 @@ mod macos {
 
     thread_local! {
         static APPKIT_KEYS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+        static SENT_BACK_TO: Cell<*mut AnyObject> = const { Cell::new(ptr::null_mut()) };
     }
 
     extern "C" fn record_appkit_key(_: &AnyObject, _: Sel, event: *mut AnyObject) {
         let key_code: u16 = unsafe { msg_send![event, keyCode] };
         APPKIT_KEYS.with_borrow_mut(|keys| keys.push(key_code));
+        let _: () = unsafe { msg_send![SENT_BACK_TO.get(), sendEvent: event] };
     }
 
     fn the_japanese_language_keys_go_to_appkit_and_nowhere_else() {
         const KANA: u16 = 0x68;
         const EISU: u16 = 0x66;
         const COMMAND: usize = 1 << 20;
-        const HELD: [usize; 5] = [0, 1 << 16, 1 << 17, 1 << 18, 1 << 19];
+        const HELD: [usize; 6] = [0, 1 << 16, 1 << 17, 1 << 18, 1 << 19, 1 << 23];
         let platform = MacPlatform::new_attached();
         let host_window = host_window(forwarding_window_class());
         let (window, gpui_view) = open_hosted(&platform, 86, &host_window, None);
         let gpui_keys = Rc::new(Cell::new(0));
+        let interruptions = Rc::new(Cell::new(0));
         window.on_input(Box::new({
             let gpui_keys = gpui_keys.clone();
+            let interruptions = interruptions.clone();
             move |input| {
+                if matches!(input, PlatformInput::KeySequenceInterrupted) {
+                    interruptions.set(interruptions.get() + 1);
+                }
                 if matches!(input, PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_)) {
                     gpui_keys.set(gpui_keys.get() + 1);
                 }
@@ -3736,6 +3743,7 @@ mod macos {
                 }
             }
         }));
+        SENT_BACK_TO.set(Retained::as_ptr(&host_window).cast_mut());
         let send_event = unsafe {
             let method = class_getInstanceMethod(class!(NSApplication), sel!(sendEvent:));
             let original = method_setImplementation(
@@ -3788,10 +3796,17 @@ mod macos {
                     "AppKit gets the key once, with {modifiers:#x} held"
                 );
                 assert_eq!(gpui_keys.get(), 0, "GPUI never reads it as Space");
+                assert_eq!(interruptions.take(), 1, "a pending shortcut ends");
             }
+            send(&key(10, key_code, 0));
+            send(&key(11, key_code, COMMAND));
+            assert_eq!(appkit_keys(), [key_code]);
+            assert_eq!(gpui_keys.get(), 0, "Command held later frees no release");
+            interruptions.set(0);
             send(&key(10, key_code, COMMAND));
+            send(&key(11, key_code, COMMAND));
             assert_eq!(appkit_keys(), [0u16; 0], "Command keeps its own path");
-            assert_eq!(gpui_keys.take(), 1);
+            assert_eq!(gpui_keys.take(), 2);
         }
         send(&key(10, 49, 0));
         assert_eq!(appkit_keys(), [0u16; 0]);
@@ -3824,9 +3839,25 @@ mod macos {
             }
             focus(view);
             for key_code in [KANA, EISU] {
-                send(&key(10, key_code, 0));
-                assert_eq!(appkit_keys(), [key_code], "{:?}", view.class());
-                assert_eq!(gpui_keys.get(), 0);
+                for modifiers in HELD {
+                    send(&key(10, key_code, modifiers));
+                    assert_eq!(
+                        appkit_keys(),
+                        [key_code],
+                        "{:?} with {modifiers:#x} held",
+                        view.class()
+                    );
+                    assert_eq!(interruptions.take(), 1);
+                    send(&key(11, key_code, modifiers));
+                }
+                send(&key(10, key_code, COMMAND));
+                assert_eq!(
+                    appkit_keys(),
+                    [0u16; 0],
+                    "releases and Command stay with {:?}",
+                    view.class()
+                );
+                assert_eq!(gpui_keys.take(), 0);
             }
         }
         assert_eq!(text_view_string(&text_view), "", "no space is typed");
@@ -3834,6 +3865,7 @@ mod macos {
         focus(unsafe { &*gpui_view });
         unsafe {
             method_setImplementation(send_event.0, send_event.1);
+            SENT_BACK_TO.set(ptr::null_mut());
             for view in [&text_view, &web_view] {
                 let _: () = msg_send![&**view, removeFromSuperview];
             }

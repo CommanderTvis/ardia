@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{class, msg_send};
@@ -9,6 +9,7 @@ const LANG2_KEY_CODE: u16 = 0x66;
 
 thread_local! {
     static HANDING_OVER: Cell<bool> = const { Cell::new(false) };
+    static HANDED_OVER: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
 }
 
 fn switches_input_source(key_code: u16, modifiers: NSEventModifierFlags) -> bool {
@@ -17,9 +18,7 @@ fn switches_input_source(key_code: u16, modifiers: NSEventModifierFlags) -> bool
 }
 
 unsafe fn hand_to_appkit(key_down: *mut AnyObject) {
-    if HANDING_OVER.replace(true) {
-        return;
-    }
+    HANDING_OVER.set(true);
     unsafe {
         let application: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         if let Some(application) = application.as_ref() {
@@ -29,25 +28,51 @@ unsafe fn hand_to_appkit(key_down: *mut AnyObject) {
     HANDING_OVER.set(false);
 }
 
-pub(crate) unsafe fn answer(key_event: *mut AnyObject, key_equivalent: bool) -> Option<bool> {
+pub(crate) unsafe fn answer(
+    key_event: *mut AnyObject,
+    key_equivalent: bool,
+    interrupt: impl FnOnce(),
+) -> Option<bool> {
     unsafe {
         let event_type: NSEventType = msg_send![key_event, type];
-        if !matches!(event_type, NSEventType::KeyDown | NSEventType::KeyUp)
-            || !switches_input_source(
-                msg_send![key_event, keyCode],
-                msg_send![key_event, modifierFlags],
-            )
-        {
+        if !matches!(event_type, NSEventType::KeyDown | NSEventType::KeyUp) {
             return None;
         }
-        if event_type == NSEventType::KeyDown && !key_equivalent {
+        let key_code: u16 = msg_send![key_event, keyCode];
+        if event_type == NSEventType::KeyUp {
+            return HANDED_OVER
+                .with_borrow_mut(|keys| {
+                    let before = keys.len();
+                    keys.retain(|key| *key != key_code);
+                    keys.len() != before
+                })
+                .then_some(true);
+        }
+        if !switches_input_source(key_code, msg_send![key_event, modifierFlags]) {
+            HANDED_OVER.with_borrow_mut(|keys| keys.retain(|key| *key != key_code));
+            return None;
+        }
+        if key_equivalent {
+            return Some(false);
+        }
+        if !HANDING_OVER.get() {
+            HANDED_OVER.with_borrow_mut(|keys| {
+                if !keys.contains(&key_code) {
+                    keys.push(key_code);
+                }
+            });
+            interrupt();
             hand_to_appkit(key_event);
         }
+        Some(true)
     }
-    Some(!key_equivalent)
 }
 
-pub(crate) unsafe fn taken_from_native_text(window: &AnyObject, event: *mut AnyObject) -> bool {
+pub(crate) unsafe fn taken_from_native_text(
+    window: &AnyObject,
+    event: *mut AnyObject,
+    interrupt: impl FnOnce(),
+) -> bool {
     unsafe {
         let event_type: NSEventType = msg_send![event, type];
         if event_type != NSEventType::KeyDown {
@@ -59,7 +84,7 @@ pub(crate) unsafe fn taken_from_native_text(window: &AnyObject, event: *mut AnyO
             is.as_bool()
         };
         (is_a(class!(NSTextView)) || AnyClass::get(c"WKWebView").is_some_and(is_a))
-            && answer(event, false) == Some(true)
+            && answer(event, false, interrupt) == Some(true)
     }
 }
 

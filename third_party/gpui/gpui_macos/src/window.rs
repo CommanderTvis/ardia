@@ -5299,12 +5299,15 @@ fn dispatch_key_event(
     native_event: *mut AnyObject,
     key_equivalent: bool,
 ) -> Bool {
+    let window_state = unsafe { get_window_state(this) };
+    let interrupt = || {
+        native_views::pass_input_to_gpui(&window_state, PlatformInput::KeySequenceInterrupted);
+    };
     if let Some(answer) =
-        unsafe { crate::fast::input_mode_key::answer(native_event, key_equivalent) }
+        unsafe { crate::fast::input_mode_key::answer(native_event, key_equivalent, interrupt) }
     {
         return answer.to_objc();
     }
-    let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
 
     let view_frame = lock.view_frame();

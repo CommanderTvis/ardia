@@ -6,9 +6,9 @@ const mac = "third_party/gpui/gpui_macos/src";
 
 test("the 英数 and かな keys go to AppKit before a view of ours can read them as Space (#6253)", () => {
   const [beforeLock] = functionBody(production(read(`${mac}/window.rs`)), "dispatch_key_event").split(/\.lock\(\)/);
-  assert.match(beforeLock, /input_mode_key::answer\(native_event, key_equivalent\)/);
+  assert.match(beforeLock, /input_mode_key::answer\(native_event, key_equivalent, interrupt\)/);
   const [beforeViews] = functionBody(production(read(`${mac}/window/native_views.rs`)), "route_send_event").split("key_down_for_native_view(");
-  assert.match(beforeViews, /input_mode_key::taken_from_native_text\(this, event\)/);
+  assert.match(beforeViews, /input_mode_key::taken_from_native_text\(this, event, interrupt\)/);
 });
 
 test("every view of ours that takes keys is one the language keys are handled for", () => {

@@ -3318,7 +3318,10 @@ pub(super) unsafe fn route_send_event(
             return call_super();
         };
         reclaim_root_input_before_key_down(&window_state, this, event);
-        if crate::fast::input_mode_key::taken_from_native_text(this, event) {
+        let interrupt = || {
+            pass_input_to_gpui(&window_state, PlatformInput::KeySequenceInterrupted);
+        };
+        if crate::fast::input_mode_key::taken_from_native_text(this, event, interrupt) {
             return;
         }
         if let Some(key_down) = key_down_for_native_view(&window_state, this, event) {
@@ -3783,7 +3786,10 @@ fn pass_key_down_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, key_down: Key
 }
 
 /// Dispatches input in GPUI, and returns whether GPUI used it.
-fn pass_input_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, input: PlatformInput) -> bool {
+pub(super) fn pass_input_to_gpui(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    input: PlatformInput,
+) -> bool {
     let Some(mut callback) = window_state.lock().event_callback.take() else {
         return false;
     };
