@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { app, read, root, withoutComments } from "../lib/gpui-source.mjs";
+
+const lab = `${app}/race_lab`;
+const giveUp = String.raw`(?:super::)*GIVE_UP\b`;
+const shortWaits = [
+  new RegExp(String.raw`\bInstant::now\(\)\s*\+(?!\s*(?:${giveUp}|within\b))`, "g"),
+  new RegExp(String.raw`\brecv_timeout\((?!\s*${giveUp})`, "g"),
+  new RegExp(String.raw`(?<!\bfn )\bwait_for\(\s*&?\w+,(?!\s*${giveUp})(?![^|;]*\|_\| false\))`, "g"),
+  /\bO_NONBLOCK\b/g,
+  /\bCommand::new\(\s*"mkfifo"/g,
+];
+const offenders = (source) => {
+  const code = withoutComments(source);
+  return shortWaits.flatMap((pattern) => [...code.matchAll(pattern)].map((found) => code.slice(0, found.index).split("\n").length)).sort((a, b) => a - b);
+};
+
+test("a race lab wait only gives up when the test is stuck, never because the machine is busy (#10507)", () => {
+  const found = readdirSync(join(root, lab)).filter((name) => name.endsWith(".rs"))
+    .flatMap((name) => offenders(read(`${lab}/${name}`)).map((line) => `${lab}/${name}:${line}`));
+  assert.deepEqual(found, [], "wait with lab.settle_until, lab.settles or GIVE_UP, and hold a read with a FIFO whose write end is opened by a blocking open");
+});
+
+test("a sync cold start lab quits out of time at once instead of waiting out the real quit limit (#10507)", () => {
+  assert.doesNotMatch(read(`${lab}/cold_init.rs`), /\.quit\(\)/, "use lab.quit_within(Duration::ZERO): the held key can't arrive during the quit, so each replay would wait all of QUIT_WAIT");
+});
+
+test("the race lab wait rule rejects short and polled waits and allows the shared limit", () => {
+  for (const bad of [
+    "let deadline = Instant::now() + Duration::from_secs(5);",
+    "let deadline = std::time::Instant::now() + Duration::from_secs(5);",
+    "call.recv_timeout(Duration::from_secs(5))",
+    "wait_for(&lab, Duration::from_secs(2), |lab| listed(lab).is_some())",
+    "options.custom_flags(libc::O_NONBLOCK)",
+    'std::process::Command::new("mkfifo")',
+  ]) assert.deepEqual(offenders(`\n${bad}`), [2], bad);
+  for (const good of [
+    "let deadline = Instant::now() + GIVE_UP;",
+    "let deadline = std::time::Instant::now() + super::GIVE_UP;",
+    "let until = Instant::now() + within;",
+    "call.recv_timeout(super::GIVE_UP)",
+    "wait_for(&lab, super::GIVE_UP, |lab| listed(lab).is_some())",
+    "wait_for(&lab, Duration::from_millis(300), |_| false);",
+    "fn wait_for(lab: &Lab, within: Duration, done: impl Fn(&Lab) -> bool) -> bool {",
+  ]) assert.deepEqual(offenders(good), [], good);
+});

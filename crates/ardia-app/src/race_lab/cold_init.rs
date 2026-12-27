@@ -1,52 +1,66 @@
 use std::cell::RefCell;
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use ardia_ui::UiHost;
 use ardia_ui::sync_api::{SyncAction, SyncAnswer, SyncReply};
 use serde_json::json;
 
 use super::{
-    Broken, Invariant, Lab, LabOptions, Scenario, Step, assert_holds, expect_only, explore, release,
+    Broken, GIVE_UP, Invariant, Lab, LabOptions, Scenario, Step, assert_holds, expect_only,
+    explore, release,
 };
 
-fn serve_every_reader(fifo: &Path, text: &[u8]) {
-    use std::io::Write;
-    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        let still_fifo = std::fs::symlink_metadata(fifo).is_ok_and(|m| m.file_type().is_fifo());
-        if !still_fifo {
-            return;
+const KEY: [u8; 32] = [7; 32];
+
+struct HeldKey {
+    gate: PathBuf,
+    opened: Receiver<std::io::Result<File>>,
+}
+
+impl HeldKey {
+    fn new(dir: &Path) -> Self {
+        let gate = dir.join(".sync-key-gate");
+        let name = std::ffi::CString::new(gate.as_os_str().as_encoded_bytes()).expect("a path");
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        std::os::unix::fs::symlink(&gate, dir.join("sync-key-dev"))
+            .expect("the key points at its gate");
+        let (tell, opened) = std::sync::mpsc::channel();
+        let fifo = gate.clone();
+        std::thread::spawn(move || {
+            let _ = tell.send(File::options().write(true).open(fifo));
+        });
+        Self { gate, opened }
+    }
+
+    fn once_read(self) -> WaitingReader {
+        let reader = self
+            .opened
+            .recv_timeout(GIVE_UP)
+            .expect("nothing read the sync key")
+            .expect("the gate opens");
+        WaitingReader {
+            gate: self.gate,
+            reader,
         }
-        let opened = std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(fifo);
-        if let Ok(mut reader_end) = opened
-            && reader_end.metadata().is_ok_and(|m| m.file_type().is_fifo())
-        {
-            let _ = reader_end.write_all(text);
-        }
-        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-fn held_key(dir: &Path) -> std::sync::mpsc::Sender<()> {
-    let gate = dir.join(".sync-key-gate");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&gate)
-        .status()
-        .expect("mkfifo runs");
-    assert!(made.success());
-    std::os::unix::fs::symlink(&gate, dir.join("sync-key-dev"))
-        .expect("the key points at its gate");
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        let _ = released.recv_timeout(Duration::from_secs(60));
-        serve_every_reader(&gate, &[7u8; 32]);
-    });
-    release
+struct WaitingReader {
+    gate: PathBuf,
+    reader: File,
+}
+
+impl WaitingReader {
+    fn hand_over(mut self) {
+        let ready = self.gate.with_extension("ready");
+        std::fs::write(&ready, KEY).expect("the key for later reads");
+        std::fs::rename(&ready, &self.gate).expect("later reads skip the gate");
+        self.reader.write_all(&KEY).expect("the waiting read");
+    }
 }
 
 pub(super) fn saved_doc(dir: &Path) -> Option<serde_json::Value> {
@@ -82,15 +96,16 @@ pub(super) fn sync_cold_start(telemetry: bool) -> (Lab, SyncRun) {
             let doc = json!({"v": 1, "enabled": true, "folder": dir.join("not-mounted"), "deviceId": "dev",
                 "profiles": {"default": {"syncId": "s1", "enabled": true}}});
             std::fs::write(dir.join("sync.json"), doc.to_string()).expect("sync doc");
-            *slot.borrow_mut() = Some(held_key(dir));
+            *slot.borrow_mut() = Some(HeldKey::new(dir));
         })),
     });
-    let release_key = key.borrow_mut().take().expect("a held key");
+    let key = key.borrow_mut().take().expect("a held key");
     lab.app.sync_command(ardia_ui::host::SyncCommand::Refresh);
     lab.settle();
     assert!(building(&lab), "sync cold init is waiting on its key");
+    let waiting = key.once_read();
     lab.add_worker("sync cold init", move |lab| {
-        let _ = release_key.send(());
+        waiting.hand_over();
         lab.settle_until("sync cold init finishing", |lab| !building(lab));
     });
     (
@@ -104,29 +119,28 @@ pub(super) fn sync_cold_start(telemetry: bool) -> (Lab, SyncRun) {
     )
 }
 
-fn sync_check(lab: &Lab, run: &SyncRun, at_end: bool) -> Vec<Broken> {
+fn still_waiting(run: &SyncRun) -> bool {
+    let mut waiting = false;
     for (_, reply, answer) in run.replies.borrow_mut().iter_mut() {
-        if answer.is_none()
-            && let Ok(Some(got)) = reply.try_recv()
-        {
-            *answer = Some(got);
+        if answer.is_none() {
+            match reply.try_recv() {
+                Ok(Some(got)) => *answer = Some(got),
+                Ok(None) => waiting = true,
+                Err(_) => {}
+            }
         }
     }
+    waiting
+}
+
+fn sync_check(lab: &Lab, run: &SyncRun, at_end: bool) -> Vec<Broken> {
+    let waiting = still_waiting(run);
     let mut broken = Vec::new();
     if !at_end {
         return broken;
     }
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while run.replies.borrow().iter().any(|(_, _, a)| a.is_none()) && Instant::now() < deadline {
-        lab.settle();
-        for (_, reply, answer) in run.replies.borrow_mut().iter_mut() {
-            if answer.is_none()
-                && let Ok(Some(got)) = reply.try_recv()
-            {
-                *answer = Some(got);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    if waiting {
+        lab.settles(|_| !still_waiting(run));
     }
     for (name, _, answer) in run.replies.borrow().iter() {
         if answer.is_none() {
@@ -202,7 +216,7 @@ fn sync_cold_init() -> Scenario<SyncRun> {
             }),
             ("quit", |lab, run| {
                 *run.quit.borrow_mut() = true;
-                lab.quit();
+                lab.quit_within(Duration::ZERO);
             }),
         ],
         max_injections: 2,
@@ -228,4 +242,44 @@ fn class3_stop_sync_during_cold_init_then_quit() {
         ],
         Invariant::UserSettingKept,
     );
+}
+
+#[test]
+fn a_held_key_waits_for_its_reader_and_later_reads_never_wait() {
+    use crate::sync_engine::keys::{FileKeyStore, KeyStore};
+    let dir = tempfile::tempdir().expect("data dir");
+    let key = HeldKey::new(dir.path());
+    let keys = FileKeyStore::new(dir.path());
+    std::thread::scope(|threads| {
+        let first = threads.spawn(|| keys.load("dev"));
+        let waiting = key.once_read();
+        assert!(!first.is_finished(), "the first read waits for the key");
+        waiting.hand_over();
+        let read = first.join().expect("the first read").expect("a key");
+        assert_eq!(read.as_slice(), KEY);
+    });
+    let again = keys.load("dev").expect("the key again");
+    assert_eq!(again.as_slice(), KEY);
+    keys.delete("dev");
+    assert!(keys.load("dev").is_none(), "a removed key stays removed");
+}
+
+#[test]
+fn class3_a_quit_out_of_time_saves_the_choice_while_sync_still_waits_on_its_key() {
+    let (lab, _run) = sync_cold_start(false);
+    lab.app.sync_command(ardia_ui::host::SyncCommand::SetType {
+        data_type: "history".into(),
+        on: false,
+    });
+    lab.settle();
+    lab.quit_within(Duration::ZERO);
+    assert!(building(&lab), "the quit left while sync still waits");
+    let saved = lab._data.as_ref().and_then(|dir| saved_doc(dir.path()));
+    assert_eq!(
+        saved.expect("a saved doc")["types"]["history"],
+        json!(false)
+    );
+    lab.drain();
+    assert!(!building(&lab));
+    assert!(crate::sync_engine::ui_bridge::running(&lab.app).is_none());
 }
