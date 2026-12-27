@@ -93,15 +93,26 @@ class Visit {
   }
 }
 
+async function opened(opening, waited) {
+  try {
+    return await waited;
+  } catch (error) {
+    opening.then((late) => late?.close(), () => {});
+    throw error;
+  }
+}
+
 async function tabAt(instance, url, options, work) {
   const step = "finding the login page";
   options.onStep?.(step);
-  const browser = await inTime(step, options.stop, instance.browser().catch(browserGone(step)));
+  const opening = instance.browser();
+  const browser = await opened(opening, inTime(step, options.stop, opening.catch(browserGone(step))));
   try {
     let page = null;
     for (const budget = { left: ANSWERS.reply }; !page && budget.left > 0;) {
       const visit = new Visit(null, browser, options);
-      page = await visit.reply(step, instance.page((target) => target.url === url, { timeout: 0 }).catch(() => null), budget);
+      const looking = instance.page((target) => target.url === url, { timeout: 0 }).catch(() => null);
+      page = await opened(looking, visit.reply(step, looking, budget));
       if (!page) await visit.spend(budget, step);
     }
     if (!page) throw new Error("the login page isn't open");
@@ -177,6 +188,7 @@ export const filledLogin = (instance, url, { answers = ANSWERS.form, ...options 
 
 export const PHASE_MS = 300_000;
 export const LOGINS_END_MS = PHASE_MS - 75_000;
+export const NEW_TAB_END_MS = PHASE_MS - 50_000;
 
 export async function tryLogin(instance, login, { save = false, ...options } = {}) {
   try {

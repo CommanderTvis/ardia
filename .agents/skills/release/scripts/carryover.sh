@@ -22,7 +22,7 @@ made="$(mktemp -d "${TMPDIR:-/tmp}/ac-carryover.XXXXXX")" || exit 1
 work="$(cd "${made:?}" && pwd -P)" || exit 1
 server=""
 cleanup() {
-  pkill -KILL -f "^$work/" 2>/dev/null || true
+  pkill -KILL -f "$(started_from "$work/")" 2>/dev/null || true
   [ -n "$server" ] && { kill "$server"; wait "$server"; } 2>/dev/null || true
   defaults delete "$test_id" >/dev/null 2>&1 || true
   rm -f "$HOME/Library/Preferences/$test_id.plist"

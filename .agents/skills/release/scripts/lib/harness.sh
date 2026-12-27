@@ -43,13 +43,20 @@ retag() {
   codesign --force --deep --timestamp=none --sign "$identity" "$app" 2>/dev/null
 }
 
+started_from() {
+  printf '^%s' "$(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+}
+
 end_leftovers() {
-  local dir="${1:?end_leftovers needs the work folder of the calling script}"
+  local dir="${1:?end_leftovers needs the work folder of the calling script}" code
   for _ in $(seq 1 50); do
-    pkill -KILL -f "^$dir/" 2>/dev/null || return 0
+    code=0
+    pkill -KILL -f "$(started_from "$dir/")" 2>/dev/null || code=$?
+    [ "$code" != 1 ] || return 0
     sleep 0.2
   done
-  echo "FAIL  a build from $dir is still running, so the next one must not start on its data"
+  if [ "$code" = 0 ]; then code="is still running"; else code="may still be running (pkill exit $code)"; fi
+  echo "FAIL  a build from $dir $code, so the next one must not start on its data"
   return 1
 }
 
@@ -100,7 +107,7 @@ open_until_seen() {
     deadline=$((SECONDS + ${OPEN_UNTIL_ALSO_ASKED_SECONDS:-60}))
     until grep -q "^$OPEN_UNTIL_ALSO_ASKED " "$requests" 2>/dev/null || (( SECONDS >= deadline )); do sleep 1; done
   fi
-  pid="$(pgrep -f "^$app/Contents/MacOS/" 2>/dev/null | head -1 || true)"
+  pid="$(pgrep -f "$(started_from "$app/Contents/MacOS/")" 2>/dev/null | head -1 || true)"
   if [ -n "$pid" ]; then
     if ! grep -q "^/seen$seen " "$requests" 2>/dev/null; then
       echo "the page didn't load; where process $pid's main thread was:" >> "$output"
