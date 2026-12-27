@@ -10,10 +10,12 @@ no Chromium binaries.
 The embedder replaces Content Shell with a lean production target (`libardia_chromium.so`,
 `ardia_chromium.pak`, `ArdiaTabManager`) with no `testonly` targets, no `libtest_trace_processor.so`,
 no Content Shell UI or test services, and real Chromium mobile User-Agent and Client Hints via
-`embedder_support::GetUserAgent()`. `apps/android/engine/chromium/gn-args.txt` builds with
-`is_official_build=true`, stripped debug/Blink/V8 symbols and unwind tables, and disables
-unused Chromium features (Safe Browsing, reporting, PDF, printing, remoting, extensions,
-VR/AR/Cardboard/OpenXR, offline pages, updater and RLZ).
+`embedder_support::GetUserAgent()`. `apps/android/engine/chromium/gn-args.txt` builds with `is_official_build=true`,
+`optimize_for_size=true`, `use_thin_lto=true`, `enable_stripping=true`, stripped debug/Blink/V8
+symbols and unwind tables, and strips unused Chromium subsystems (Safe Browsing, reporting, PDF,
+printing, remoting, extensions, VR/AR/Cardboard/OpenXR, offline pages, spellcheck, Web Speech,
+paint preview, Screen AI, TFLite, plugins, desktop CDMs, Cast/media remoting, mDNS, AV1 encoder,
+GWP-ASan, Kerberos, WebRTC software H264/tools, V8 debug/disassembler/gdbjit, updater and RLZ).
 
 The build turns the embedder outputs into `ArdiaChromium.aar`. Its manifest includes only the
 child process services, without any launcher activity or intent filters. Gradle assigns final

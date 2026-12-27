@@ -29,6 +29,9 @@ class AndroidPatchesTest(unittest.TestCase):
                 'target_os="android"',
                 f'target_cpu="{cpu}"',
                 "is_official_build=true",
+                "optimize_for_size=true",
+                "use_thin_lto=true",
+                "enable_stripping=true",
                 "is_debug=false",
                 "symbol_level=0",
                 "blink_symbol_level=0",
@@ -38,6 +41,10 @@ class AndroidPatchesTest(unittest.TestCase):
                 "enable_reporting=false",
                 "enable_pdf=false",
                 "enable_remoting=false",
+                "build_with_tflite_lib=false",
+                "enable_spellcheck=false",
+                "enable_libaom=false",
+                "v8_enable_debugging_features=false",
             ):
                 self.assertIn(required, args)
             self.assertNotIn("enable_supervised_users=false", args)
