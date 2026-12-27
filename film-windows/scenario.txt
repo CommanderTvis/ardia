@@ -1,0 +1,20 @@
+state at the start
+key ctrl+o
+wait 4
+state with the file dialog open
+shot file-dialog
+key escape
+wait 1.5
+state after Escape
+key win+shift+right
+wait 2
+key ctrl+o
+wait 3
+state with the dialog on the second display
+shot file-dialog-second
+key escape
+wait 1.5
+key ctrl+l
+wait 1
+state with the address bar open
+shot address-bar
