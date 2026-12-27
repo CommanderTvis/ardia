@@ -305,6 +305,7 @@ class WeakPtrFactory {
  public:
   explicit WeakPtrFactory(T* owner) : owner_(owner) {}
   T* GetWeakPtr() { return owner_; }
+  void InvalidateWeakPtrs() { fake::later.clear(); }
 
  private:
   T* owner_;
@@ -374,7 +375,9 @@ class RefCountedDeleteOnSequence {
   }
 };
 template <typename T>
-class DeleteHelper {};
+struct DeleteHelper {
+  static void Delete(T* object) { delete object; }
+};
 
 }
 

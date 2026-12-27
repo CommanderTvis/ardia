@@ -5,11 +5,11 @@ start. Now such a change is saved at once, the new file is flushed, and only the
 the file of the last session. If the new file can't be written or flushed, the older one stays and the next save tries
 again. Ordinary rewriting keeps its older file. Several removals within 2.5 seconds share one save. A file that can't be
 deleted, for example while a virus scanner reads it, was forgotten until the next start: its path is now kept and tried
-again after each save, and five times on a timer over about five minutes.
+again after each save, and five times on a timer over about five minutes. Each new file to delete starts the five over.
 
 --- a/components/sessions/core/command_storage_backend.cc
 +++ b/components/sessions/core/command_storage_backend.cc
-@@ -527,13 +527,15 @@ void CommandStorageBackend::AppendCommands(
+@@ -527,13 +527,18 @@ void CommandStorageBackend::AppendCommands(
        // paths should not be equal (TruncateOrOpenFile() assigns a new path
        // every time it's called).
        CHECK_NE(*second_to_last_path_with_valid_marker_, open_file_->path);
@@ -19,6 +19,9 @@ again after each save, and five times on a timer over about five minutes.
      second_to_last_path_with_valid_marker_ =
          std::move(last_or_current_path_with_valid_marker_);
      last_or_current_path_with_valid_marker_ = open_file_->path;
++    if (older_file_ == OlderFile::kGoesOnceRewritten) {
++      older_file_ = OlderFile::kGoesOnceFlushed;
++    }
    }
  
 +  DeleteOlderFiles();
@@ -26,27 +29,31 @@ again after each save, and five times on a timer over about five minutes.
    if (!open_file_ && status == WriteStatus::kUnknown) {
      // Note that `IsError()` is true for `kUnknown`, so this cannot test
      // `!IsError(status)`: that would leave `status` as `kUnknown` and trip the
-@@ -608,13 +610,73 @@ CommandStorageBackend::ReadLastSessionCommands() {
+@@ -608,13 +613,88 @@ CommandStorageBackend::ReadLastSessionCommands() {
    return result;
  }
  
 +void CommandStorageBackend::DeleteOlderFileOnceSaved() {
 +  CHECK(type_ == SessionType::kTabRestore);
-+  delete_older_file_once_saved_ = true;
++  older_file_ = OlderFile::kGoesOnceRewritten;
++  StartRetriesOver();
 +}
 +
 +void CommandStorageBackend::DeleteOlderFiles() {
-+  if (delete_older_file_once_saved_) {
-+    if (!open_file_ || !open_file_->did_write_marker) {
++  if (older_file_ == OlderFile::kGoesOnceRewritten) {
++    return;
++  }
++  if (older_file_ == OlderFile::kGoesOnceFlushed) {
++    if (!open_file_) {
 +      return;
 +    }
 +    if (!open_file_->file->Flush()) {
 +      TryDeletingLater();
 +      return;
 +    }
-+    delete_older_file_once_saved_ = false;
++    older_file_ = OlderFile::kStays;
 +    if (second_to_last_path_with_valid_marker_) {
-+      files_to_delete_.push_back(*second_to_last_path_with_valid_marker_);
++      AddFileToDelete(*second_to_last_path_with_valid_marker_);
 +      second_to_last_path_with_valid_marker_.reset();
 +    }
 +  }
@@ -54,7 +61,7 @@ again after each save, and five times on a timer over about five minutes.
 +    return base::DeleteFile(path);
 +  });
 +  if (files_to_delete_.empty()) {
-+    deletion_retries_ = 0;
++    StartRetriesOver();
 +  } else {
 +    TryDeletingLater();
 +  }
@@ -62,9 +69,20 @@ again after each save, and five times on a timer over about five minutes.
 +
 +void CommandStorageBackend::DeleteOrTryLater(const base::FilePath& path) {
 +  if (!base::DeleteFile(path)) {
-+    files_to_delete_.push_back(path);
-+    TryDeletingLater();
++    AddFileToDelete(path);
 +  }
++}
++
++void CommandStorageBackend::AddFileToDelete(const base::FilePath& path) {
++  files_to_delete_.push_back(path);
++  StartRetriesOver();
++  TryDeletingLater();
++}
++
++void CommandStorageBackend::StartRetriesOver() {
++  weak_factory_.InvalidateWeakPtrs();
++  deletion_retry_waits_ = false;
++  deletion_retries_ = 0;
 +}
 +
 +void CommandStorageBackend::TryDeletingLater() {
@@ -93,15 +111,15 @@ again after each save, and five times on a timer over about five minutes.
          << last_session_info_->path;
 -    base::DeleteFile(last_session_info_->path);
 +    timestamp_ = std::max(timestamp_, last_session_info_->timestamp);
-+    if (delete_older_file_once_saved_) {
-+      files_to_delete_.push_back(last_session_info_->path);
++    if (older_file_ != OlderFile::kStays) {
++      AddFileToDelete(last_session_info_->path);
 +    } else {
 +      DeleteOrTryLater(last_session_info_->path);
 +    }
    }
    last_session_info_ = base::unexpected(CommandStorageReadStatus::kNoFile);
  }
-@@ -708,7 +770,7 @@ void CommandStorageBackend::CloseFile() {
+@@ -708,7 +788,7 @@ void CommandStorageBackend::CloseFile() {
  
    // If a marker wasn't written, no need to keep the current file.
    if (!open_file_->did_write_marker) {
@@ -110,7 +128,7 @@ again after each save, and five times on a timer over about five minutes.
    }
  
    open_file_.reset();
-@@ -809,13 +871,13 @@ CommandStorageBackend::FindLastSessionFile() const {
+@@ -809,13 +889,13 @@ CommandStorageBackend::FindLastSessionFile() const {
    return base::unexpected(invalid_file_status);
  }
  
@@ -145,13 +163,26 @@ again after each save, and five times on a timer over about five minutes.
    // Deletes the file containing the commands for the last session.
    void DeleteLastSession();
  
-@@ -203,6 +206,14 @@ class SESSIONS_EXPORT CommandStorageBackend
+@@ -176,6 +179,8 @@ class SESSIONS_EXPORT CommandStorageBackend
+   };
+   // LINT.ThenChange(//tools/metrics/histograms/metadata/session/enums.xml:CommandStorageWriteStatus)
+ 
++  enum class OlderFile { kStays, kGoesOnceRewritten, kGoesOnceFlushed };
++
+   static bool IsError(WriteStatus status) {
+     return status != WriteStatus::kSuccess;
+   }
+@@ -203,6 +208,18 @@ class SESSIONS_EXPORT CommandStorageBackend
    // the header couldn't be written.
    void TruncateOrOpenFile();
  
 +  void DeleteOlderFiles();
 +
 +  void DeleteOrTryLater(const base::FilePath& path);
++
++  void AddFileToDelete(const base::FilePath& path);
++
++  void StartRetriesOver();
 +
 +  void TryDeletingLater();
 +
@@ -160,7 +191,7 @@ again after each save, and five times on a timer over about five minutes.
    // Opens the current file and writes the header. On success a handle to
    // the file is returned.
    std::unique_ptr<base::File> OpenAndWriteHeader(
-@@ -224,7 +235,7 @@ class SESSIONS_EXPORT CommandStorageBackend
+@@ -224,7 +241,7 @@ class SESSIONS_EXPORT CommandStorageBackend
  
    // Attempt to delete all sessions besides the current and last. This is a
    // best effort operation.
@@ -169,12 +200,12 @@ again after each save, and five times on a timer over about five minutes.
  
    // Gets all sessions files.
    std::vector<SessionInfo> GetSessionFilesSortedByReverseTimestamp() const {
-@@ -302,7 +313,14 @@ class SESSIONS_EXPORT CommandStorageBackend
+@@ -302,7 +319,14 @@ class SESSIONS_EXPORT CommandStorageBackend
    std::optional<base::FilePath> last_or_current_path_with_valid_marker_;
    std::optional<base::FilePath> second_to_last_path_with_valid_marker_;
  
 +  std::vector<base::FilePath> files_to_delete_;
-+  bool delete_older_file_once_saved_ = false;
++  OlderFile older_file_ = OlderFile::kStays;
 +  bool deletion_retry_waits_ = false;
 +  int deletion_retries_ = 0;
 +

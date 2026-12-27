@@ -37,7 +37,7 @@ def added(path):
     return '\n'.join(line[1:] for line in patch_for(path).splitlines() if line.startswith('+') and not line.startswith('+++'))
 
 
-def build(folder, patched=True, change=lambda text: text):
+def build(folder, patched=True, change=lambda text: text, driver='closed_tabs_driver.cc'):
     root = folder / 'source'
     shutil.copytree(FIXTURE / 'components', root / 'components')
     if patched:
@@ -45,10 +45,10 @@ def build(folder, patched=True, change=lambda text: text):
                        input=''.join(patch_for(path) for path in BACKEND))
     source = ''.join(re.sub(r'^#include .*\n', '', (root / path).read_text(), flags=re.M) for path in BACKEND)
     (folder / 'command_storage_backend_under_test.cc').write_text(change(source))
-    for name in ('closed_tabs_stand_ins.h', 'closed_tabs_driver.cc'):
+    for name in ('closed_tabs_stand_ins.h', driver):
         shutil.copy(FIXTURE / name, folder)
     subprocess.run([COMPILER, '-std=c++20', '-O1', '-w', *([] if patched else ['-DUNPATCHED']),
-                    '-o', str(folder / 'driver'), str(folder / 'closed_tabs_driver.cc')], check=True)
+                    '-o', str(folder / 'driver'), str(folder / driver)], check=True)
     return folder / 'driver'
 
 
@@ -207,6 +207,21 @@ class ClosedTabsFile(unittest.TestCase):
                 _, said = self.session(root, kind, *removal, *['wait'] * 9)
                 self.assertEqual(said[-10:], ['after', '10', 'after', '20', 'after', '40', 'after', '80', 'after', '160'])
                 self.assertEqual(self.read(root, kind), KEPT)
+
+    def test_a_second_file_gets_all_its_tries_while_the_first_is_still_in_use(self):
+        for where, root, kind, removal in self.in_use():
+            with self.subTest(where):
+                _, said = self.session(root, kind, *removal, *['wait'] * 6, 'remove:pear', 'wait', 'free:delete', 'wait')
+                self.assertEqual(said[-4:], ['after', '10', 'after', '20'])
+                self.assertEqual([self.files_with(root, name) for name in ('plum', 'fig')], [[], []])
+                self.assertEqual(self.read(root, kind), 'pear')
+
+    def test_every_order_of_removals_saves_waits_and_failures_forgets_what_was_removed(self):
+        folder = Path(self.scratch.name) / 'orders'
+        walker = build(folder, driver='closed_tabs_orders.cc')
+        ran = subprocess.run([str(walker), str(self.profile()), '6'], capture_output=True, text=True, timeout=300)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertRegex(ran.stdout, r'^ok \d{5,}')
 
     def test_clearing_everything_leaves_no_address(self):
         root = self.profile()
