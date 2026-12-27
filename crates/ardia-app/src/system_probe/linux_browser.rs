@@ -57,6 +57,39 @@ fn program(name: &str, path: &OsStr) -> Option<PathBuf> {
         .filter(|candidate| candidate.is_absolute())
 }
 
+fn unshadowed(dir: &Path, id: &str, depth: usize, remaining: &mut usize) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => return err.kind() == ErrorKind::NotFound,
+    };
+    for entry in entries {
+        if *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name();
+        if name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        if name == id {
+            return false;
+        }
+        let Ok(kind) = entry.file_type() else {
+            return false;
+        };
+        if (kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
+            && !unshadowed(&entry.path(), id, depth - 1, remaining)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn matches_installation(
     home: Option<&Path>,
     dirs: impl Iterator<Item = PathBuf>,
@@ -64,7 +97,8 @@ fn matches_installation(
     exe: &Path,
     launch: &Path,
 ) -> bool {
-    let entry = Path::new("applications").join(crate::system_setup::desktop_id(None));
+    let id = crate::system_setup::desktop_id(None);
+    let mut remaining = 8192;
     let nix = exe.ancestors().nth(3).filter(|prefix| {
         prefix.join("lib/ardia/ardia") == exe
             && read_desktop_entry(&exe.with_file_name(MARKER_NAME))
@@ -73,8 +107,12 @@ fn matches_installation(
     let private_share = nix.map(|prefix| prefix.join("share"));
     let shared = dirs.filter(|dir| dir.is_absolute() && Some(dir) != private_share.as_ref());
     for dir in home.map(Path::to_owned).into_iter().chain(shared) {
-        let file = dir.join(&entry);
+        let applications = dir.join("applications");
+        let file = applications.join(&id);
         if std::fs::symlink_metadata(&file).is_err_and(|err| err.kind() == ErrorKind::NotFound) {
+            if !unshadowed(&applications, &id, 32, &mut remaining) {
+                return false;
+            }
             continue;
         }
         return read_desktop_entry(&file)
@@ -409,6 +447,67 @@ mod tests {
         fs::remove_file(file(&home)).unwrap();
         symlink("gone", file(&home)).unwrap();
         assert!(!matches(&[&system]));
+    }
+
+    #[test]
+    fn nested_lookup_shares_one_entry_limit_across_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let sub = root.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("other.desktop"), "").unwrap();
+        let mut remaining = 2;
+        assert!(unshadowed(root.path(), "ardia.desktop", 32, &mut remaining));
+        assert_eq!(remaining, 0);
+        assert!(!unshadowed(&sub, "ardia.desktop", 32, &mut remaining));
+    }
+
+    #[test]
+    fn nested_launchers_can_shadow_only_a_later_data_directory() {
+        for local in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let base = root.path().canonicalize().unwrap();
+            let first = base.join("first");
+            let later = base.join("later");
+            let apps = first.join("applications");
+            let exe = later.join("ardia");
+            fs::create_dir_all(later.join("applications")).unwrap();
+            executable(&exe, "");
+            let valid = entry("ardia");
+            fs::write(later.join("applications/ardia.desktop"), &valid).unwrap();
+            let eligible = || {
+                matches_installation(
+                    local.then_some(first.as_path()),
+                    (!local)
+                        .then_some(first.clone())
+                        .into_iter()
+                        .chain([later.clone()]),
+                    later.as_os_str(),
+                    &exe,
+                    &exe,
+                )
+            };
+            executable(&later.join("xdg-settings"), "");
+            assert!(eligible());
+            for dir in ["sub", "a/b", "linked", ".hidden"] {
+                let folder = apps.join(dir);
+                if dir == "linked" {
+                    fs::create_dir(base.join("other")).unwrap();
+                    symlink(base.join("other"), &folder).unwrap();
+                } else {
+                    fs::create_dir_all(&folder).unwrap();
+                }
+                let shadow = folder.join("ardia.desktop");
+                fs::write(&shadow, entry("/other/ardia")).unwrap();
+                assert_eq!(eligible(), dir == ".hidden", "{dir}");
+                fs::write(apps.join("ardia.desktop"), &valid).unwrap();
+                assert!(eligible());
+                fs::remove_file(apps.join("ardia.desktop")).unwrap();
+                fs::remove_file(shadow).unwrap();
+                assert!(eligible());
+            }
+            symlink(&apps, apps.join("loop")).unwrap();
+            assert!(!eligible());
+        }
     }
 
     #[test]

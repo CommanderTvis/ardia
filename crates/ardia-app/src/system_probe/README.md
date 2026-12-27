@@ -23,4 +23,6 @@ Linux writes allow 12 seconds beyond the normal 10-second deadline because `xdg-
 
 The status probe and the write use the same eligibility check. If XDG cannot safely use an entry, Settings omits the action and the launch counter skips it even when that desktop ID is already selected (#18548).
 
-Use Unix line endings, an exact `[Desktop Entry]` header and a newline after `Exec=`. Otherwise the generic `xdg-open` reader can skip the launcher and open a lower-priority copy even when `xdg-settings check` reports success (#18548). Use absolute XDG data paths because desktop tools can interpret relative paths differently.
+Use Unix line endings, an exact `[Desktop Entry]` header and a newline at the end of the `Exec=` line. Otherwise the generic `xdg-open` reader can skip the launcher and open a lower-priority copy even when `xdg-settings check` reports success (#18548). Use absolute XDG data paths because desktop tools can interpret relative paths differently.
+
+When a direct entry is missing, generic `xdg-open` searches non-hidden subdirectories before moving to the next XDG data directory (#18548). Ardia declines a later registration if an earlier folder contains a nested `ardia.desktop` or the search cannot finish within 32 directory levels and 8,192 entries. The limits bound work on the probe thread even when directory symlinks form a loop.

@@ -2623,7 +2623,9 @@ It works as on the Mac ([cli.md](../../spec/cli.md), [automation.md](../../spec/
 To make a particular installation the default from GPUI Settings, install `xdg-utils` and run the tarball's
 `install.sh` or install the distribution package. Launch the installed copy. If you use a custom prefix, include
 `<prefix>/share` in `XDG_DATA_DIRS`. Check for an older `applications/ardia.desktop` under `XDG_DATA_HOME`
-(default `~/.local/share`) before updating it. It takes precedence over the system entry.
+(default `~/.local/share`) before updating it. It takes precedence over the system entry. If there is no direct
+entry, check subfolders of `applications` too. A nested `ardia.desktop` can intercept links before
+`xdg-open` reaches the system entry.
 
 For an extracted tarball, use the absolute path to its `bin/ardia` in the entry below. The launcher looks
 for the runtime relative to its own directory. If you need a simpler path, symlink the whole extracted
@@ -2636,11 +2638,12 @@ open Settings → General.
 Use absolute paths for the XDG data directories. Save the file with Unix line endings and no spaces
 around `[Desktop Entry]`. Start the command line with `Exec=` exactly as shown and end it with a newline.
 Otherwise `xdg-open` can skip this entry and launch a different copy.
-Use a plain absolute path with no spaces, quotes
-or special characters such as `%` and parentheses. The executable lookup in `xdg-settings` 1.2.1 treats
-quotes literally. For an AppImage with a more complex path, use a symlink to the image. Keep the full
-`MimeType=` line in the main group exactly as shown, especially if you add desktop actions. On a local
-entry with multiple groups, `xdg-settings` can move an incomplete list into the last group during repair.
+
+Use a plain absolute path with no spaces, quotes or special characters such as `%` and parentheses.
+The executable lookup in `xdg-settings` 1.2.1 treats quotes literally. For an AppImage with a more
+complex path, use a symlink to the image. Keep the full `MimeType=` line in the main group exactly
+as shown, especially if you add desktop actions. On a local entry with multiple groups, `xdg-settings`
+can move an incomplete list into the last group during repair.
 
 ```ini
 [Desktop Entry]
