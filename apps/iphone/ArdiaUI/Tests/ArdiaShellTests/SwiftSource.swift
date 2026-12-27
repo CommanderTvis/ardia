@@ -31,8 +31,10 @@ struct SwiftSource {
     var code = String.UnicodeScalarView()
     var depth = 0
     while at < text.count {
-      if skipRegex(after: code) || skipString() {
+      if skipRegex(after: code) {
         code.append(contentsOf: "\"\"".unicodeScalars)
+      } else if let string = readString() {
+        code.append(contentsOf: string.unicodeScalars)
       } else if sees("//") {
         while at < text.count, !isNewline(text[at]) { at += 1 }
       } else if sees("/*") {
@@ -94,10 +96,11 @@ struct SwiftSource {
     return ["return", "in", "case", "try", "await"].contains(word)
   }
 
-  private mutating func skipString() -> Bool {
+  private mutating func readString() -> String? {
     let hashes = hashes
-    guard sees(hashes + "\"") else { return false }
+    guard sees(hashes + "\"") else { return nil }
     skip(hashes.count)
+    var code = "\"\""
     let isBlock = sees("\"\"\"") && text[(at + 3)...].first { $0 != " " && $0 != "\t" }.map(isNewline) == true
     let quote = isBlock ? "\"\"\"" : "\""
     let end = quote + hashes
@@ -111,9 +114,9 @@ struct SwiftSource {
       skip(escape.count)
       let interpolates = sees("(")
       skip(1)
-      if interpolates { _ = read(untilParenthesis: true) }
+      if interpolates { code += "(" + read(untilParenthesis: true) + ")" }
     }
     if sees(end) { skip(end.count) }
-    return true
+    return code
   }
 }
