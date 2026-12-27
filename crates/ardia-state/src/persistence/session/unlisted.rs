@@ -2,7 +2,7 @@ use super::{SESSION, SessionData, SessionFiles};
 use crate::ids::ProfileId;
 use crate::json::Fields;
 use crate::persistence::documents::{DocRead, read_versioned, write_versioned};
-use crate::persistence::{DataDir, PersistError};
+use crate::persistence::{DataDir, JsonProblem, PersistError};
 use crate::profiles::Profile;
 use crate::state::ProfileMap;
 use serde_json::{Value, json};
@@ -20,15 +20,33 @@ pub(super) struct Unlisted {
 }
 
 pub(super) fn noted(dir: &DataDir) -> Result<Option<Fields>, PersistError> {
+    let notes = read_notes(dir)?;
+    for (id, row) in notes.iter().flatten() {
+        if !Profile::has_saved_identity(id, row)
+            || row.get("dataId").is_some_and(|data| !data.is_string())
+        {
+            return Err(PersistError::Json(JsonProblem::Invalid));
+        }
+    }
+    Ok(notes)
+}
+
+fn read_notes(dir: &DataDir) -> Result<Option<Fields>, PersistError> {
     match read_versioned(dir, UNLISTED_PROFILES, "version", UNLISTED_PROFILES_VERSION) {
-        DocRead::Usable { mut doc, .. } => Ok(Some(match doc.shift_remove("profiles") {
-            Some(Value::Object(rows)) => rows,
-            _ => Fields::new(),
-        })),
+        DocRead::Usable {
+            mut doc,
+            from: UNLISTED_PROFILES_VERSION,
+        } => match doc.shift_remove("profiles") {
+            Some(Value::Object(rows)) => Ok(Some(rows)),
+            _ => Err(PersistError::Json(JsonProblem::Invalid)),
+        },
         DocRead::Unusable("unreadable") => Err(PersistError::Io(std::io::Error::other(
             "the profiles noted earlier can't be read",
         ))),
-        DocRead::Missing | DocRead::Newer | DocRead::Unusable(_) => Ok(None),
+        DocRead::Missing => Ok(None),
+        DocRead::Newer | DocRead::Usable { .. } | DocRead::Unusable(_) => {
+            Err(PersistError::Json(JsonProblem::Invalid))
+        }
     }
 }
 
@@ -95,7 +113,10 @@ impl SessionFiles {
         let before = match self.unlisted.noted.clone() {
             Some(rows) => rows,
             None => {
-                let saved = noted(&self.dir)?;
+                let saved = match read_notes(&self.dir) {
+                    Err(PersistError::Json(_)) => None,
+                    saved => saved?,
+                };
                 self.unlisted.on_disk |= saved.is_some();
                 saved.unwrap_or_default()
             }
