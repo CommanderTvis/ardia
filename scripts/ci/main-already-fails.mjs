@@ -1,9 +1,10 @@
 import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { changeBase, gitIn } from "../lib/change-base.mjs";
 import RULES from "./main-already-fails.json" with { type: "json" };
 
+const CHANGES_PACKAGES = /(?:^|\/)(?:package(?:-lock)?\.json|pnpm-(?:lock|workspace)\.yaml|\.npmrc)$|^scripts\/lib\/packages\.mjs$/;
 const isList = (value) => Array.isArray(value) && value.every((finding) => typeof finding === "string");
 const comparesLists = ({ operator, actual, expected }) => /^deep(?:Strict)?Equal$/.test(operator) && isList(actual) && isList(expected);
 const mayBeExcused = ({ file, code, signal, timedOut, surprises = [], failures = [] }, rules) =>
@@ -13,8 +14,8 @@ const inOrder = (failures) => JSON.stringify([...failures].sort((a, b) => a.name
 
 export function touches(changed, { file, failures }) {
   const findings = failures.flatMap(({ actual, expected }) => [...actual, ...expected]);
-  const words = findings.flatMap((finding) => finding.split(/[\s:,;'"`()]+/)).filter(Boolean);
-  return changed.some((path) => path === file || findings.some((finding) => finding.includes(path)) || words.some((word) => `/${path}`.endsWith(`/${word}`)));
+  const names = (path) => new RegExp(`(?<![\\w.-])${posix.basename(path).replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}(?![\\w/-]|\\.\\w)`);
+  return changed.some((path) => path === file || CHANGES_PACKAGES.test(path) || findings.some((finding) => names(path).test(finding)));
 }
 
 export async function withoutMainsFailures(failed, { cwd = process.cwd(), event, run, rules = RULES, log = console.log }) {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { codeOnly } from "../lib/js-code.mjs";
 import "../lib/scratch-git.mjs";
 import { touches, withoutMainsFailures } from "./main-already-fails.mjs";
 import { runTestFile } from "./select-root-tests.mjs";
@@ -14,10 +15,18 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const RULES = JSON.parse(readFileSync(join(root, "scripts/ci/main-already-fails.json"), "utf8"));
 
 const comparesOneWholeList = (body) => {
-  const asserts = [...body.matchAll(/\bassert(?:\.(\w+))?\(/g)];
+  const code = codeOnly(body);
+  const asserts = [...code.matchAll(/\bassert(?:\.(\w+))?\(/g)];
   const lists = asserts.filter(([, method]) => /^deep(?:Strict)?Equal$/.test(method));
-  const once = [...body.matchAll(/^ {2}assert\.deepEqual\(/gm)].at(-1);
-  return lists.length === 1 && lists[0] === asserts.at(-1) && once !== undefined && once.index + 2 === lists[0].index;
+  if (lists.length !== 1 || lists[0] !== asserts.at(-1)) return false;
+  const blocks = [];
+  for (const { 0: token, index } of code.matchAll(/[{}]|\b(?:return|break)\b/g)) {
+    if (index > lists[0].index) break;
+    if (token === "{") blocks.push(/(?:=>|\bfunction\b[^{}]*\))\s*$/.test(code.slice(0, index)));
+    else if (token === "}") blocks.pop();
+    else if (token === "break" || !blocks.includes(true)) return false;
+  }
+  return blocks.length === 0 && /(?:^|[;}])\s*$/.test(code.slice(0, lists[0].index));
 };
 
 test("a rule main may fail for everyone compares its whole list of findings last, so no finding can hide another", () => {
@@ -27,16 +36,22 @@ test("a rule main may fail for everyone compares its whole list of findings last
     for (const name of names) {
       const starts = [...source.matchAll(/^test\("((?:[^"\\]|\\.)*)"/gm)].filter(([, title]) => JSON.parse(`"${title}"`) === name);
       assert.equal(starts.length, 1, `${file} has one test "${name}"`);
-      const body = source.slice(starts[0].index, source.indexOf("\n});", starts[0].index));
+      const test = source.slice(starts[0].index, source.indexOf("\n});", starts[0].index));
+      const body = test.slice(test.indexOf("=> {\n") + 5);
       assert.ok(comparesOneWholeList(body), `${file}: "${name}" must collect all its findings and compare them once, as its last step`);
     }
   }
   const whole = "  const found = files.flatMap(findings);\n  assert.deepEqual(found, []);";
   assert.ok(comparesOneWholeList(`  assert.ok(files.length);\n${whole}`));
+  assert.ok(comparesOneWholeList("  const found = files.flatMap((file) => {\n    if (skipped(file)) return [];\n    return findings(file);\n  });\n  for (const name of known) assert.ok(exists(name), `${name} {`);\n  assert.deepEqual(found, []);"));
   for (const body of [
     "  for (const file of files) {\n    assert.deepEqual(findings(file), []);\n  }",
     "  for (const file of files) assert.deepEqual(findings(file), []);",
     "  files.forEach((file) => {\n    assert.deepEqual(findings(file), []);\n  });",
+    "  for (const file of files) {\n  assert.deepEqual(findings(file), []);\n  }",
+    "  for (const file of files)\n  assert.deepEqual(findings(file), []);",
+    "  if (files.some(skipped)) return;\n  const found = files.flatMap(findings);\n  assert.deepEqual(found, []);",
+    "  const found = [];\n  for (const file of files) {\n    found.push(...findings(file));\n    if (found.length) break;\n  }\n  assert.deepEqual(found, []);",
     `${whole}\n  assert.ok(files.length);`,
     `${whole}\n${whole}`,
     "  assert.ok(!files.some(findings));",
@@ -53,12 +68,16 @@ test("a change to the file a finding is about is seen in the way each listed rul
     "scripts/lib/packages.test.mjs": ["scripts/ci/kani.test.mjs", "scripts/ci/kani.test.mjs: yaml"],
     "scripts/lint-pipefail-readers.test.mjs": [".github/workflows/linux.yml", ".github/workflows/linux.yml:12: head under pipefail: head -1"],
   };
+  const spaced = { file: "rules.test.mjs", failures: [{ actual: ["linux release (x64).yml on.push.paths names a.sh"], expected: [] }] };
+  assert.ok(touches([".github/workflows/linux release (x64).yml"], spaced), "a name with spaces");
+  assert.ok(!touches([".github/workflows/release (x64).yaml"], spaced));
   assert.deepEqual(Object.keys(samples), Object.keys(RULES), "give each listed rule a real finding and the file it is about");
   for (const [file, [path, finding]] of Object.entries(samples)) {
     const seen = (changed) => touches([changed], { file, failures: [{ actual: [finding], expected: [] }] });
     assert.ok(seen(path), `${file}: ${finding}`);
     assert.ok(seen(file), `${file}: the rule itself`);
-    for (const other of ["docs/new.md", `${path}.md`, path.replace("/new", "/renew").replace("linux.yml", "gnu-linux.yml").replace("kani", "nakani")]) assert.ok(!seen(other), `${file}: ${other}`);
+    const name = posix.basename(path);
+    for (const other of [`${path}.md`, `docs/more-${name}`, `docs/${name.slice(1)}`, `docs/${name.slice(0, -1)}`, `docs/${name.split(".")[0]}`]) assert.ok(!seen(other), `${file}: ${other}`);
   }
 });
 
@@ -120,6 +139,7 @@ ${more}`;
 
     assert.equal(await pull(() => put("docs/note", "new\n")), "passes");
     assert.equal(await pull(() => put("docs/note", "new\n"), {}), "fails", "only rules on the list");
+    for (const path of ["package.json", `pnpm-${"lock"}.yaml`, "apps/site/package.json", "scripts/lib/packages.mjs"]) assert.equal(await pull(() => put(path, "{}\n")), "fails", `${path}: main would run with its packages`);
     assert.equal(await pull(() => put("src/d", "bad\n")), "fails", "one more finding");
     assert.equal(await pull(() => put("src/a", "bad\nbad\n")), "fails", "more of it in a file already found");
     assert.equal(await pull(() => put("src/w.yml", "bad, still\n")), "fails", "the same in a file found by its name alone");
