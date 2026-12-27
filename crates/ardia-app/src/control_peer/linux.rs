@@ -31,9 +31,9 @@ pub(crate) fn remembered_executable() -> Option<&'static std::path::Path> {
     OWN_EXECUTABLE.get()?.as_deref()
 }
 
-pub(crate) fn own_executable() -> Option<String> {
+pub(crate) fn own_executable() -> Option<&'static std::path::Path> {
     remember_own_executable();
-    Some(remembered_executable()?.to_str()?.to_owned())
+    remembered_executable()
 }
 
 pub fn launched_from_own_install(own_executable: &str, peer: &str) -> bool {
@@ -200,7 +200,9 @@ fn same_file(running: &std::fs::File, path: &str) -> bool {
 
 fn keyed_by_its_file(path: &str) -> bool {
     !crate::control_peer::acts_for_others(path)
-        && !own_executable().is_some_and(|own| launched_from_own_install(&own, path))
+        && !own_executable()
+            .and_then(std::path::Path::to_str)
+            .is_some_and(|own| launched_from_own_install(own, path))
 }
 
 const RUNNER_FOLDERS: &[&str] = &[

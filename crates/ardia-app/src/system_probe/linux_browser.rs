@@ -3,9 +3,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::linux_update_kind::{MARKER_NAME, PackageManager, read_marker};
-use crate::platform::linux_login::{
-    autostart_fs::read_desktop_entry, is_executable_file, parse_exec,
-};
+use crate::platform::linux_login::{autostart_fs::read_desktop_entry, parse_exec};
 
 pub(super) fn installed() -> Option<PathBuf> {
     let Some(home) = data_home(
@@ -22,18 +20,29 @@ pub(super) fn installed() -> Option<PathBuf> {
         warn_about_search_paths();
         return None;
     };
-    let exe = PathBuf::from(crate::control_peer::own_executable()?);
-    let launch = crate::platform::relaunch::program(&exe)?;
+    let exe = crate::control_peer::own_executable()?;
+    let launch = crate::platform::relaunch::program(exe)?;
     if !matches_installation(
         Some(&home),
         std::env::split_paths(&dirs),
         &path,
-        &exe,
+        exe,
         &launch,
     ) {
         return None;
     }
-    let tool = std::env::split_paths(&path)
+    xdg_settings(&path)
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
+        && std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).is_ok_and(|file| unsafe {
+            libc::faccessat(libc::AT_FDCWD, file.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0
+        })
+}
+
+fn xdg_settings(path: &OsStr) -> Option<PathBuf> {
+    let tool = std::env::split_paths(path)
         .map(|dir| dir.join("xdg-settings"))
         .find(|candidate| is_executable_file(candidate))?;
     if !tool.is_absolute() {
@@ -330,7 +339,6 @@ mod tests {
         let base = root.path().canonicalize().unwrap();
         let exe = base.join("ardia");
         executable(&exe, "");
-        executable(&base.join("xdg-settings"), "");
         fs::create_dir(base.join("applications")).unwrap();
         fs::write(base.join("applications/ardia.desktop"), entry("ardia")).unwrap();
         let eligible = |dirs: &[PathBuf]| {
@@ -353,6 +361,63 @@ mod tests {
             );
             assert!(eligible(&[base.clone(), ambiguous]));
         }
+    }
+
+    #[test]
+    fn a_desktop_alias_can_point_into_a_non_utf8_package_prefix() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let prefix = base.join(OsStr::from_bytes(b"prefix-\xff"));
+        let launch = crate::platform::ardia_launcher::fixtures::runtime(&prefix);
+        let browser = launch.with_file_name("ardia");
+        fs::create_dir(prefix.join("bin")).unwrap();
+        symlink("../lib/ardia/ardia-launch", prefix.join("bin/ardia")).unwrap();
+        assert_eq!(
+            crate::platform::ardia_launcher::installed_launcher(&browser).as_ref(),
+            Some(&launch)
+        );
+        symlink(&prefix, base.join("alias")).unwrap();
+        fs::create_dir(base.join("applications")).unwrap();
+        let command = base.join("alias/bin/ardia");
+        fs::write(
+            base.join("applications/ardia.desktop"),
+            entry(command.to_str().unwrap()),
+        )
+        .unwrap();
+        assert!(matches_installation(
+            Some(&base),
+            std::iter::empty(),
+            OsStr::new(""),
+            &browser,
+            &launch
+        ));
+    }
+
+    #[test]
+    fn lookup_skips_a_helper_that_only_others_can_execute() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        fs::create_dir(&first).unwrap();
+        let earlier = first.join("xdg-settings");
+        let later = root.path().join("xdg-settings");
+        executable(&earlier, "#!/bin/sh\nexit 0\n");
+        executable(&later, "#!/bin/sh\nexit 0\n");
+        fs::set_permissions(&earlier, fs::Permissions::from_mode(0o641)).unwrap();
+        let path = std::env::join_paths([first.as_path(), root.path()]).unwrap();
+        let selected = match crate::spawn::spawn(&mut std::process::Command::new(&earlier)) {
+            Ok(mut child) => {
+                assert!(child.wait().unwrap().success());
+                earlier
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+                later
+            }
+        };
+        assert_eq!(xdg_settings(&path).as_ref(), Some(&selected));
+        assert_eq!(program("xdg-settings", &path), Some(selected));
     }
 
     #[test]
@@ -491,7 +556,6 @@ mod tests {
             fs::create_dir_all(dir.join("applications")).unwrap();
             executable(&dir.join("ardia"), "");
         }
-        executable(&system.join("xdg-settings"), "");
         let running = system.join("ardia");
         let matches = |paths: &[&Path]| {
             matches_installation(
@@ -594,7 +658,6 @@ mod tests {
                     &exe,
                 )
             };
-            executable(&later.join("xdg-settings"), "");
             assert!(eligible());
             for dir in ["sub", "a/b", "linked", ".hidden"] {
                 let folder = apps.join(dir);
@@ -632,7 +695,6 @@ mod tests {
         fs::create_dir(store.join("bin")).unwrap();
         let wrapper = store.join("bin/ardia");
         executable(&wrapper, packaged_stub());
-        executable(&store.join("bin/xdg-settings"), "");
         let register = |dir: &Path, target: &Path| {
             fs::create_dir_all(dir.join("applications")).unwrap();
             fs::write(
@@ -681,7 +743,7 @@ mod tests {
         let launcher = exe.with_file_name("ardia-launch");
         let wrapper = prefix.join("bin/ardia");
         let image = prefix.join("Ardia 100%.AppImage");
-        for path in [&exe, &launcher, &image, &prefix.join("bin/xdg-settings")] {
+        for path in [&exe, &launcher, &image] {
             executable(path, "");
         }
         let matches = |target: &Path, command: &Path| {

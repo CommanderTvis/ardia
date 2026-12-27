@@ -115,9 +115,7 @@ pub fn browser_launcher(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
         .filter_map(|dir| shadowed(dir, name))
         .find_map(|path| super::ardia_launcher::launch_script(&path))
         .or_else(|| {
-            super::ardia_launcher::installed_launcher(Path::new(
-                &crate::control_peer::own_executable()?,
-            ))
+            super::ardia_launcher::installed_launcher(crate::control_peer::own_executable()?)
         })
 }
 

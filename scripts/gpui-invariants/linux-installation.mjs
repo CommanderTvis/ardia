@@ -12,6 +12,7 @@ test("only the XDG write gets extra time for MIME repairs (#18564)", () => {
 
 test("Linux keeps the startup path lossless for the updater (#18112)", () => {
   const source = production(read(`${app}/control_peer/linux.rs`));
+  assert.match(source, /fn own_executable\(\) -> Option<&'static (?:std::path::)?Path>/);
   assert.match(source, /OWN_EXECUTABLE: .*OnceLock<Option<(?:std::path::)?PathBuf>>/);
 });
 

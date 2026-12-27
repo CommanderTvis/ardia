@@ -31,6 +31,6 @@ Ardia declines a registration after an empty component in `XDG_DATA_DIRS` (#1854
 
 For bare names in `Exec` and `TryExec`, lookup stops at the first empty or relative `PATH` component before the match (#18548). A different caller could find a different executable there. Ardia logs search path guidance once per process without including directory names.
 
-Outside Flatpak, Ardia looks up `xdg-settings` on its own `PATH` before each check or write (#18548). It skips directories without an executable `xdg-settings` and runs the first match only if its path is absolute. This check covers only `xdg-settings`. The separate `xdg-mime` and link router queries and commands run by the script still use the inherited `PATH`.
+Outside Flatpak, Ardia looks up `xdg-settings` on its own `PATH` before each check or write (#18548). It skips files the current user cannot execute and runs the first usable match only if its path is absolute. This check covers only `xdg-settings`. The separate `xdg-mime` and link router queries and commands run by the script still use the inherited `PATH`.
 
 When a direct entry is missing, generic `xdg-open` searches non-hidden subdirectories before moving to the next XDG data directory (#18548). Ardia declines a later registration if an earlier folder contains a nested `ardia.desktop` or the search cannot finish within 32 directory levels and 8,192 entries. The limits bound work on the probe thread even when directory symlinks form a loop.
