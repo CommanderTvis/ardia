@@ -45,9 +45,9 @@ impl<'a> Ids<'a> {
         value.get(field).and_then(Value::as_str)
     }
 
-    fn address_of(&self, key: &str) -> Option<String> {
+    pub(super) fn address_of(&self, key: &str) -> Option<String> {
         let page = self.arrives_with(&[PIN_TAB], key, "u");
-        let is_in_folder = self.arrives_with(&[PIN_TAB], key, "g").is_some();
+        let is_in_folder = !self.folders_around(key).is_empty();
         let saved = self.records.record(&format!("{PIN_HOME}{key}"));
         let saved = synced_home(saved.map(|record| &record.v)).filter(|_| is_in_folder);
         saved.or_else(|| page.map(|page| app_new_tab_address(page.to_owned())))
@@ -65,11 +65,21 @@ impl<'a> Ids<'a> {
             && !self.is_at(key, held.pin_home())
     }
 
+    pub(super) fn name_of(&self, folder: &str) -> Option<&str> {
+        let is_nested = self.chain_from(Some(folder)).len() > 1;
+        let order = if is_nested {
+            [PIN_NEST_GROUP, PIN_GROUP]
+        } else {
+            [PIN_GROUP, PIN_NEST_GROUP]
+        };
+        self.arrives_with(&order, folder, "n")
+    }
+
     fn is_another_folder(&self, s: &BrowserState, held: &TabGroup, key: &str) -> bool {
         let folders = [PIN_GROUP, PIN_NEST_GROUP];
         held.pin_key() != key
             && !self.was_removed(&folders, held.pin_key())
-            && self.arrives_with(&folders, key, "n") != Some(held.name.as_str())
+            && self.name_of(key) != Some(held.name.as_str())
             && !self.shares_a_page(s, held, key)
     }
 

@@ -262,7 +262,7 @@ enum Held {
     NeverSynced,
 }
 
-fn synced(s: &BrowserState, records: &[(String, Value)], changed: &[String]) -> BrowserState {
+fn scope_of(records: &[(String, Value)]) -> ScopeState {
     let mut scope = ScopeState::default();
     for (key, v) in records {
         let record = SyncRecord {
@@ -271,7 +271,15 @@ fn synced(s: &BrowserState, records: &[(String, Value)], changed: &[String]) -> 
             o: ("other".into(), 2),
         };
         scope.records.insert(key.clone(), record);
+        if key.starts_with(PIN_HOME) {
+            scope.base.insert(key.clone(), v.to_string());
+        }
     }
+    scope
+}
+
+fn synced(s: &BrowserState, records: &[(String, Value)], changed: &[String]) -> BrowserState {
+    let scope = scope_of(records);
     let held = || false;
     let records = ApplyRecords::new(&scope, 2, 0, true, &held);
     let visible = scope.visible("pin");
@@ -583,31 +591,32 @@ fn a_page_counts_for_the_folder_it_is_shown_in_not_for_one_its_nested_record_lea
 }
 
 #[test]
-fn for_every_small_tree_of_folders_a_page_counts_for_exactly_the_folders_it_is_shown_in() {
+fn for_every_small_tree_of_folders_place_name_and_address_are_those_sync_shows() {
     const FOLDERS: [&str; 3] = ["a", "b", "c"];
     const PLACES: [&str; 4] = ["a", "b", "c", "removed"];
     let m = mac("pc-trees");
     open_win(&m.store, &default_profile(), Some(OTHER));
     let s = (*m.store.snapshot()).clone();
-    let mut checked = 0;
-    for n in 0..5_usize.pow(3) * 4 * 5 {
+    let mut names = 0;
+    for n in 0..5_usize.pow(3) * 4 * 5 * 2 {
         let [first, second, third] = [n % 5, n / 5 % 5, n / 25 % 5];
-        let (outer, inner) = (PLACES[n / 125 % 4], PLACES.get(n / 500));
+        let (outer, inner) = (PLACES[n / 125 % 4], PLACES.get(n / 500 % 5));
+        let has_both_records = n / 2500 == 1;
         let mut records = Vec::new();
         for (name, parent) in FOLDERS.iter().zip([first, second, third]) {
-            records.push(match PLACES.get(parent) {
-                Some(parent) => (
-                    format!("{PIN_NEST_GROUP}{name}"),
-                    json!({"n": name, "p": parent, "pos": "a1"}),
-                ),
-                None => (
-                    format!("{PIN_GROUP}{name}"),
-                    json!({"n": name, "pos": "a1"}),
-                ),
-            });
+            let parent = PLACES.get(parent);
+            if parent.is_none() || has_both_records {
+                let top = json!({"n": format!("{name} at the top"), "pos": "a1"});
+                records.push((format!("{PIN_GROUP}{name}"), top));
+            }
+            if parent.is_some() || has_both_records {
+                let inside = json!({"n": format!("{name} inside"), "p": parent, "pos": "a1"});
+                records.push((format!("{PIN_NEST_GROUP}{name}"), inside));
+            }
         }
         let page = json!({"u": DOCS, "ti": "Docs", "pos": "a0", "g": outer});
         records.push((format!("{PIN_TAB}page"), page));
+        records.push((format!("{PIN_HOME}page"), json!(CHANGED)));
         if let Some(inner) = inner {
             let member = json!({"g": inner, "pos": "a0"});
             records.push((format!("{PIN_NEST_TAB}page"), member));
@@ -619,20 +628,29 @@ fn for_every_small_tree_of_folders_a_page_counts_for_exactly_the_folders_it_is_s
         for g in after.groups.values().filter(holds) {
             let mut at = Some(g);
             while let Some(g) = at {
-                shown.insert(g.name.as_str());
+                shown.insert(g.pin_key());
                 at = g.parent_id.as_ref().and_then(|p| after.groups.get(p));
             }
         }
-        let scope = ScopeState::default();
+        let scope = scope_of(&records);
         let held = || false;
         let known = ApplyRecords::new(&scope, 2, 0, true, &held);
-        let visible = records.iter().cloned().collect();
+        let visible = scope.visible("pin");
         let ids = Ids::new(&visible, &known);
         let counted: BTreeSet<&str> = ids.folders_around("page").into_iter().collect();
         assert_eq!(counted, shown, "{records:?}");
-        checked += 1;
+        for g in after.groups.values() {
+            assert_eq!(
+                ids.name_of(g.pin_key()),
+                Some(g.name.as_str()),
+                "{records:?}"
+            );
+            names += 1;
+        }
+        let home = after.tabs[&TabId::new("page")].pin_home();
+        assert_eq!(ids.address_of("page").as_deref(), Some(home), "{records:?}");
     }
-    assert_eq!(checked, 2500);
+    assert!(names > 5000, "{names}");
 }
 
 type Records = BTreeMap<String, Value>;
