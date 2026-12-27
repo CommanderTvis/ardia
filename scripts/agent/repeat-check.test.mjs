@@ -199,6 +199,8 @@ test("a card takes only the finished result of its own run, never what a test pr
   const cards = () => spawnSync(process.execPath, [script, "--cards", log, join(scratch, "77"), "Ab3dEf9h"], { encoding: "utf8" }).stdout;
   writeFileSync(log, "repeat before: printed by a test\nrepeat: results Zz\nrepeat after: 0 of 9 runs failed\nrepeat: end of results Zz\nrepeat: NOT PROVEN: with the change, run 1 ran no test\n");
   assert.equal(cards(), "run: the log holds no complete result, so there is no text for a card\n");
+  writeFileSync(log, "repeat: results Ab3dEf9h\nrepeat before: Without the change\nrepeat after: With the change\n");
+  assert.match(cards(), /no complete result/, "a log cut short has no end mark");
   assert.ok(!existsSync(join(scratch, "77.before.txt")));
   writeFileSync(log, "repeat before: printed by a test\nrepeat: results Ab3dEf9h\nrepeat before: Without the change\nrepeat before: \nrepeat before:   3x lost\nrepeat after: With the change\nrepeat after: PROVEN: x\nrepeat: end of results Ab3dEf9h\n");
   assert.equal(cards(), ["before", "after"].map((side) => `run: result as text in ${join(scratch, `77.${side}.txt`)}\n`).join(""));
@@ -240,6 +242,9 @@ test("only the same tests from one test program are compared", () => {
   assert.match(notTheSame(ran(lib, ["calm"]), ran(lib, ["calm", "race"])), /^without the change this didn't run: race\./);
   assert.match(notTheSame(ran(lib, ["race"]), [...ran(lib, ["race"]), ...ran("/t/other-0123456789abcdef", ["race"])]), /^more than one test program ran \(demo, other\)/);
   assert.match(notTheSame([run({ ended: false, why: "ran out of time (120 s)" })], ran(lib, ["race"])), /^without the change it never ran to its end/);
+  assert.equal(notTheSame(ran(lib, ["race"], "SyntaxError: Unexpected token in JSON"), ran(lib, ["race"])), "", "a named test may fail while it parses something");
+  const many = Array.from({ length: 50_000 }, (_, i) => `test_${i}`);
+  assert.equal(notTheSame(ran(lib, many), ran(lib, many)), "");
   assert.match(notTheSame(ran(lib, ["race"]), [run({}), run({ tests: ["race"] })]), /^its output doesn't name the tests that ran/);
   assert.match(notTheSame(ran(lib, ["race"]), [...ran(lib, ["race"]), run({ tests: ["calm"] })]), /^with the change, not every run had the same tests: race$/);
   assert.match(notTheSame([...ran(lib, ["calm", "race"], "x"), run({ tests: ["calm"] })], ran(lib, ["calm", "race"])), /^without the change, not every run had the same tests: race$/);
@@ -250,6 +255,7 @@ test("the tests that ran are read from Rust, Node and Python output, and skipped
   const tests = (output, command) => read(output, { command }).tests;
   assert.deepEqual(tests("running 4 tests\ntest a::two ... FAILED\ntest a::one ... ok\ntest b - should panic ... ok\ntest c ... ignored\n"), ["a::one", "a::two", "b"]);
   assert.deepEqual(tests("✖ race: it's late (3.5ms)\n  ✔ inner (1ms)\n✔ later (1ms) # SKIP\nℹ tests 2\n✖ failing tests:\n✖ race: it's late (3.5ms)\n"), ["inner", "race: it's late"]);
+  assert.deepEqual(tests("▶ a\n  ✖ race (1ms)\n  ▶ deep\n    ✔ race (1ms)\n  ✔ deep (1ms)\n✖ a (2ms)\n▶ b\n  ✔ race (1ms)\n✔ b (1ms)\n✔ race (1ms)\n✔ race (1ms)\nℹ tests 5\n✖ failing tests:\n✖ race (1ms)\n"), ["a", "a > deep", "a > deep > race", "a > race", "b", "b > race", "race", "race (2)"]);
   assert.deepEqual(tests("test_a (m.C.test_a) ... ok\r\ntest_b (m.C.test_b)\r\nSays more ... FAIL\r\ntest_c (m.C.test_c) ... skipped 'no'\r\nRan 3 tests in 0.1s\r\n"), ["test_a (m.C.test_a)", "test_b (m.C.test_b)"]);
   assert.deepEqual(tests("a.py::test_a PASSED [ 50%]\na.py::test_b SKIPPED [100%]\n=== 1 passed, 1 skipped in 0.01s ===\n"), ["a.py::test_a"]);
   assert.deepEqual(tests("a b.py::test_a[hello world] PASSED [ 33%]\na b.py::test_a[it PASSED twice] FAILED [ 66%]\na b.py::test_c SKIPPED (not now) [100%]\nFAILED a b.py::test_a[it PASSED twice] - assert 0\n"), ["a b.py::test_a[hello world]", "a b.py::test_a[it PASSED twice]"]);
@@ -265,6 +271,9 @@ test("a test that is skipped, renamed or gone with the change is never proof", (
   const compare = (after, words = []) => check(checkout("old", "new", sides(BROKEN, after)), [6, 1, 0], ["node", "--test", ...words, "case.test.mjs"]).said;
   assert.match(compare('test("race", () => {});'), /PROVEN: 6 of 6 runs failed without the change, 0 of 6 with it/);
   assert.match(compare('test("race", { skip: true }, () => {});'), /NOT PROVEN: with the change, the command ran no test/);
+  const suites = (first) => `describe("a", () => { ${first} }); describe("b", () => { test("race", () => {}); });`;
+  const gone = check(checkout("old", "new", { "case.test.mjs": sides(suites(BROKEN), suites("")) ["case.test.mjs"].replace("import test from", "import test, { describe } from") }), [6, 1, 0], ["node", "--test", "case.test.mjs"]).said;
+  assert.match(gone, /repeat before: 6 of 6 runs failed[\s\S]*NOT PROVEN: with the change this didn't run: a > race$/m);
   assert.match(compare('test("other", () => {});'), /NOT PROVEN: without the change this didn't run: other/);
   assert.match(compare('test("race", () => {});', ["--test-reporter=tap"]), /NOT PROVEN: its output doesn't name the tests that ran/);
   const later = compare('if (run === 0) test("race", () => {}); else test("race", { skip: true }, () => {});');
@@ -279,6 +288,8 @@ test("Python counts as proof only when its output names the tests", () => {
   const { status, said } = check(checkout("old", "new", files), [6, 3, 0], [python, "-m", "unittest", "-v", "case_test"]);
   assert.equal(status, 0, said);
   assert.match(said, /repeat before: {3}6x AssertionError: True is not false/);
+  const setup = { "case_test.py": 'import unittest\nold = "old" in open("state.mjs").read()\nclass T(unittest.TestCase):\n    def setUp(self):\n        __import__("no_such_module" if old else "json")\n    def test_race(self):\n        pass\n' };
+  assert.match(check(checkout("old", "new", setup), [6, 3, 0], [python, "-m", "unittest", "-v", "case_test"]).said, /NOT PROVEN: without the change the code doesn't load: ModuleNotFoundError: No module named 'no_such_module'/);
 });
 
 test("output of many megabytes is read to its end", () => {

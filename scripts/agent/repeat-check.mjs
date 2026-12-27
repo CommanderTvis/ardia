@@ -17,7 +17,8 @@ const LUCK_ALLOWED = 0.05;
 const ROUNDING = 1e-12;
 const CANT_START = [126, 127];
 const WHOLE_COMMAND = "the command itself";
-const NEVER_LOADED = /^(SyntaxError|ImportError|ModuleNotFoundError|IndentationError)\b|ERR_MODULE_NOT_FOUND|Cannot find module/;
+const NEVER_LOADED = /^(SyntaxError|IndentationError)\b/;
+const MODULE_MISSING = /^(ImportError|ModuleNotFoundError)\b|ERR_MODULE_NOT_FOUND|Cannot find module/;
 
 export function cargoTest(command) {
   let at = command[0] === "env" ? 1 : 0;
@@ -36,8 +37,9 @@ export function cargoTest(command) {
 const isFile = (name) => /\.[cm]?[jt]s$/.test(name);
 
 export function reader(command = []) {
-  const ran = new Set();
-  const tail = [];
+  const ran = new Map();
+  const [suites, tail] = [[], []];
+  let summarised = false;
   let framework = command.includes("--test") && command.some((word) => /(^|[\\/])node(\.exe)?$/i.test(word));
   let [none, panicked, panic, error, last] = [false, false, "", "", ""];
   const line = (raw) => {
@@ -45,13 +47,17 @@ export function reader(command = []) {
     tail.push(text.slice(0, 1000));
     if (tail.length > LINES_SHOWN) tail.shift();
     const [, rust, ignored] = text.match(/^test (.+?)(?: - should panic)? \.\.\. ?(ignored)?/) ?? [];
-    const [, mark, node, note] = text.match(/^\s*([✔✖﹣]) (.+?) \([\d.]+ms\)(.*)$/) ?? [];
+    summarised ||= text === "✖ failing tests:";
+    const [, before, suite] = text.match(/^((?: {2})*)▶ (.+?)(?: \([\d.]+ms\))?$/) ?? [];
+    if (suite) suites.splice(before.length / 2, Infinity, suite);
+    const [, indent, mark, leaf, note] = (!summarised && text.match(/^(\s*)([✔✖﹣]) (.+?) \([\d.]+ms\)(.*)$/)) || [];
+    const node = leaf && [...suites.slice(0, indent.length / 2), leaf].join(" > ");
     const [, skipped] = text.match(/ \.\.\. ?(skipped)?/) ?? [];
     const unittest = text.includes(" ... ") && (text.match(/^\w+ \([\w.]+\)/)?.[0] ?? last.match(/^\w+ \([\w.]+\)$/)?.[0]);
     const [, pytest, outcome] = text.match(/^(.+?::.+?) (PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED)(?: \(.*\))?(?: +\[ *\d+%\])?$/) ?? [];
     const name = rust ?? node ?? (unittest || pytest);
     if (name && (ignored || mark === "﹣" || note?.includes("# SKIP") || (unittest && skipped) || outcome === "SKIPPED")) none = true;
-    else if (name) ran.add(name);
+    else if (name) ran.set(name, (ran.get(name) ?? 0) + 1);
     framework ||= /^running \d+ tests?$|^Ran \d+ tests? in |^TAP version \d+$|^ℹ tests \d+$|^=+ .*\b(passed|failed|errors?|no tests ran)\b.* in [\d.]+s/.test(text);
     none ||= /^running 0 tests$|^(ℹ|#) tests 0$|^Ran 0 tests in |^=+ (no tests ran|\d+ deselected) in /.test(text);
     if (panicked) panic ||= text.trim();
@@ -60,7 +66,7 @@ export function reader(command = []) {
     if (text.trim()) last = text.trim();
   };
   const result = (failed) => {
-    const names = [...ran].sort();
+    const names = [...ran].flatMap(([name, times]) => Array.from({ length: times }, (_, i) => (i ? `${name} (${i + 1})` : name))).sort();
     const unmatched = !failed && command.some((word) => word.startsWith("--test-name-pattern")) && names.every(isFile);
     return { why: panic || error || last, tail, none: (none && !names.length) || (names.length > 0 && unmatched), tests: names.length ? names : framework ? null : [WHOLE_COMMAND] };
   };
@@ -89,15 +95,19 @@ export function notTheSame(before, after) {
   });
   if ([...old, ...now].some(({ ended, tests }) => ended && !tests)) return "its output doesn't name the tests that ran, so the two sides can't be compared. Python's unittest and pytest need -v, Node its spec reporter, and Rust no -q";
   const wanted = now.find(({ tests }) => tests)?.tests ?? [];
-  const missing = (from, there) => from.filter((name) => !new Set(there).has(name)).slice(0, 3).join(", ");
-  const others = (runs) => [...new Set(runs.map(({ tests }) => tests))].filter((tests) => tests && tests !== wanted);
-  for (const tests of others(now)) if (missing(wanted, tests) || missing(tests, wanted)) return `with the change, not every run had the same tests: ${missing(wanted, tests) || missing(tests, wanted)}`;
-  const seen = others(old).flat();
+  const missing = (from, there) => {
+    const known = new Set(there);
+    return from.filter((name) => !known.has(name)).slice(0, 3).join(", ");
+  };
+  const kinds = (runs) => [...new Set(runs.map(({ tests }) => tests))].filter(Boolean);
+  for (const tests of kinds(now)) if (missing(wanted, tests) || missing(tests, wanted)) return `with the change, not every run had the same tests: ${missing(wanted, tests) || missing(tests, wanted)}`;
+  const seen = kinds(old).flat();
   if (!seen.length) return "without the change it never ran to its end, so nobody can tell which tests ran";
   if (missing(wanted, seen)) return `without the change this didn't run: ${missing(wanted, seen)}. A failure to load, or a test that isn't there, is no failing test`;
   if (missing(seen, wanted)) return `with the change this didn't run: ${missing(seen, wanted)}`;
-  for (const tests of others(old.filter(({ why }) => !why))) if (missing(wanted, tests)) return `without the change, not every run had the same tests: ${missing(wanted, tests)}`;
-  const loading = wanted.every((name) => name === WHOLE_COMMAND || isFile(name)) && old.find(({ why }) => NEVER_LOADED.test(why));
+  for (const tests of kinds(old.filter(({ why }) => !why))) if (missing(wanted, tests)) return `without the change, not every run had the same tests: ${missing(wanted, tests)}`;
+  const unnamed = wanted.every((name) => name === WHOLE_COMMAND || isFile(name));
+  const loading = old.find(({ why }) => MODULE_MISSING.test(why) || (unnamed && NEVER_LOADED.test(why)));
   return loading ? `without the change the code doesn't load: ${loading.why}` : "";
 }
 
@@ -280,8 +290,8 @@ async function main([folder, runs, atOnce, busy, ...command]) {
 }
 
 function cards(log, prefix, token) {
-  const text = readFileSync(log, "utf8").split(`repeat: results ${token}\n`)[1]?.split(`repeat: end of results ${token}\n`)[0] ?? "";
-  if (!text) console.log("run: the log holds no complete result, so there is no text for a card");
+  const [text, ...finished] = readFileSync(log, "utf8").split(`repeat: results ${token}\n`)[1]?.split(`repeat: end of results ${token}\n`) ?? [];
+  if (!finished.length) return console.log("run: the log holds no complete result, so there is no text for a card");
   for (const name of ["before", "after", "now"]) {
     const lines = [...text.matchAll(new RegExp(`^repeat ${name}: ?(.*)$`, "gm"))].map(([, line]) => `${line.trimEnd()}\n`);
     if (!lines.length) continue;
