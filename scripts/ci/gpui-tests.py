@@ -134,6 +134,18 @@ MACOS_HEADLESS_HARNESSES = frozenset({
     ("gpui_macos", "question_keeps_keyboard"),
     ("gpui_macos", "window_zoom"),
 })
+MACOS_READS_GPU_PIXELS = (
+    "ardia-app/integration/platform::toast_icons::",
+    "ardia-app/ardia_app/platform::power_up::",
+    "gpui_apple/",
+    "gpui_macos/",
+)
+MACOS_READS_GPU_PIXELS_HARNESSES = frozenset({("ardia-ui", "shots")})
+MACOS_ENDS_WEBKIT_HARNESSES = frozenset({("ardia-app", "webkit_exit_teardown")})
+GPU_HANG = "kIOGPUCommandBufferCallbackErrorHang"
+GPU_RESET_REPORTS = Path("/Library/Logs/DiagnosticReports")
+GPU_RESET_FACTS = ("Date/Time:", "Application:", "Path:")
+GPU_RESET_WAIT = 5
 MACOS_OWN_LANE_HARNESSES = frozenset({("ardia-app", "webkit_native"), ("ardia-app", "webkit_tab_stores")})
 MACOS_SCALE_PARTS = ("owner", "auto-hiding-sidebar", "tabs-on-top")
 MACOS_WEBKIT_NATIVE_PARTS = ("videos", "framed-videos", "last", "pages")
@@ -1907,6 +1919,24 @@ def tracked_child(command, label, **options):
                 RUNNING.pop(process, None)
 
 
+def read_as_root(*command):
+    return subprocess.run(
+        ["sudo", "-n", *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ).stdout.decode(errors="replace")
+
+
+def gpu_resets(wait=GPU_RESET_WAIT):
+    deadline = time.monotonic() + wait
+    recent = ("find", GPU_RESET_REPORTS, "-name", "*.gpuRestart", "-mmin", "-2")
+    while not (reports := read_as_root(*recent).splitlines()) and time.monotonic() < deadline:
+        time.sleep(SIGNAL_CHECK_SECONDS)
+    told = []
+    for path in sorted(reports):
+        rows = [line for line in read_as_root("cat", path).splitlines() if line.startswith(GPU_RESET_FACTS)]
+        told.append("\n".join([f"GPU reset {Path(path).name}", *(rows or ["unreadable"])]))
+    return "\n".join(told) or f"macOS wrote no GPU reset report within {wait} s"
+
+
 def run_logged(command, *, cwd, env, timeout, label, capture_output=True, cancelled=None):
     limit = bounded(timeout, label)
     print(f"==> start {label}", flush=True)
@@ -1939,7 +1969,10 @@ def run_logged(command, *, cwd, env, timeout, label, capture_output=True, cancel
             raise
         if log is None:
             return code, ""
-        return code, read_log(log)
+        output = read_log(log)
+        if code and GPU_HANG in output and sys.platform == "darwin":
+            output += f"\n{gpu_resets()}\n"
+        return code, output
 
 
 DID_NOTHING = re.compile(r"^(?:[\w-]+: )?(?:skipped\b|skipping\b|[\w-]+ rendered nothing\b).*$", re.MULTILINE)
@@ -2645,7 +2678,8 @@ def harness_job(executables, pair, *, note=None, **options):
 
     def run():
         try:
-            return run_harness_binary(*executables[pair], capture_output=True, **options)
+            with SHARED_GPU.turn(pair, options.get("cancelled")):
+                return run_harness_binary(*executables[pair], capture_output=True, **options)
         except TestFailed as error:
             if note is None:
                 raise
@@ -2712,6 +2746,7 @@ class LibtestJob:
         self.race = race
         self.waits = not race and len(names) == 1 and names[0].startswith(LIBTEST_WAITING_TESTS)
         self.weight = sum(libtest_test_weight(name, package) for name in names) if weight is None else weight
+        self.reads_gpu = any(self.identity(name).startswith(MACOS_READS_GPU_PIXELS) for name in names)
 
     def identity(self, name):
         return f"{self.package}/{self.target}/{name}"
@@ -2963,6 +2998,61 @@ def run_libtest_job(job, *, cancelled=None):
     )
 
 
+class SharedGpu:
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.readers = self.enders = 0
+
+    def start_reading(self):
+        with self.changed:
+            if self.enders:
+                return False
+            self.readers += 1
+            return True
+
+    def stop_reading(self):
+        with self.changed:
+            self.readers -= 1
+            self.changed.notify_all()
+
+    def wait_until(self, ready, label, cancelled):
+        if not ready():
+            print(f"==> {label} waits for the GPU", flush=True)
+        while not ready():
+            if cancelled is not None and cancelled.is_set():
+                raise TestStopped(f"{label} was stopped")
+            self.changed.wait(timeout=SIGNAL_CHECK_SECONDS)
+
+    @contextmanager
+    def turn(self, pair, cancelled=None):
+        label = "harness " + "/".join(pair)
+        if pair in MACOS_ENDS_WEBKIT_HARNESSES:
+            with self.changed:
+                self.enders += 1
+                self.changed.notify_all()
+            try:
+                with self.changed:
+                    self.wait_until(lambda: not self.readers, label, cancelled)
+                yield
+            finally:
+                with self.changed:
+                    self.enders -= 1
+                    self.changed.notify_all()
+        elif pair in MACOS_READS_GPU_PIXELS_HARNESSES:
+            with self.changed:
+                self.wait_until(lambda: not self.enders, label, cancelled)
+                self.readers += 1
+            try:
+                yield
+            finally:
+                self.stop_reading()
+        else:
+            yield
+
+
+SHARED_GPU = SharedGpu()
+
+
 class LibtestQueue:
     def __init__(self, race_limit, race_first=True, cancelled=None, waiting_lanes=0, note=None):
         self.ready = threading.Condition()
@@ -2994,7 +3084,9 @@ class LibtestQueue:
                 elif self.waiting_lanes:
                     candidates.sort(key=lambda entry: entry[1].waits)
                 for index, job in candidates:
-                    if not job.race or self.running_races < self.race_limit:
+                    if (not job.race or self.running_races < self.race_limit) and (
+                        not job.reads_gpu or SHARED_GPU.start_reading()
+                    ):
                         self.running_races += job.race
                         return self.pending.pop(index)
                 self.ready.wait(timeout=SIGNAL_CHECK_SECONDS)
@@ -3031,6 +3123,8 @@ class LibtestQueue:
                 with self.ready:
                     self.passed.update(names)
             finally:
+                if job.reads_gpu:
+                    SHARED_GPU.stop_reading()
                 with self.ready:
                     self.running_races -= job.race
                     self.done += 1

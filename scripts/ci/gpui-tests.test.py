@@ -3922,6 +3922,91 @@ class RunnerTest(unittest.TestCase):
                     self.assertEqual(gpui.run_lanes([[lambda: "", harness]], beside=beside, reserved=1), {"a", "b"})
             self.assertFalse(overlap.broken)
 
+    def test_pixel_readers_and_the_harness_that_ends_webkit_never_share_the_gpu(self):
+        ender, shots = next(iter(gpui.MACOS_ENDS_WEBKIT_HARNESSES)), next(iter(gpui.MACOS_READS_GPU_PIXELS_HARNESSES))
+        toast = "platform::toast_icons::case_"
+        for early in (True, False):
+            gpu, seen, lock, busy = gpui.SharedGpu(), [], threading.Lock(), threading.Event()
+
+            @contextlib.contextmanager
+            def using(kind):
+                with lock:
+                    seen.append((kind, +1))
+                busy.wait(0.01)
+                yield
+                with lock:
+                    seen.append((kind, -1))
+
+            def run_job(job):
+                with using("reads" if job.reads_gpu else "other"):
+                    return {job.identity(name) for name in job.names}
+
+            def harness(pair, manifest, **options):
+                kind = {ender: "ends", shots: "reads"}.get((pair, manifest), "other")
+                with using(kind):
+                    return ""
+
+            executables = {pair: pair for pair in (ender, shots, ("ardia-app", "window_layers"))}
+            queue = gpui.LibtestQueue(1)
+            names = [f"{toast}{index}" for index in range(12)] + [f"menu_marks::case_{index}" for index in range(12)]
+            queue.add([gpui.LibtestJob("ardia-app", "integration", Path("app"), gpui.REPO, [name]) for name in names])
+            with patch.object(gpui, "SHARED_GPU", gpu), patch.object(gpui, "run_harness_binary", side_effect=harness):
+                jobs = {pair: gpui.harness_job(executables, pair) for pair in executables}
+                lanes = [[jobs[ender], jobs[("ardia-app", "window_layers")]], [jobs[shots]]]
+                beside = lambda: gpui.run_libtest_jobs(queue, workers=4, race_limit=1, run_job=run_job)
+                passed = gpui.run_lanes(lanes if early else lanes[::-1], beside=beside)
+            self.assertEqual(len(passed), 24)
+            running = gpui.Counter()
+            for kind, change in seen:
+                running[kind] += change
+                self.assertFalse(running["reads"] and running["ends"], seen)
+            self.assertEqual((gpu.readers, gpu.enders), (0, 0))
+            self.assertEqual(gpui.Counter(kind for kind, change in seen if change > 0)["reads"], 13)
+
+    def test_a_waiting_webkit_harness_goes_next_and_stops_with_the_run(self):
+        ender = next(iter(gpui.MACOS_ENDS_WEBKIT_HARNESSES))
+        gpu, cancelled, stopped = gpui.SharedGpu(), threading.Event(), []
+        self.addCleanup(cancelled.set)
+        self.assertTrue(gpu.start_reading())
+
+        def end():
+            try:
+                with gpu.turn(ender, cancelled):
+                    stopped.append("ran")
+            except gpui.TestStopped:
+                stopped.append("stopped")
+
+        for ending in ("stopped", "ran"):
+            thread = threading.Thread(target=end, daemon=True)
+            thread.start()
+            with gpu.changed:
+                self.assertTrue(gpu.changed.wait_for(lambda: gpu.enders, timeout=10))
+            self.assertFalse(gpu.start_reading(), "a new reader would keep the harness waiting")
+            cancelled.set() if ending == "stopped" else gpu.stop_reading()
+            thread.join(timeout=10)
+            self.assertEqual((stopped, gpu.enders), ([ending], 0))
+            stopped.clear()
+            cancelled.clear()
+        self.assertTrue(gpu.start_reading())
+
+    def test_a_gpu_hang_names_the_process_macos_blames(self):
+        report = "Event: GPU Reset\nDate/Time:  Sun Dec 27\nApplication:  \nPath:  /x/com.apple.WebKit.GPU\nVersion: 1\n"
+        calls = []
+
+        def root(*command):
+            calls.append(command[0])
+            return report if command[0] == "cat" else "" if calls.count("find") < 2 else "/logs/Kernel_1.gpuRestart\n"
+
+        hang = [sys.executable, "-c", f"print('{gpui.GPU_HANG}'); raise SystemExit(1)"]
+        options = {"cwd": gpui.REPO, "env": os.environ.copy(), "timeout": 30, "label": "hang"}
+        with patch.object(gpui, "read_as_root", side_effect=root), patch.object(gpui.sys, "platform", "darwin"):
+            code, output = gpui.run_logged(hang, **options)
+        self.assertEqual(code, 1)
+        self.assertIn("GPU reset Kernel_1.gpuRestart\nDate/Time:  Sun Dec 27\nApplication:  \nPath:  /x/com.apple.WebKit.GPU\n", output)
+        self.assertNotIn("Version", output)
+        with patch.object(gpui, "read_as_root", return_value=""):
+            self.assertIn("no GPU reset report", gpui.gpu_resets(wait=0))
+
     def test_a_failed_lane_still_waits_for_the_others_and_reports_every_failure(self):
         def broken():
             raise ValueError("harness one failed")
