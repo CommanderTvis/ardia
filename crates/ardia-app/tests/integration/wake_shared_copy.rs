@@ -171,9 +171,13 @@ fn waking_a_pin_that_sleeps_in_every_window_loads_one_page() {
         for (first, second) in [(PAGE, COPY), (COPY, PAGE)] {
             let pins = Pins::open(as_row, true);
             assert!(pins.with_a_page().is_empty());
+            let engine_tabs = pins.engine.live_tabs().len();
+            pins.loads();
             let outcomes = pins.wake(&[first, second]);
             assert_eq!(outcomes, json!({ first: "loading", second: "already" }));
             assert_eq!(pins.with_a_page(), [first], "row {as_row}");
+            let opened = pins.engine.live_tabs().len() - engine_tabs;
+            assert_eq!((opened, pins.loads()), (1, 0), "row {as_row}");
         }
     }
 }
