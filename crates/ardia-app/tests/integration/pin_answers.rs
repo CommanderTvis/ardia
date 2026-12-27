@@ -609,3 +609,76 @@ fn the_window_that_gave_the_page_up_gets_its_picture() {
         assert!(picture.is_some(), "in view {in_view}");
     }
 }
+
+fn renamed_after(steps: &[Value], renamed: &str) {
+    for in_view in [true, false] {
+        for held in [true, false] {
+            let pins = Pins::open(true);
+            let copy = if in_view {
+                pins.copy_in_view()
+            } else {
+                pins.copy_out_of_view()
+            };
+            if held {
+                pins.hold_the_page();
+            }
+            let mut ops = vec![json!({ "op": "tab.activate", "tab": copy })];
+            ops.extend_from_slice(steps);
+            ops.push(json!({ "op": "tab.rename", "tab": copy, "title": "Post" }));
+            let count = ops.len();
+            let answer = pins.apply(Value::Array(ops));
+            let how = format!("in view {in_view}, held {held}: {answer}");
+            assert_eq!(answer["applied"], count, "{how}");
+            let named = &answer["results"][count - 1]["tabs"];
+            assert_eq!(*named, json!([renamed]), "{how}");
+        }
+    }
+}
+
+#[test]
+fn the_sent_id_means_the_copy_again_once_a_step_moved_the_page_back() {
+    let back = json!({ "op": "tab.move", "tabs": ["$0"], "window": "w-second" });
+    renamed_after(&[back], "pin-b");
+}
+
+#[test]
+fn the_sent_id_means_no_tab_once_the_copy_is_gone() {
+    for in_view in [true, false] {
+        let pins = Pins::open(true);
+        let copy = if in_view {
+            pins.copy_in_view()
+        } else {
+            pins.copy_out_of_view()
+        };
+        pins.hold_the_page();
+        let answer = pins.apply(json!([
+            { "op": "tab.activate", "tab": copy },
+            { "op": "tab.move", "tabs": ["$0"], "after": "plain" },
+            { "op": "tab.rename", "tab": copy, "title": "Post" },
+        ]));
+        assert_eq!(answer["applied"], 2, "{answer}");
+        assert_eq!(answer["error"]["code"], "no_window", "{answer}");
+        let state = pins.app.store().snapshot();
+        assert!(!state.tabs.contains_key(&TabId::new("pin-b")));
+        assert_eq!(state.tabs[&TabId::new("pin-a")].custom_title, None);
+    }
+}
+
+#[test]
+fn the_sent_id_means_the_copy_again_once_a_step_took_the_page_to_a_third_window() {
+    let on = json!({ "op": "tab.move", "tabs": ["$0"], "after": "pin-c" });
+    renamed_after(&[on], "pin-b");
+}
+
+#[test]
+fn the_sent_id_still_means_the_page_after_it_was_unpinned_where_it_is() {
+    let unpin = json!({ "op": "tab.unpin", "tabs": ["$0"] });
+    renamed_after(&[unpin], "pin-a");
+}
+
+#[test]
+fn the_sent_id_means_the_copy_again_once_the_tab_with_the_page_is_closed() {
+    let unpin = json!({ "op": "tab.unpin", "tabs": ["$0"] });
+    let close = json!({ "op": "tab.close", "tabs": ["$0"] });
+    renamed_after(&[unpin, close], "pin-b");
+}

@@ -79,6 +79,7 @@ pub struct OpResult {
     pub icon: Option<Value>,
     pub outcomes: Option<Map<String, Value>>,
     left: Option<TabId>,
+    places: [Option<(WindowId, ProfileId)>; 2],
 }
 
 impl OpResult {
@@ -394,19 +395,24 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
+    fn places(&self, copy: &str, page: &str) -> [Option<(WindowId, ProfileId)>; 2] {
+        let state = self.s();
+        [copy, page].map(|id| {
+            let tab = state.tab(id)?;
+            Some((tab.window_id.clone(), tab.profile_id.clone()))
+        })
+    }
+
     fn brought_over(&self, named: &str) -> TabId {
-        let moves = || {
-            let recent = self.results.iter().rev();
-            recent.filter_map(|r| Some((r.left.as_ref()?.as_str(), r.tabs.as_ref()?.first()?)))
-        };
-        moves()
-            .find(|(left, _)| *left == named)
-            .filter(|(_, page)| {
-                moves()
-                    .find(|(_, p)| p == page)
-                    .is_some_and(|m| m.0 == named)
+        let is_it = |left: &TabId| left.as_str() == named;
+        let mut moves = self.results.iter().rev();
+        moves
+            .find(|result| result.left.as_ref().is_some_and(is_it))
+            .and_then(|result| {
+                let page = result.tabs.as_ref()?.first()?;
+                (self.places(named, page) == result.places).then_some(page)
             })
-            .map_or_else(|| TabId::new(named), |(_, page)| TabId::new(page.as_str()))
+            .map_or_else(|| TabId::new(named), TabId::new)
     }
 
     fn tab_refs(&self, refs: &[String]) -> Done<Vec<TabId>> {
@@ -2387,6 +2393,7 @@ impl<'a> Runner<'a> {
                 }
                 let shown = page_tab_of(&self.s(), &id);
                 Ok(OpResult {
+                    places: self.places(id.as_str(), shown.as_str()),
                     left: (shown != id).then_some(id),
                     ..OpResult::tabs(std::slice::from_ref(&shown))
                 })
