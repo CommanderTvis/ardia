@@ -19,7 +19,8 @@ fn join(groups: &mut groups::Groups, kept: &GroupId, copy: &GroupId) -> Vec<TabI
         let holder = Arc::make_mut(&mut groups[&former]);
         holder.tab_ids.retain(|t| !joining.contains(t));
     }
-    groups.shift_remove(copy);
+    let removed = groups.shift_remove(copy);
+    let token = removed.and_then(|g| g.chromium_group_id().map(str::to_owned));
     for inside in groups.values_mut() {
         if inside.parent_id.as_ref() == Some(copy) {
             Arc::make_mut(inside).parent_id = Some(kept.clone());
@@ -27,6 +28,9 @@ fn join(groups: &mut groups::Groups, kept: &GroupId, copy: &GroupId) -> Vec<TabI
     }
     let folder = Arc::make_mut(&mut groups[kept]);
     folder.tab_ids.extend(joining.iter().cloned());
+    if let Some(token) = token.filter(|_| folder.chromium_group_id().is_none()) {
+        folder.set_chromium_group_id(token);
+    }
     groups::hold_in_ancestors(groups, kept, &joining);
     joining
 }

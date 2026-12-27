@@ -1,6 +1,6 @@
 use crate::common::{World, check_invariants};
 use ardia_state::actions::{Action, GroupPatch, NewTab};
-use ardia_state::groups::ancestors;
+use ardia_state::groups::{GroupColor, ancestors};
 use ardia_state::splits::SplitSide;
 use ardia_state::{GroupId, TabId, WindowId};
 use std::collections::BTreeSet;
@@ -496,4 +496,124 @@ fn a_folder_reopened_among_pins_leaves_the_open_one_alone() {
             "closed in {from}"
         );
     }
+}
+
+fn update(scene: &mut Scene, group: GroupId, patch: GroupPatch) {
+    scene.w.act(Action::UpdateGroup { group, patch });
+}
+
+fn split_off(scene: &mut Scene, name: &str, window: usize) {
+    let tab = page(scene, name, window);
+    scene.w.act(Action::ActivateTab { tab });
+    let (tab, anchor) = (page(scene, name, window), page(scene, "last", window));
+    scene.w.act(Action::DropIntoSplit {
+        tab,
+        anchor,
+        side: SplitSide::Left,
+    });
+}
+
+fn end_the_split(scene: &mut Scene) {
+    let mut splits = scene.w.state.splits.keys();
+    let split = splits.next().expect("a split").clone();
+    scene.w.act(Action::Unsplit { split });
+    check_invariants(&scene.w.state);
+}
+
+#[test]
+fn a_folder_keeps_the_name_and_color_it_got_while_its_pages_were_away() {
+    for from in [0, 1] {
+        for in_split in [false, true] {
+            let mut scene = Scene::new(false, None);
+            scene.keep_a_new_tab_page_in(OUTER, 1 - from);
+            for name in ["one", "two"] {
+                if in_split {
+                    split_off(&mut scene, name, from);
+                } else {
+                    let tabs = vec![page(&scene, name, from)];
+                    scene.w.act(Action::CloseTabs {
+                        tabs,
+                        last_closes_window: false,
+                    });
+                }
+            }
+            let group = scene.named(OUTER, 1 - from);
+            let renamed = GroupPatch {
+                name: Some("Renamed".into()),
+                icon: Some(Some("star".into())),
+                color: Some(Some(GroupColor::Red)),
+                ..GroupPatch::default()
+            };
+            update(&mut scene, group, renamed);
+            if in_split {
+                end_the_split(&mut scene);
+            } else {
+                for _ in ["two", "one"] {
+                    scene.w.act(Action::ReopenClosed { window: None });
+                    check_invariants(&scene.w.state);
+                }
+            }
+            let folders = scene.w.state.groups.values();
+            let looks: Vec<_> = folders
+                .map(|g| (g.name.as_str(), g.icon.as_deref(), g.color))
+                .collect();
+            let renamed = ("Renamed", Some("star"), Some(GroupColor::Red));
+            assert_eq!(looks, [renamed; 2], "from {from}, split {in_split}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_made_again_among_pins_after_a_split_leaves_the_open_one_alone() {
+    for from in [0, 1] {
+        let other = 1 - from;
+        let mut scene = Scene::new(true, None);
+        scene.keep_a_new_tab_page_in(INNER, other);
+        let four = page(&scene, "four", from);
+        scene.w.act(Action::CloseTabs {
+            tabs: vec![four],
+            last_closes_window: false,
+        });
+        split_off(&mut scene, "three", from);
+        let open = scene.named(INNER, other);
+        scene.w.act(Action::MoveGroup {
+            group: open.clone(),
+            before: None,
+            pinned: false,
+            parent: None,
+        });
+        let outer = scene.named(OUTER, from);
+        let pinned = GroupPatch {
+            pinned: Some(true),
+            ..GroupPatch::default()
+        };
+        update(&mut scene, outer, pinned);
+        let before = scene.w.state.groups[&open].tab_ids.clone();
+        end_the_split(&mut scene);
+        let three = page(&scene, "three", from);
+        let s = &scene.w.state;
+        let back = s.group_of(three.as_str()).expect("a folder");
+        assert!(back.pinned && back.name == INNER, "split in {from}");
+        let left = s.groups.get(&open).map(|g| (g.pinned, g.tab_ids.clone()));
+        assert_eq!(left, Some((false, before)), "split in {from}");
+    }
+}
+
+#[test]
+fn a_folder_that_joins_its_copy_keeps_the_copys_engine_group() {
+    let mut scene = Scene::new(false, None);
+    let group = scene.named(OUTER, 0);
+    let known = GroupPatch {
+        chromium_group_id: Some("engine-group".into()),
+        ..GroupPatch::default()
+    };
+    update(&mut scene, group, known);
+    scene.move_folder(Case {
+        nested: false,
+        moved: OUTER,
+        from: 1,
+        how: How::Menu,
+    });
+    let joined = &scene.w.state.groups[&scene.named(OUTER, 0)];
+    assert_eq!(joined.chromium_group_id(), Some("engine-group"));
 }

@@ -3,6 +3,8 @@ use crate::actions::pin_mirror::key_field;
 use crate::groups::ClosedGroupInfo;
 use crate::json::Fields;
 use crate::split_origins::OriginGroup;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 const CLOSED_KEYS: &str = "pinKeys";
 const CLOSED_KEY: &str = "pinKey";
@@ -47,22 +49,26 @@ impl GroupPatch {
     }
 }
 
-type OpenKeys = HashSet<(ProfileId, String)>;
+type OpenCopies = HashMap<(ProfileId, String), Arc<TabGroup>>;
 
-fn open_keys(groups: &groups::Groups) -> OpenKeys {
+fn open_copies(groups: &groups::Groups) -> OpenCopies {
     let open = groups.values().filter(|g| !g.pinned);
-    open.map(|g| (g.profile_id.clone(), g.pin_key().to_owned()))
-        .collect()
+    let key = |g: &TabGroup| (g.profile_id.clone(), g.pin_key().to_owned());
+    open.map(|g| (key(g), Arc::clone(g))).collect()
 }
 
-fn rejoin(group: &mut TabGroup, key: &str, open: &OpenKeys, ids: &IdGen) {
-    let is_open = |key: &str| open.contains(&(group.profile_id.clone(), key.to_owned()));
+fn rejoin(group: &mut TabGroup, key: &str, open: &OpenCopies, ids: &IdGen) {
+    let key = if group.pinned { group.pin_key() } else { key };
+    let Some(copy) = open.get(&(group.profile_id.clone(), key.to_owned())) else {
+        return;
+    };
     if group.pinned {
-        if is_open(group.pin_key()) {
-            group.pin_key = Some(ids.group().to_string());
-        }
-    } else if is_open(key) {
-        group.pin_key = key_field(group.id.as_str(), key);
+        group.pin_key = Some(ids.group().to_string());
+    } else {
+        group.pin_key = key_field(group.id.as_str(), copy.pin_key());
+        group.name = copy.name.clone();
+        group.icon = copy.icon.clone();
+        group.color = copy.color;
     }
 }
 
@@ -75,7 +81,7 @@ impl ClosedGroupInfo {
     ) {
         let saved = self.extra.get(CLOSED_KEY).and_then(|key| key.as_str());
         let key = saved.unwrap_or(self.id.as_str());
-        rejoin(group, key, &open_keys(groups), ids);
+        rejoin(group, key, &open_copies(groups), ids);
     }
 
     pub(in crate::actions) fn was_joined_with(&mut self, kept: &GroupId) {
@@ -94,10 +100,12 @@ impl OriginGroup {
     ) {
         if group.pinned {
             group.pin_key = self.pin_key.clone();
-        } else {
-            let key = self.pin_key.as_deref().unwrap_or(self.id.as_str());
-            rejoin(group, key, &open_keys(groups), ids);
         }
+        if self.pinned {
+            return;
+        }
+        let key = self.pin_key.as_deref().unwrap_or(self.id.as_str());
+        rejoin(group, key, &open_copies(groups), ids);
     }
 
     pub(in crate::actions) fn was_joined_with(&mut self, kept: &GroupId) {
@@ -157,7 +165,7 @@ impl TabGroup {
     ) -> impl FnMut(&mut TabGroup, &GroupId) + 'a {
         let mut restore_chromium_id = Self::chromium_id_restorer(groups, extra);
         let saved = extra.get(CLOSED_KEYS).and_then(|keys| keys.as_object());
-        let open = open_keys(groups);
+        let open = open_copies(groups);
         move |group, original| {
             restore_chromium_id(group, original);
             let key = saved.and_then(|keys| keys.get(original.as_str())?.as_str());
