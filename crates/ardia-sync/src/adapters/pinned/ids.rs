@@ -8,7 +8,6 @@ use ardia_state::sync_engine::scope::ApplyRecords;
 use ardia_state::tabs::{Tab, app_new_tab_address};
 use ardia_state::{BrowserState, ProfileId};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::tree::Tree;
 use super::{
@@ -55,17 +54,6 @@ impl<'a> Ids<'a> {
         let saved = self.records.record(&format!("{PIN_HOME}{key}"));
         let saved = synced_home(saved.map(|record| &record.v)).filter(|_| is_in_folder);
         saved.or_else(|| page.map(|page| app_new_tab_address(page.to_owned())))
-    }
-
-    pub(super) fn key_all_agree_on(&self, was: &str) -> String {
-        let returned = self.records.record(&format!("{PIN_TAB}{was}"));
-        let returned = returned.map_or("", |record| record.h.as_str());
-        let hash = Sha256::digest(format!("{was}\u{1}{returned}"));
-        let hash: String = hash[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        format!("tab-{hash}")
     }
 
     pub(super) fn shows_another_page(&self, key: &str, url: &str) -> bool {
