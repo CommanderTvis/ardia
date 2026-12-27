@@ -19,13 +19,9 @@ rule:
   any:
     - kind: attribute_item
       regex: '^#\s*\[\s*cfg\s*\('
-      has:
-        stopBy: end
-        kind: identifier
-        regex: '^(target_os|windows|unix|target_family)$'
     - kind: macro_invocation
       regex: '^cfg!\s*\('
-      has:
-        stopBy: end
-        kind: identifier
-        regex: '^(target_os|windows|unix|target_family)$'
+  has:
+    stopBy: end
+    kind: identifier
+    regex: '^(r#)?(target_os|windows|unix|target_family)$'

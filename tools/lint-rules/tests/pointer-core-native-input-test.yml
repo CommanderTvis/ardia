@@ -13,6 +13,7 @@ invalid:
   - "use objc2_app_kit::{NSEvent, NSEventType};"
   - "fn keys(flags: u64) -> bool {\n    flags & objc2_app_kit::NSEventModifierFlags::Shift.0 as u64 != 0\n}"
   - "#[cfg(windows)]\nfn install() {}"
+  - "#[cfg(r#unix)]\nfn install() {}"
   - "#[cfg(target_os = \"macos\")]\nfn install() {}"
   - "#[cfg(any(\n    target_os = \"linux\",\n    target_os = \"windows\",\n))]\nfn install() {}"
   - "#[cfg_attr(\n    target_os = \"macos\",\n    path = \"macos.rs\",\n)]\nmod native;"

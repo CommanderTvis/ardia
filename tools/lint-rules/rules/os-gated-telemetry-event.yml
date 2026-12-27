@@ -26,14 +26,14 @@ utils:
     has:
       stopBy: end
       kind: identifier
-      regex: '^(target_os|windows|unix)$'
+      regex: '^(r#)?(target_os|windows|unix)$'
   os-cfg-condition:
     kind: macro_invocation
     regex: '^cfg!\s*\('
     has:
       stopBy: end
       kind: identifier
-      regex: '^(target_os|windows|unix)$'
+      regex: '^(r#)?(target_os|windows|unix)$'
   sends-an-event:
     kind: call_expression
     regex: '^(ardia_telemetry::)?(capture|capture_for)\s*\('

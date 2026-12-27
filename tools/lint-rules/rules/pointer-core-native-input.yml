@@ -22,7 +22,7 @@ rule:
       has:
         stopBy: end
         kind: identifier
-        regex: '^(target_os|windows|unix|target_family)$'
+        regex: '^(r#)?(target_os|windows|unix|target_family)$'
     - any:
         - kind: identifier
         - kind: type_identifier
