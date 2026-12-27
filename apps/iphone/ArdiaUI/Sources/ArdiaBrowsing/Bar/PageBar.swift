@@ -331,11 +331,9 @@ struct PageBar: View {
   private func addressLabel<Host: View>(siteIcon: CGFloat, @ViewBuilder host: () -> Host) -> some View {
     HStack(spacing: 0) {
       if incognito {
-        let eyeSize: CGFloat = fold == 1 ? 15 : 18
-        let eyeBox: CGFloat = fold == 1 ? 18 : 22
-        IncognitoEyes(isOn: true, size: eyeSize)
+        IncognitoEyes(isOn: true, size: IncognitoEyes.Size.inline)
           .foregroundStyle(.primary)
-          .frame(width: eyeBox, height: eyeBox)
+          .frame(width: 20, height: 20)
           .padding(.trailing, BarLabel.spacing)
       }
       leadingMark(size: FaviconSize.bar, lockSize: 14.72, siteIcon: siteIcon)
@@ -410,7 +408,7 @@ private struct PullLeadingGhost: View {
     if spaces {
       Image(systemName: "laptopcomputer").font(.system(size: BarGlyph.deckGhost, weight: .medium))
     } else {
-      IncognitoEyes(isOn: incognito, size: 20)
+      IncognitoEyes(isOn: incognito, size: IncognitoEyes.Size.control)
     }
   }
 }

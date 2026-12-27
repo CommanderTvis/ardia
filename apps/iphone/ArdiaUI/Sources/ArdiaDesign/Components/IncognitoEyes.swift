@@ -2,9 +2,10 @@ import SwiftUI
 
 public struct IncognitoEyes: View {
   public enum Size {
-    public static let bar: CGFloat = 28
-    public static let pill: CGFloat = 22.75
-    public static let searchToggle: CGFloat = 15.6
+    public static let inline: CGFloat = 16
+    public static let control: CGFloat = 20
+    public static let card: CGFloat = 44
+    public static let cover: CGFloat = 56
     static let smallestBrow: CGFloat = 14.5
   }
 
@@ -141,8 +142,8 @@ nonisolated struct BrowsShape: Shape {
 #Preview("Incognito Eyes") {
   @Previewable @State var on = false
   VStack(spacing: Spacing.large) {
-    IncognitoEyes(isOn: true, size: IncognitoEyes.Size.bar * 3, entrance: .glance)
-    IncognitoEyes(isOn: on, size: IncognitoEyes.Size.searchToggle)
+    IncognitoEyes(isOn: true, size: IncognitoEyes.Size.card, entrance: .glance)
+    IncognitoEyes(isOn: on, size: IncognitoEyes.Size.inline)
     Button(on ? "Off" : "On") { on.toggle() }
   }
   .padding()
