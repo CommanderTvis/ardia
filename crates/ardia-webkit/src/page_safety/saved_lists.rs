@@ -5,7 +5,6 @@ use std::time::SystemTime;
 use super::*;
 
 const MOST_KEPT_AFTER_A_FAILURE: usize = 64 * 1024 * 1024;
-pub(super) const MOST_IN_A_FILE: usize = 32 * 1024 * 1024;
 
 pub(super) type SavedList = (String, Arc<[u8]>);
 
@@ -25,7 +24,6 @@ struct Kept {
     generation: u64,
     saved: SystemTime,
     failed: bool,
-    tries: u32,
     list: SavedList,
 }
 
@@ -48,29 +46,31 @@ impl Unwritten {
             generation,
             saved,
             failed: false,
-            tries: 0,
             list,
         };
         self.0.insert(file.to_path_buf(), kept);
     }
 
-    fn settle(&mut self, file: &Path, ticket: u64, written: bool) {
+    fn settle(&mut self, file: &Path, ticket: u64, written: bool) -> bool {
         let Some(kept) = self.0.get_mut(file).filter(|kept| kept.ticket == ticket) else {
-            return;
+            return false;
         };
         if written {
             self.0.remove(file);
-            return;
+            return false;
         }
         kept.failed = true;
+        let mut dropped = false;
         while self.failed_bytes() > MOST_KEPT_AFTER_A_FAILURE {
             let failed = self.0.iter().filter(|(_, kept)| kept.failed);
             let Some(oldest) = failed.min_by_key(|(_, kept)| kept.ticket) else {
-                return;
+                break;
             };
             let oldest = oldest.0.clone();
             self.0.remove(&oldest);
+            dropped = true;
         }
+        dropped
     }
 
     fn failed_bytes(&self) -> usize {
@@ -78,17 +78,8 @@ impl Unwritten {
         failed.map(|kept| kept.list.1.len()).sum()
     }
 
-    fn to_retry(&self) -> Vec<PathBuf> {
-        let fits = |kept: &Kept| kept.list.1.len() / 3 * 4 < MOST_IN_A_FILE;
-        let failed = self.0.iter().filter(|(_, kept)| kept.failed && fits(kept));
-        let mut waiting: Vec<_> = failed.collect();
-        waiting.sort_by_key(|(_, kept)| (kept.tries, kept.ticket));
-        waiting.into_iter().map(|(file, _)| file.clone()).collect()
-    }
-
-    fn again(&mut self, file: &Path) -> Option<HistorySave> {
-        let kept = self.0.get_mut(file).filter(|kept| kept.failed)?;
-        kept.tries = kept.tries.saturating_add(1);
+    fn again(&self, file: &Path) -> Option<HistorySave> {
+        let kept = self.0.get(file).filter(|kept| kept.failed)?;
         Some(HistorySave {
             file: file.to_path_buf(),
             folder: file.parent()?.to_path_buf(),
@@ -126,33 +117,54 @@ pub(super) fn queue_save(save: HistorySave) {
     queue_history(HistoryJob::Write(save));
 }
 
-pub(super) fn write_and_settle(save: HistorySave) -> std::io::Result<bool> {
-    let written = write_one(save);
-    if matches!(written, Ok(true)) {
-        retry_failed(1);
-    }
-    written
+pub(super) fn again(file: &Path) -> Option<HistorySave> {
+    let writes = history_writes().lock().ok()?;
+    writes.unwritten.again(file)
 }
 
-pub(super) fn retry_failed(most: usize) {
-    let writes = || history_writes().lock().ok();
-    let waiting = writes().map_or_else(Vec::new, |writes| writes.unwritten.to_retry());
-    for file in waiting.into_iter().take(most) {
-        let again = writes().and_then(|mut writes| writes.unwritten.again(&file));
-        if let Some(Err(problem)) = again.map(write_one) {
-            log::warn!("[webkit] a tab history snapshot still couldn't be written: {problem}");
+impl HistoryQueue {
+    pub(super) fn next_that_waits(&self) -> Option<HistorySave> {
+        loop {
+            let file = self.backlog().waiting.pop_front()?;
+            if let Some(save) = again(&file) {
+                return Some(save);
+            }
+        }
+    }
+
+    pub(super) fn write_all_that_wait(&self) {
+        let waiting = self.backlog().waiting.len();
+        for _ in 0..waiting {
+            let Some(save) = self.next_that_waits() else {
+                return;
+            };
+            self.record(run_history_job(HistoryJob::Write(save)));
         }
     }
 }
 
-fn write_one(save: HistorySave) -> std::io::Result<bool> {
-    let (file, ticket) = (save.file.clone(), save.ticket);
-    let written = write_history(save);
-    if let Ok(mut writes) = history_writes().lock() {
-        let in_its_file = matches!(written, Ok(true));
-        writes.unwritten.settle(&file, ticket, in_its_file);
+pub(super) fn write_and_settle(save: HistorySave) -> HistoryOutcome {
+    let (file, ticket, generation) = (save.file.clone(), save.ticket, save.generation);
+    let result = write_history(save);
+    if let Err(problem) = &result {
+        log::warn!("[webkit] a tab history snapshot couldn't be written: {problem}");
     }
-    written
+    let written = matches!(result, Ok(true));
+    let (mut waits, mut lost) = (false, result.is_err());
+    if let Ok(mut writes) = history_writes().lock() {
+        let dropped = writes.unwritten.settle(&file, ticket, written);
+        let kept = writes.unwritten.0.get(&file);
+        lost = dropped || (result.is_err() && kept.is_none());
+        waits = kept.is_some_and(|kept| {
+            kept.ticket == ticket && (result.is_err() || kept.generation != generation)
+        });
+    }
+    HistoryOutcome::Snapshot {
+        file,
+        written,
+        waits,
+        lost,
+    }
 }
 
 pub(super) fn write_dated(path: &Path, data: &[u8], saved: SystemTime) -> std::io::Result<()> {
@@ -283,8 +295,7 @@ mod tests {
                         }
                     }
                     "retry" => {
-                        let next = unwritten.to_retry().pop();
-                        let Some(retried) = next.and_then(|file| unwritten.again(&file)) else {
+                        let Some(retried) = unwritten.again(file) else {
                             continue;
                         };
                         assert_eq!(retried.generation, generation, "order {order}");
@@ -327,11 +338,12 @@ mod tests {
         unwritten.settle(&file(0), 1, true);
         assert!(unwritten.0.is_empty());
         let big = MOST_KEPT_AFTER_A_FAILURE / 2;
-        for name in 1..=3 {
+        let dropped = [1, 2, 3].map(|name| {
             let state = (String::new(), vec![0; big].into());
             unwritten.keep(&file(name), (name, 0), at(0), state);
-            unwritten.settle(&file(name), name, false);
-        }
+            unwritten.settle(&file(name), name, false)
+        });
+        assert_eq!(dropped, [false, false, true], "a lost list is reported");
         let kept = |name| unwritten.list(&file(name), 0).is_some();
         assert_eq!([kept(1), kept(2), kept(3)], [false, true, true]);
     }
@@ -353,29 +365,5 @@ mod tests {
         unwritten(&|lists| drop(lists.0.remove(&file)));
         let left = saved_history(&folder, &tab);
         assert_eq!(left, Some(list(1)), "an older list is better than none");
-    }
-
-    #[test]
-    fn lists_that_failed_take_turns_and_one_too_big_for_a_file_never_does() {
-        let mut unwritten = Unwritten::default();
-        let file = |name: u64| PathBuf::from(format!("/tabs/p1/{name}"));
-        for name in 1..=3 {
-            unwritten.keep(&file(name), (name, 0), at(0), list(name));
-        }
-        assert!(unwritten.to_retry().is_empty(), "none has failed yet");
-        for name in 1..=3 {
-            unwritten.settle(&file(name), name, false);
-        }
-        let huge = (String::new(), vec![0; MOST_IN_A_FILE / 4 * 3].into());
-        unwritten.keep(&file(4), (4, 0), at(0), huge);
-        unwritten.settle(&file(4), 4, false);
-        let turns: Vec<u64> = (0..6)
-            .filter_map(|_| {
-                let next = unwritten.to_retry().remove(0);
-                unwritten.again(&next)
-            })
-            .map(|save| save.ticket)
-            .collect();
-        assert_eq!(turns, [1, 2, 3, 1, 2, 3]);
     }
 }

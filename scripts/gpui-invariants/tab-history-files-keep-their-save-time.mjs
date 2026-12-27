@@ -31,6 +31,9 @@ test("a tab history file dated by its write is noticed at every step (#17502)", 
 });
 
 test("a tab history list that couldn't be written is tried again after a write that works and at quit (#17502)", () => {
-  assert.match(functionBody(production(read(lists)), "write_and_settle") ?? "", /matches!\(written, Ok\(true\)\)[^]*retry_failed\(1\)/);
-  assert.match(functionBody(production(read(safety)), "run_history_job") ?? "", /HistoryJob::Flush\(done\) => \{\s*saved_lists::retry_failed\(usize::MAX\);\s*let _ = done\.send/);
+  const code = production(read(safety));
+  const serve = functionBody(code, "serve") ?? "";
+  assert.match(serve, /HistoryJob::Flush\(_\)\) \{\s*self\.write_all_that_wait\(\);/);
+  assert.match(serve, /HistoryOutcome::Snapshot \{ written: true, \.\. \}\);\s*self\.record\(outcome\);\s*if room && let Some\(save\) = self\.next_that_waits\(\)/);
+  assert.match(functionBody(code, "saved_by") ?? "", /&& backlog\.waiting\.is_empty\(\)/, "a list that still waits isn't saved");
 });

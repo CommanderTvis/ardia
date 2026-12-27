@@ -2263,7 +2263,13 @@ impl ClearAnswer {
 }
 
 enum HistoryOutcome {
-    Done,
+    Snapshot {
+        file: PathBuf,
+        written: bool,
+        waits: bool,
+        lost: bool,
+    },
+    Flushed(std::sync::mpsc::Sender<()>),
     SnapshotFailed,
     Cleared(PathBuf),
     StillOnDisk(PathBuf),
@@ -2276,13 +2282,7 @@ enum HistoryOutcome {
 
 fn run_history_job(job: HistoryJob) -> HistoryOutcome {
     match job {
-        HistoryJob::Write(save) => match saved_lists::write_and_settle(save) {
-            Ok(_) => HistoryOutcome::Done,
-            Err(problem) => {
-                log::warn!("[webkit] a tab history snapshot couldn't be written: {problem}");
-                HistoryOutcome::SnapshotFailed
-            }
-        },
+        HistoryJob::Write(save) => saved_lists::write_and_settle(save),
         HistoryJob::Remove(folder) => match remove_history(&folder, None) {
             Ok(()) => HistoryOutcome::Cleared(folder),
             Err(not_removed) => {
@@ -2317,11 +2317,7 @@ fn run_history_job(job: HistoryJob) -> HistoryOutcome {
             }
         },
         HistoryJob::Answer(folder, answer) => HistoryOutcome::Answer(folder, answer),
-        HistoryJob::Flush(done) => {
-            saved_lists::retry_failed(usize::MAX);
-            let _ = done.send(());
-            HistoryOutcome::Done
-        }
+        HistoryJob::Flush(done) => HistoryOutcome::Flushed(done),
     }
 }
 
@@ -2409,6 +2405,7 @@ struct HistoryBacklog {
     jobs: VecDeque<crate::counted::Counted<HistoryJob>>,
     serviced: bool,
     snapshot_failed: bool,
+    waiting: VecDeque<PathBuf>,
     uncleared: HashSet<PathBuf>,
     in_trash: HashSet<PathBuf>,
     last_removal: HashMap<PathBuf, bool>,
@@ -2504,12 +2501,23 @@ impl HistoryQueue {
                 | HistoryJob::EmptyTrash(folder) => Some(folder.clone()),
                 _ => None,
             };
-            let outcome =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(run_history_job)))
-                    .unwrap_or_else(|_| {
-                        clearing.map_or(HistoryOutcome::SnapshotFailed, HistoryOutcome::StillOnDisk)
-                    });
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                job.run(|job| {
+                    if matches!(job, HistoryJob::Flush(_)) {
+                        self.write_all_that_wait();
+                    }
+                    run_history_job(job)
+                })
+            }))
+            .unwrap_or_else(|_| {
+                clearing.map_or(HistoryOutcome::SnapshotFailed, HistoryOutcome::StillOnDisk)
+            });
+            let room = matches!(outcome, HistoryOutcome::Snapshot { written: true, .. });
             self.record(outcome);
+            if room && let Some(save) = self.next_that_waits() {
+                let again = crate::counted::Counted::new(HistoryJob::Write(save));
+                self.backlog().jobs.push_front(again);
+            }
         }
     }
 
@@ -2521,7 +2529,19 @@ impl HistoryQueue {
                 drop(backlog);
                 answer.give(ok);
             }
-            HistoryOutcome::Done => {}
+            HistoryOutcome::Flushed(done) => {
+                drop(backlog);
+                let _ = done.send(());
+            }
+            HistoryOutcome::Snapshot {
+                file, waits, lost, ..
+            } => {
+                backlog.waiting.retain(|waiting| *waiting != file);
+                backlog.snapshot_failed |= lost;
+                if waits {
+                    backlog.waiting.push_back(file);
+                }
+            }
             HistoryOutcome::SnapshotFailed => backlog.snapshot_failed = true,
             HistoryOutcome::Cleared(folder) => {
                 backlog.uncleared.remove(&folder);
@@ -2583,7 +2603,10 @@ impl HistoryQueue {
         let backlog = self.backlog();
         Settled::of(
             true,
-            !backlog.snapshot_failed && backlog.uncleared.is_empty() && backlog.in_trash.is_empty(),
+            !backlog.snapshot_failed
+                && backlog.waiting.is_empty()
+                && backlog.uncleared.is_empty()
+                && backlog.in_trash.is_empty(),
         )
     }
 }
@@ -3225,7 +3248,7 @@ fn write_history(save: HistorySave) -> std::io::Result<bool> {
         body["epoch"] = serde_json::Value::String(epoch);
     }
     let data = serde_json::to_vec(&body)?;
-    if data.len() > saved_lists::MOST_IN_A_FILE {
+    if data.len() > 32 * 1024 * 1024 {
         return Ok(false);
     }
     let _ = std::fs::create_dir_all(folder);
@@ -3864,7 +3887,7 @@ mod history_tests {
 
         fail_all(1);
         ["first", "third", "fourth"].into_iter().for_each(take);
-        assert!(quit().finished);
+        assert!(!quit().succeeded, "one of them still isn't saved");
         assert_eq!(
             slept.each_ref().map(written),
             [true, false, true, true],
@@ -3872,20 +3895,67 @@ mod history_tests {
         );
         let modified = std::fs::metadata(file("first")).unwrap().modified();
         assert_eq!(modified.unwrap(), hour_ago, "with the time it was saved");
+        take("second");
+        assert!(quit().succeeded, "every list reached the disk in the end");
+        assert!(file("second").exists());
 
         fail_all(5);
         slept.into_iter().for_each(take);
-        let while_running = (9..200).any(|ticket| {
-            save("open", ticket);
-            let (done, finished) = std::sync::mpsc::channel();
-            let answer = ClearAnswer::new(Box::new(move |_| {
-                let _ = done.send(());
-            }));
-            queue_history(HistoryJob::Answer(folder.clone(), answer));
-            finished.recv_timeout(soon).unwrap();
-            slept.iter().all(&written)
+        save("open", 9);
+        let (done, finished) = std::sync::mpsc::channel();
+        let answer = ClearAnswer::new(Box::new(move |_| {
+            let _ = done.send(());
+        }));
+        queue_history(HistoryJob::Answer(folder.clone(), answer));
+        finished.recv_timeout(soon).unwrap();
+        assert_eq!(
+            slept.each_ref().map(written),
+            [true; 4],
+            "a write that works brings the others along"
+        );
+    }
+
+    #[test]
+    fn a_list_just_too_big_for_a_file_is_not_tried_again() {
+        own_history_queue();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pHUGE");
+        let most_text = 32 * 1024 * 1024;
+        saved_lists::queue_save(HistorySave {
+            state: vec![1; most_text / 4 * 3 - 1].into(),
+            ..snapshot(&folder, "https://huge.example/")
         });
-        assert!(while_running, "each write that works brings one along");
+        let soon = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert!(history_queue().saved_by(soon).succeeded, "it is no failure");
+        assert!(!folder.join("TAB").exists());
+        assert!(
+            saved_lists::again(&folder.join("TAB")).is_some(),
+            "in memory"
+        );
+        assert!(history_queue().backlog().waiting.is_empty());
+    }
+
+    #[test]
+    fn a_list_a_clear_of_recent_data_kept_is_still_written() {
+        own_history_queue();
+        let dir = tempfile::tempdir().unwrap();
+        set_history_dir(Some(dir.path().to_path_buf()));
+        let folder = history_folder("Default").unwrap();
+        let now = std::time::SystemTime::now();
+        let minutes = |count: u64| std::time::Duration::from_secs(count * 60);
+        refuse_history_worker(true);
+        saved_lists::queue_save(HistorySave {
+            saved: now - minutes(61),
+            ..snapshot(&folder, "https://slept.example/")
+        });
+        let cutoff = (now - minutes(60)).duration_since(std::time::UNIX_EPOCH);
+        clear_default(Some(cutoff.unwrap().as_secs_f64() * 1000.0));
+        refuse_history_worker(false);
+        let drained =
+            history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        set_history_dir(None);
+        assert!(drained.succeeded);
+        assert!(folder.join("TAB").exists());
     }
 
     fn own_history_queue() {
