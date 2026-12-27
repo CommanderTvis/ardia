@@ -306,7 +306,7 @@ fn leading_icon(c: &Chrome, variant: Variant, panel: Option<&CommandPanel>) -> A
         }
         _ => {
             let glyph = if incognito(c) {
-                Icon::Incognito
+                Icon::IncognitoRock
             } else {
                 Icon::Search
             };

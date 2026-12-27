@@ -71,6 +71,15 @@ class SymbolTest {
     }
 
     @Test
+    fun `the Incognito eyes look around, come back to the plain eyes and raise a brow only while it is on`() {
+        val plain = EyePose(gazeX = -1f, gazeY = 0f, squint = 0f, brow = 0f)
+        assertEquals(plain, IncognitoEyes.pose(0f))
+        assertEquals(plain, IncognitoEyes.pose(IncognitoEyes.rest(on = false)))
+        assertEquals(1f, IncognitoEyes.pose(0.4f).gazeX, 0f)
+        assertEquals(1f, IncognitoEyes.pose(IncognitoEyes.rest(on = true)).brow, 0f)
+    }
+
+    @Test
     fun `the full screen video player's symbols all build`() {
         val videoSymbols = listOf(
             "play.fill", "pause.fill", "backward.fill", "forward.fill", "lock.fill", "lock.open.fill", "sun.max.fill", "speaker.wave.2.fill",

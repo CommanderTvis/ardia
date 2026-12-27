@@ -333,7 +333,7 @@ struct PageBar: View {
       if incognito {
         let eyeSize: CGFloat = fold == 1 ? 15 : 18
         let eyeBox: CGFloat = fold == 1 ? 18 : 22
-        IncognitoEyes(size: eyeSize)
+        IncognitoEyes(isOn: true, size: eyeSize)
           .foregroundStyle(.primary)
           .frame(width: eyeBox, height: eyeBox)
           .padding(.trailing, BarLabel.spacing)
@@ -410,7 +410,7 @@ private struct PullLeadingGhost: View {
     if spaces {
       Image(systemName: "laptopcomputer").font(.system(size: BarGlyph.deckGhost, weight: .medium))
     } else {
-      IncognitoEyes(isOpen: !incognito, size: 20)
+      IncognitoEyes(isOn: incognito, size: 20)
     }
   }
 }

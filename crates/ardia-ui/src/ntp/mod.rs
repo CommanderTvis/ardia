@@ -423,7 +423,7 @@ fn incognito_heading(c: &Chrome, bar: Rect) -> AnyElement {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(Icon::Incognito, HEADING_ICON, c.p.text)),
+                        .child(icon(Icon::IncognitoRock, HEADING_ICON, c.p.text)),
                 )
                 .child(
                     TextRole::Hero

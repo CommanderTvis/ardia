@@ -3,7 +3,6 @@ package com.ardia.android.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,13 +21,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathFillType
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -45,7 +39,6 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.ardia.android.R
 import com.ardia.design.ArdiaSpring
-import com.ardia.design.IncognitoEyes
 import com.ardia.design.SwiftEasing
 import kotlinx.coroutines.launch
 import kotlin.math.tanh
@@ -126,7 +119,7 @@ fun StartMark(incognito: Boolean, ink: Color, reduceMotion: Boolean, enabled: Bo
             .startPress(pressed, StartLayout.LOGO_PRESSED_ALPHA),
         contentAlignment = Alignment.Center,
     ) {
-        if (incognito) IncognitoMark(StartLayout.logoSide, ink, closed = true) else StartAppIcon(StartLayout.logoSide)
+        if (incognito) IncognitoMark(StartLayout.logoSide, ink, on = true, glances = true) else StartAppIcon(StartLayout.logoSide)
     }
 }
 
@@ -143,31 +136,4 @@ private fun StartAppIcon(side: Dp) {
             .clip(shape)
             .background(StartLayout.logoFill),
     )
-}
-
-private val openEyes by lazy { PathParser().parsePathString(IncognitoEyes.OPEN).toPath().apply { fillType = PathFillType.EvenOdd } }
-private val closedEyes by lazy { PathParser().parsePathString(IncognitoEyes.CLOSED).toPath() }
-private const val SHUT = 0.08f
-
-@Composable
-internal fun IncognitoMark(side: Dp, ink: Color, closed: Boolean = true) {
-    val lidProgress by animateFloatAsState(
-        targetValue = if (closed) 1f else 0f,
-        animationSpec = tween(220),
-        label = "incognitoLid",
-    )
-    Canvas(Modifier.size(side)) {
-        val unit = size.minDimension / IncognitoEyes.VIEW
-        val lids = (lidProgress * 2f - 1f).coerceAtLeast(0f)
-        scale(unit, unit, pivot = Offset.Zero) {
-            if (lids < 1f) {
-                scale(1f, 1f - (1f - SHUT) * lidProgress, pivot = Offset(IncognitoEyes.VIEW / 2f, IncognitoEyes.CENTER_Y)) {
-                    drawPath(openEyes, ink, alpha = 1f - lids)
-                }
-            }
-            if (lids > 0f) {
-                drawPath(closedEyes, ink, alpha = lids, style = Stroke(IncognitoEyes.LID_STROKE, cap = StrokeCap.Round))
-            }
-        }
-    }
 }

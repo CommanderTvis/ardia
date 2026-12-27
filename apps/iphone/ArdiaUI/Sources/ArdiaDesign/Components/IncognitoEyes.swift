@@ -5,86 +5,79 @@ public struct IncognitoEyes: View {
     public static let bar: CGFloat = 28
     public static let pill: CGFloat = 22.75
     public static let searchToggle: CGFloat = 15.6
+    static let smallestBrow: CGFloat = 14.5
   }
 
-  public enum Look {
-    case drawn
-    case system
+  public enum Entrance {
+    case still
+    case glance
   }
 
-  let isOpen: Bool
+  let isOn: Bool
   let size: CGFloat
-  let look: Look
+  let entrance: Entrance
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var squash: CGFloat = 1
-  @State private var lidsShown = false
+  @State private var progress: Double
 
-  public init(isOpen: Bool = true, size: CGFloat, look: Look = .drawn) {
-    self.isOpen = isOpen
+  public init(isOn: Bool, size: CGFloat, entrance: Entrance = .still) {
+    self.isOn = isOn
     self.size = size
-    self.look = look
+    self.entrance = entrance
+    _progress = State(initialValue: isOn && entrance == .glance ? 0 : EyeMotion.rest(isOn: isOn))
   }
 
   public var body: some View {
+    let shown = size < Size.smallestBrow ? EyeMotion.rock : progress
     ZStack {
-      openEyes
-        .scaleEffect(x: 1, y: squash, anchor: .center)
-        .opacity(lidsShown ? 0 : 1)
-      lids
-        .opacity(lidsShown ? 1 : 0)
+      EyesShape(progress: shown).fill(style: FillStyle(eoFill: true))
+      BrowsShape(progress: shown)
     }
+    .frame(width: size * 1.2, height: size * 1.2 * EyeGrid.aspect)
     .accessibilityHidden(true)
-    .onAppear { settle(open: isOpen) }
-    .onChange(of: isOpen) { _, open in animate(open: open) }
+    .onAppear { settle(isOn: isOn) }
+    .onChange(of: isOn) { _, on in settle(isOn: on) }
   }
 
-  @ViewBuilder
-  private var openEyes: some View {
-    switch look {
-    case .drawn:
-      OpenEyes()
-        .fill(style: FillStyle(eoFill: true))
-        .frame(width: size * 1.2, height: size * 1.2 * EyeGrid.aspect)
-    case .system:
-      Image(systemName: "eyes")
-        .font(.system(size: size))
-    }
-  }
-
-  @ViewBuilder
-  private var lids: some View {
-    switch look {
-    case .drawn:
-      ShutEyes()
-        .stroke(style: StrokeStyle(lineWidth: max(size * 1.2 * EyeGrid.lidStroke / EyeGrid.box.width, 1), lineCap: .round))
-        .frame(width: size * 1.2, height: size * 1.2 * EyeGrid.aspect)
-    case .system:
-      ClosedLids()
-        .stroke(style: StrokeStyle(lineWidth: max(0.09 * size, 1), lineCap: .round))
-        .frame(width: size * 1.2, height: size * 0.6)
-    }
-  }
-
-  private func settle(open: Bool) {
-    squash = open ? 1 : 0.08
-    lidsShown = !open
-  }
-
-  private func animate(open: Bool) {
+  private func settle(isOn: Bool) {
+    let target = EyeMotion.rest(isOn: isOn)
+    guard progress != target else { return }
     if reduceMotion {
-      withAnimation(Motion.fade) { settle(open: open) }
-      return
+      progress = target
+    } else {
+      withAnimation(isOn ? .linear(duration: EyeMotion.seconds * (1 - progress)) : Motion.snap.animation) { progress = target }
     }
-    withAnimation(Motion.snap.animation) { squash = open ? 1 : 0.08 }
-    withAnimation(Motion.fade.delay(open ? 0 : Motion.fadeDuration / 2)) { lidsShown = !open }
+  }
+}
+
+nonisolated enum EyeMotion {
+  static let seconds = 2.0
+  static let rock = 0.75
+
+  static func rest(isOn: Bool) -> Double { isOn ? 1 : rock }
+}
+
+nonisolated struct EyePose: Equatable {
+  let gaze: CGPoint
+  let squint: Double
+  let brow: Double
+
+  init(at progress: Double) {
+    let time = progress * EyeMotion.seconds
+    func eased(_ start: Double, _ end: Double) -> Double {
+      1 - pow(1 - min(max((time - start) / (end - start), 0), 1), 3)
+    }
+    let right = eased(0.35, 0.49) - eased(1, 1.14)
+    gaze = CGPoint(x: -1 + 2 * right + 1.1 * eased(1.5, 1.66), y: right)
+    squint = eased(1.55, 1.75)
+    brow = eased(1.7, 2)
   }
 }
 
 nonisolated enum EyeGrid {
   static let box = CGRect(x: 1.05, y: 3.85, width: 13.9, height: 8.35)
   static let aspect = box.height / box.width
-  static let lidStroke: CGFloat = 1.7
+  static let browStroke: CGFloat = 1.5
 
   static func transform(into rect: CGRect) -> CGAffineTransform {
     let scale = min(rect.width / box.width, rect.height / box.height)
@@ -94,57 +87,63 @@ nonisolated enum EyeGrid {
   }
 }
 
-nonisolated struct OpenEyes: Shape {
+nonisolated struct EyesShape: Shape {
+  var progress: Double
+
+  var animatableData: Double {
+    get { progress }
+    set { progress = newValue }
+  }
+
   func path(in rect: CGRect) -> Path {
+    let pose = EyePose(at: progress)
     var path = Path()
-    for left in [1.05, 8.55] {
+    for (left, lid, drop) in [(1.05, 3.25, 2.5), (8.55, 1.25, 1.3)] {
       let right = left + 6.4
-      path.move(to: CGPoint(x: left, y: 4.95))
-      path.addCurve(to: CGPoint(x: left + 1.1, y: 3.85), control1: CGPoint(x: left, y: 4.3), control2: CGPoint(x: left + 0.45, y: 3.85))
-      path.addLine(to: CGPoint(x: right - 1.1, y: 3.85))
-      path.addCurve(to: CGPoint(x: right, y: 4.95), control1: CGPoint(x: right - 0.45, y: 3.85), control2: CGPoint(x: right, y: 4.3))
-      path.addLine(to: CGPoint(x: right, y: 9))
-      path.addArc(center: CGPoint(x: left + 3.2, y: 9), radius: 3.2, startAngle: .zero, endAngle: .degrees(180), clockwise: false)
+      let top = 3.85 + lid * pose.squint
+      let waist = 9 + 1.1 * pose.squint
+      path.move(to: CGPoint(x: left, y: top + 1.1))
+      path.addCurve(to: CGPoint(x: left + 1.1, y: top), control1: CGPoint(x: left, y: top + 0.45), control2: CGPoint(x: left + 0.45, y: top))
+      path.addLine(to: CGPoint(x: right - 1.1, y: top))
+      path.addCurve(to: CGPoint(x: right, y: top + 1.1), control1: CGPoint(x: right - 0.45, y: top), control2: CGPoint(x: right, y: top + 0.45))
+      path.addLine(to: CGPoint(x: right, y: waist))
+      path.addArc(center: CGPoint(x: left + 3.2, y: waist), radius: 3.2, startAngle: .zero, endAngle: .degrees(180), clockwise: false)
       path.closeSubpath()
-      path.addEllipse(in: CGRect(x: left + 0.95, y: 5.2, width: 2.7, height: 3))
+      let pupil = CGPoint(x: left + 3.2 + 0.9 * pose.gaze.x, y: 6.7 + 0.8 * pose.gaze.y + drop * pose.squint)
+      path.addEllipse(in: CGRect(x: pupil.x - 1.35, y: pupil.y - 1.5, width: 2.7, height: 3))
     }
     return path.applying(EyeGrid.transform(into: rect))
   }
 }
 
-nonisolated struct ShutEyes: Shape {
-  func path(in rect: CGRect) -> Path {
-    var path = Path()
-    for left in [1.9, 9.4] {
-      path.move(to: CGPoint(x: left, y: 7))
-      path.addCurve(to: CGPoint(x: left + 4.7, y: 7), control1: CGPoint(x: left + 0.7, y: 10.1), control2: CGPoint(x: left + 4, y: 10.1))
-    }
-    return path.applying(EyeGrid.transform(into: rect))
-  }
-}
+nonisolated struct BrowsShape: Shape {
+  var progress: Double
 
-nonisolated struct ClosedLids: Shape {
+  var animatableData: Double {
+    get { progress }
+    set { progress = newValue }
+  }
+
   func path(in rect: CGRect) -> Path {
+    let brow = EyePose(at: progress).brow
+    guard brow > 0 else { return Path() }
     var path = Path()
-    let y = rect.minY + rect.height * 0.3
-    for share in [0.27, 0.73] {
-      let center = rect.minX + rect.width * share
-      path.move(to: CGPoint(x: center - rect.width * 0.16, y: y))
-      path.addQuadCurve(
-        to: CGPoint(x: center + rect.width * 0.16, y: y),
-        control: CGPoint(x: center, y: y + rect.height * 0.4)
-      )
-    }
+    path.move(to: CGPoint(x: 1.6, y: 6.4 - 1.7 * brow))
+    path.addLine(to: CGPoint(x: 7, y: 6.6 - 1.05 * brow))
+    path.move(to: CGPoint(x: 8.9, y: 4.6 - 1.3 * brow))
+    path.addQuadCurve(to: CGPoint(x: 14.7, y: 4.4 - 2.3 * brow), control: CGPoint(x: 11, y: 3.6 - 3.3 * brow))
     return path
+      .strokedPath(StrokeStyle(lineWidth: EyeGrid.browStroke * min(1, 2 * brow), lineCap: .round))
+      .applying(EyeGrid.transform(into: rect))
   }
 }
 
 #Preview("Incognito Eyes") {
-  @Previewable @State var open = true
+  @Previewable @State var on = false
   VStack(spacing: Spacing.large) {
-    IncognitoEyes(isOpen: open, size: IncognitoEyes.Size.bar)
-    IncognitoEyes(isOpen: open, size: IncognitoEyes.Size.searchToggle)
-    Button(open ? "Close" : "Open") { open.toggle() }
+    IncognitoEyes(isOn: true, size: IncognitoEyes.Size.bar * 3, entrance: .glance)
+    IncognitoEyes(isOn: on, size: IncognitoEyes.Size.searchToggle)
+    Button(on ? "Off" : "On") { on.toggle() }
   }
   .padding()
 }
