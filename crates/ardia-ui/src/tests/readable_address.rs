@@ -62,6 +62,97 @@ fn editing_an_address_shows_its_letters_and_copies_the_stored_one(cx: &mut TestA
     }
 }
 
+fn pick(browser: &Browser, cx: &mut TestAppContext, item: &str) {
+    let input = browser.view(cx, |view| view.panel.input.clone());
+    browser.update(cx, |_, window, cx| {
+        input.update(cx, |input, cx| input.run_menu_item(item, &[], window, cx));
+    });
+}
+
+#[gpui::test]
+fn the_menu_copies_the_stored_address_too(cx: &mut TestAppContext) {
+    use crate::primitives::text_editing::menu_ids;
+    for (placement, bar) in PLACES {
+        let browser = on(cx, STORED, placement, bar);
+        browser.keys(cx, "cmd-l");
+        pick(&browser, cx, menu_ids::COPY);
+        assert_eq!(copied(cx).as_deref(), Some(STORED), "{placement} {bar}");
+        browser.keys(cx, "shift-left");
+        pick(&browser, cx, menu_ids::COPY);
+        let part = READABLE.strip_suffix('2');
+        assert_eq!(copied(cx).as_deref(), part, "a part is copied as shown");
+        pick(&browser, cx, menu_ids::SELECT_ALL);
+        pick(&browser, cx, menu_ids::CUT);
+        assert_eq!(copied(cx).as_deref(), Some(STORED), "{placement} {bar}");
+        assert_eq!(field(&browser, cx).0, "");
+    }
+}
+
+#[gpui::test]
+fn an_address_pasted_into_a_site_search_is_searched_as_pasted(cx: &mut TestAppContext) {
+    use ardia_state::omnibox::site_search::{ScopeKind, SearchScope};
+    use ardia_state::omnibox::suggest::Suggestion;
+    let browser = on(cx, STORED, "field", "toolbar");
+    browser.keys(cx, "cmd-l");
+    browser.update(cx, |view, _, _| {
+        view.panel.scope = Some(SearchScope {
+            kind: ScopeKind::Site,
+            name: "Notes".into(),
+            host: "notes.example".into(),
+            url: "https://notes.example/search?q=%s".into(),
+            engine_id: None,
+            provider_id: None,
+            custom_site_id: None,
+            brand_color: None,
+        });
+    });
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(READABLE.to_owned()));
+    browser.keys(cx, "cmd-v");
+    assert_eq!(field(&browser, cx).0, READABLE);
+    let searched = browser.view(cx, |view| {
+        let items = view.panel.result.items.iter();
+        items
+            .filter_map(|item| match item {
+                Suggestion::Search { query, .. } => Some(query.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(searched.first().map(String::as_str), Some(READABLE));
+    pick(
+        &browser,
+        cx,
+        crate::primitives::text_editing::menu_ids::SELECT_ALL,
+    );
+    browser.keys(cx, "cmd-c");
+    assert_eq!(copied(cx).as_deref(), Some(READABLE), "their own text");
+}
+
+#[test]
+fn saved_passwords_are_found_by_the_name_they_show() {
+    use crate::settings::{data::SavedPassword, subpages::PasswordRow};
+    let row = |origin: &str| {
+        PasswordRow::new(SavedPassword {
+            origin: origin.to_owned(),
+            username: "Ida".to_owned(),
+        })
+    };
+    let site = row("https://xn--blbr-roah.dk:8443");
+    for wanted in [
+        "blåbær",
+        "blåbær.dk:8443",
+        "xn--blbr",
+        "https://",
+        "ida",
+        "",
+    ] {
+        assert!(site.matches(wanted), "{wanted}");
+    }
+    assert!(!site.matches("google"));
+    let lookalike = row("https://xn--ggle-graa.com:8443");
+    assert!(lookalike.matches("xn--ggle") && !lookalike.matches("gøøgle"));
+}
+
 #[gpui::test]
 fn enter_on_an_untouched_address_opens_the_stored_one(cx: &mut TestAppContext) {
     for (placement, bar) in PLACES {
@@ -123,4 +214,12 @@ fn labels_without_a_title_show_the_letters_and_encode_lookalikes() {
         assert_eq!(shown, "xn--ggle-graa.com");
     }
     assert_eq!(shown_url(LOOKALIKE), LOOKALIKE);
+    assert_eq!(
+        host_label("https://xn--ggle-graa.com:8443"),
+        "xn--ggle-graa.com:8443"
+    );
+    assert_eq!(
+        host_label("https://xn--blbr-roah.dk:8443"),
+        "blåbær.dk:8443"
+    );
 }

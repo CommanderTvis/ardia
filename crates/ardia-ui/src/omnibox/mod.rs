@@ -730,6 +730,7 @@ impl CommandPanel {
         self.input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_placeholder(placeholder(None, incognito), cx);
+            input.stands_for(&shown, text);
             input.set_text(shown, select_all, cx);
         });
         crate::primitives::text_input::focus_input(&self.input, window, cx);

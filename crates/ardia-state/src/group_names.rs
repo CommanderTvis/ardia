@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ardia_browsing_core::tab_groups::{self, FALLBACK_GROUP_NAME, host_label, site_label_key};
+use ardia_browsing_core::tab_groups::{self, FALLBACK_GROUP_NAME, shown_label, site_label_key};
 
 use crate::omnibox::url::host_of;
 
@@ -23,7 +23,7 @@ pub fn site_key(url: &str) -> String {
 }
 
 fn tidy_host(host: &str) -> String {
-    if host_label(host).is_empty() {
+    if shown_label(host).is_empty() {
         return String::new();
     }
     tab_groups::site_name(host)
@@ -56,7 +56,7 @@ fn in_every_title(titles: &[&str], site: &str) -> bool {
 }
 
 fn site_from_titles(host: &str, titles: &[&str]) -> Option<String> {
-    let label = squash(&host_label(host));
+    let label = squash(&shown_label(host));
     let looks_like_host = |site: &str| {
         let s = squash(site);
         !s.is_empty()
@@ -95,7 +95,7 @@ fn is_loaded(member: &Member) -> bool {
 pub fn site_name(members: &[Member]) -> String {
     let host = members
         .iter()
-        .map(|m| crate::omnibox::readable::readable_host(m.url))
+        .map(|m| host_of(m.url))
         .find(|h| !h.is_empty())
         .unwrap_or_default();
     let titles: Vec<&str> = members
@@ -103,7 +103,7 @@ pub fn site_name(members: &[Member]) -> String {
         .filter(|m| !m.title.is_empty() && m.title != m.url)
         .map(|m| m.title)
         .collect();
-    let label = squash(&host_label(&host));
+    let label = squash(&shown_label(&host));
     let titled_like_host = (!label.is_empty())
         .then(|| titles.iter().find(|t| squash(t) == label))
         .flatten()

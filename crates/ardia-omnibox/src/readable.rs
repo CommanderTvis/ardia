@@ -8,6 +8,12 @@ pub fn readable_url(url: &str) -> String {
     readable(url).unwrap_or_else(|| url.to_owned())
 }
 
+pub(crate) fn split_name(host: &str) -> (&str, &str) {
+    host.find([':', '/', '?', '#', '@', '\\'])
+        .and_then(|end| host.split_at_checked(end))
+        .unwrap_or((host, ""))
+}
+
 fn readable(url: &str) -> Option<String> {
     let names = url.as_bytes().array_windows::<4>();
     if !names.into_iter().any(|w| w.eq_ignore_ascii_case(b"xn--")) {
