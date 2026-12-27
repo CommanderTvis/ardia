@@ -3011,7 +3011,7 @@ fn popups_window_focus_and_extension_install_prompts() {
             tab: page,
         });
         h.pump();
-        assert_eq!(h.app.engine_tab(&tab).is_none(), by_open_in_app);
+        assert!(h.app.engine_tab(&tab).is_none() && h.state().tab(tab.as_str()).is_none());
         insert(page, "foreground_tab");
         assert_eq!(shown(true), 1, "a tab that moved to an app window");
     }
@@ -4280,4 +4280,82 @@ fn a_page_on_another_site_drops_the_old_icon_theme() {
         h.app.icon_theme_for(tab),
         Some(IconTheme::Blur { .. })
     ));
+}
+
+#[test]
+fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_between_them_stays() {
+    #[derive(Clone, Copy, Debug)]
+    enum Told {
+        LeftHome,
+        LeftOther,
+        CameHome,
+        CameToOther,
+        Quits,
+    }
+    use Told::*;
+    let all = [LeftHome, LeftOther, CameHome, CameToOther];
+    let mut orders: Vec<Vec<Told>> = all.iter().map(|&first| vec![first]).collect();
+    orders.extend(
+        all.iter()
+            .flat_map(|&a| all.iter().map(move |&b| vec![a, b])),
+    );
+    orders.extend(
+        all.iter()
+            .flat_map(|&a| all.iter().map(move |&b| (a, b)))
+            .flat_map(|(a, b)| all.iter().map(move |&c| vec![a, b, c])),
+    );
+    orders.push(vec![Quits, LeftHome]);
+    let mut outcomes = [0; 3];
+    for order in orders {
+        let h = Harness::new();
+        let home = h.window();
+        h.open(&home, "https://stays.example/");
+        let other = h.open_window(WindowKind::Main, Some("https://other.example/"));
+        let tab = h.open(&home, "https://installed.example/");
+        let page = h.live(&tab);
+        let native = [&home, &other].map(|window| h.app.engine_window(window).unwrap());
+        let (mut place, mut left) = (0, None);
+        for told in &order {
+            let came = |window: usize| EngineEvent::TabInserted {
+                window: native[window],
+                tab: page,
+                opener: None,
+                disposition: "foreground_tab".into(),
+            };
+            let went = |window: usize| EngineEvent::TabRemoved {
+                window: native[window],
+                tab: page,
+            };
+            h.engine.emit(match told {
+                LeftHome => went(0),
+                LeftOther => went(1),
+                CameHome => came(0),
+                CameToOther => came(1),
+                Quits => EngineEvent::WillShutDown,
+            });
+            match told {
+                LeftHome => left = left.or((place == 0).then_some(0)),
+                LeftOther => left = left.or((place == 1).then_some(1)),
+                CameHome => (place, left) = (0, None),
+                CameToOther => (place, left) = (1, None),
+                Quits => {}
+            }
+        }
+        h.pump();
+        let quits = matches!(order[0], Quits);
+        let state = h.state();
+        let listed = state.tab(tab.as_str()).map(|tab| tab.window_id.clone());
+        let expected = (left.is_none() || quits).then(|| [&home, &other][place].clone());
+        assert_eq!(listed, expected, "{order:?}");
+        assert_eq!(state.windows.len(), 2, "{order:?}");
+        if !quits {
+            assert_eq!(
+                h.app.engine_tab(&tab).is_some(),
+                left.is_none(),
+                "{order:?}"
+            );
+        }
+        outcomes[if expected.is_none() { 0 } else { 1 + place }] += 1;
+    }
+    assert!(outcomes.iter().all(|count| *count > 5), "{outcomes:?}");
 }
