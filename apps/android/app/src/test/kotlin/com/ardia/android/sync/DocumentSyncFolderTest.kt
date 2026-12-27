@@ -12,6 +12,8 @@ import com.ardia.mobile.SyncFolderException
 import java.io.File
 import java.io.FileNotFoundException
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -37,7 +39,7 @@ class DocumentSyncFolderTest {
         device.deleteRecursively()
     }
 
-    private fun folder(authority: String, cloud: UploadingFolder.Cloud): DocumentSyncFolder {
+    private fun folder(authority: String, cloud: UploadingFolder.Cloud, timeoutMs: Long = DocumentSyncFolder.DEFAULT_TIMEOUT_MS): DocumentSyncFolder {
         val info = ProviderInfo().apply {
             this.authority = authority
             exported = true
@@ -47,7 +49,19 @@ class DocumentSyncFolderTest {
         }
         Robolectric.buildContentProvider(UploadingFolder::class.java).create(info).get().cloud = cloud
         val tree = DocumentsContract.buildTreeDocumentUri(authority, UploadingFolder.ROOT).toString()
-        return DocumentSyncFolder(RuntimeEnvironment.getApplication().contentResolver, SyncFolderPlace(tree, null, "Sync"), pause = {})
+        return DocumentSyncFolder(RuntimeEnvironment.getApplication().contentResolver, SyncFolderPlace(tree, null, "Sync"), timeoutMs, pause = {})
+    }
+
+    private fun awaitWorkers() {
+        val until = System.nanoTime() + 10_000_000_000
+        while (System.nanoTime() < until) {
+            val busy = Thread.getAllStackTraces().any { (thread, stack) ->
+                thread.name == "ardia-sync-folder" && stack.any { it.className.startsWith("com.ardia.android.sync.") }
+            }
+            if (!busy) return
+            Thread.sleep(2)
+        }
+        throw AssertionError("a worker never finished")
     }
 
     private fun cloud(notedAfter: Int, uploadedAfter: Int, sizes: Boolean = true) =
@@ -62,16 +76,11 @@ class DocumentSyncFolderTest {
                 val cloud = cloud(notedAfter, uploadedAfter)
                 val folder = folder(NEXTCLOUD, cloud)
                 val written = runCatching { folder.write("scope.nns", sealed) }
-                if (written.isFailure) assertTrue(case, cloud.server.isEmpty())
                 cloud.finish()
-                if (written.isSuccess) {
-                    succeeded++
-                    assertEquals(case, setOf("scope.nns"), cloud.server.keys)
-                } else {
-                    assertTrue(case, written.exceptionOrNull() is SyncFolderException.Unavailable)
-                    assertTrue(case, cloud.server.keys.all { it == "scope.nns" })
-                }
-                for (bytes in cloud.server.values) assertArrayEquals(case, sealed, bytes)
+                if (written.isSuccess) succeeded++ else assertTrue(case, written.exceptionOrNull() is SyncFolderException.Unavailable)
+                assertEquals(case, setOf("scope.nns"), cloud.server.keys)
+                assertArrayEquals(case, sealed, cloud.server["scope.nns"])
+                assertFalse(case, cloud.removedDuringUpload)
                 assertEquals(case, notedAfter <= 5, written.isSuccess)
                 assertFalse(case, cloud.readTooEarly)
             }
@@ -93,9 +102,8 @@ class DocumentSyncFolderTest {
                     stopped++
                     assertTrue(case, written.exceptionOrNull() is SyncFolderException.TimedOut)
                 }
+                awaitWorkers()
                 cloud.finish()
-                val until = System.nanoTime() + 10_000_000_000
-                while (!cloud.isWhole(sealed) && System.nanoTime() < until) Thread.sleep(5)
                 assertTrue(case, cloud.isWhole(sealed))
                 assertFalse(case, cloud.removedDuringUpload)
                 cloud.device.listFiles()?.forEach { it.delete() }
@@ -133,6 +141,74 @@ class DocumentSyncFolderTest {
     }
 
     @Test
+    fun aFileThatCanNotBeReadBackIsLeftForTheFolderToFinish() {
+        val cloud = cloud(notedAfter = 1, uploadedAfter = 99).apply { reading = { throw FileNotFoundException("offline") } }
+        val folder = folder(NEXTCLOUD, cloud)
+        assertThrows(SyncFolderException.Unavailable::class.java) { folder.write("scope.nns", sealed) }
+        cloud.finish()
+        assertFalse(cloud.removedDuringUpload)
+        assertArrayEquals(sealed, cloud.server["scope.nns"])
+    }
+
+    @Test
+    fun aStopWhileTheFileCanNotBeReadBackIsReportedAsAStop() {
+        var stopped = 0
+        for (at in 1..20) {
+            var fired = false
+            val cloud = cloud(notedAfter = 1, uploadedAfter = 99).apply { reading = { throw FileNotFoundException("offline") } }
+            val folder = folder(NEXTCLOUD, cloud)
+            cloud.onCall = {
+                if (it == at) {
+                    fired = true
+                    folder.cancelAll()
+                }
+            }
+            val failure = runCatching { folder.write("scope.nns", sealed) }.exceptionOrNull()
+            awaitWorkers()
+            assertEquals("stopped at call $at", fired, failure is SyncFolderException.TimedOut)
+            if (fired) stopped++
+            cloud.device.listFiles()?.forEach { it.delete() }
+        }
+        assertTrue(stopped > 8)
+    }
+
+    @Test
+    fun whatAStoppedCreateLeftBehindIsSeenByTheNextWrite() {
+        for (directory in listOf(false, true)) {
+            val cloud = cloud(notedAfter = 1, uploadedAfter = 1).apply { keepsRemoved = true }
+            val folder = folder(NEXTCLOUD, cloud)
+            cloud.creating = { folder.cancelAll() }
+            val create = { if (directory) folder.createDirectory("scope") else folder.write("scope", sealed) }
+            assertThrows(SyncFolderException.TimedOut::class.java) { create() }
+            awaitWorkers()
+            cloud.creating = {}
+            folder.resume()
+            assertThrows(SyncFolderException.Exists::class.java) { create() }
+        }
+    }
+
+    @Test
+    fun aFolderThatIsSlowToTakeTheFileKeepsIt() {
+        val taken = CountDownLatch(1)
+        val cloud = cloud(notedAfter = 1, uploadedAfter = 1).apply { closing = { taken.await(30, TimeUnit.SECONDS) } }
+        val folder = folder(NEXTCLOUD, cloud, timeoutMs = 2_000)
+        assertThrows(SyncFolderException.TimedOut::class.java) { folder.write("scope.nns", sealed) }
+        taken.countDown()
+        awaitWorkers()
+        cloud.finish()
+        assertFalse(cloud.removedDuringUpload)
+        assertArrayEquals(sealed, cloud.server["scope.nns"])
+    }
+
+    @Test
+    fun aFileThatComesBackChangedIsRemoved() {
+        val cloud = cloud(notedAfter = 1, uploadedAfter = 2).apply { reading = { file -> file.also { it.writeBytes(byteArrayOf(1, 2, 3)) } } }
+        val folder = folder(NEXTCLOUD, cloud)
+        assertThrows(SyncFolderException.Unavailable::class.java) { folder.write("scope.nns", sealed) }
+        assertTrue(cloud.server.isEmpty())
+    }
+
+    @Test
     fun aFolderOnThePhoneNeverShowsAHalfWrittenFileUnderItsName() {
         val cloud = cloud(notedAfter = 0, uploadedAfter = 0)
         folder(DocumentSyncFolder.DEVICE_STORAGE, cloud).write("scope.nns", sealed)
@@ -162,6 +238,10 @@ class UploadingFolder : DocumentsProvider() {
         var refuses = false
         var overhead = 0L
         var readTooEarly = false
+        var reading: (File) -> File = { it }
+        var closing: () -> Unit = {}
+        var creating: () -> Unit = {}
+        var keepsRemoved = false
         var removedDuringUpload = false
         var onCall: (Int) -> Unit = {}
         private val calls = AtomicInteger()
@@ -257,7 +337,7 @@ class UploadingFolder : DocumentsProvider() {
 
         @Synchronized
         fun delete(id: String) {
-            if (writing?.let { it.id == id && it.noted } == true) removedDuringUpload = true
+            if (writing?.id == id) removedDuringUpload = true
             server.remove(names.remove(id) ?: throw FileNotFoundException(id))
             kept.remove(id)?.delete()
         }
@@ -292,6 +372,7 @@ class UploadingFolder : DocumentsProvider() {
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String? {
         cloud.call()
+        cloud.creating()
         return if (cloud.refuses) null else cloud.create(displayName)
     }
 
@@ -299,9 +380,15 @@ class UploadingFolder : DocumentsProvider() {
         cloud.call()
         if (documentId !in cloud.names) throw FileNotFoundException(documentId)
         return if (mode == "r") {
-            ParcelFileDescriptor.open(cloud.openToRead(documentId), ParcelFileDescriptor.MODE_READ_ONLY)
+            ParcelFileDescriptor.open(cloud.reading(cloud.openToRead(documentId)), ParcelFileDescriptor.MODE_READ_ONLY)
         } else {
-            ParcelFileDescriptor.open(cloud.openToWrite(documentId), ParcelFileDescriptor.parseMode(mode))
+            val opened = ParcelFileDescriptor.open(cloud.openToWrite(documentId), ParcelFileDescriptor.parseMode(mode))
+            object : ParcelFileDescriptor(opened) {
+                override fun close() {
+                    cloud.closing()
+                    super.close()
+                }
+            }
         }
     }
 
@@ -313,7 +400,7 @@ class UploadingFolder : DocumentsProvider() {
 
     override fun deleteDocument(documentId: String) {
         cloud.call()
-        cloud.delete(documentId)
+        if (!cloud.keepsRemoved) cloud.delete(documentId)
     }
 
     companion object {

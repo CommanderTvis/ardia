@@ -26,6 +26,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 class DocumentSyncFolder(
@@ -141,8 +142,7 @@ class DocumentSyncFolder(
         val wanted = nameOf(path)
         val parent = directoryId(parentPath) ?: throw FileNotFoundException(parentPath)
         if (children(parentPath, parent)[wanted] != null) throw AlreadyThere()
-        val made = create(parent, wanted, directory = true)
-        listings.remove(parentPath)
+        val made = createListed(parent, parentPath, wanted, directory = true)
         if (made.name != wanted || !made.directory) {
             runCatching { deleteDocument(made.id) }
             if (children(parentPath, parent)[wanted] != null) throw AlreadyThere()
@@ -162,23 +162,22 @@ class DocumentSyncFolder(
     override fun startDownload(path: String) {}
 
     private fun writeInPlace(parent: String, parentPath: String, wanted: String, bytes: ByteArray) {
-        val target = children(parentPath, parent)[wanted] ?: create(parent, wanted, directory = false).also { listings.remove(parentPath) }
+        val target = children(parentPath, parent)[wanted] ?: createListed(parent, parentPath, wanted, directory = false)
         if (target.name != wanted || target.directory) {
             discard(document(target.id))
             listings.remove(parentPath)
             throw IOException("the folder named the file differently")
         }
-        var keeps = false
+        val keeps = AtomicBoolean()
         try {
-            writeDocument(target.id, bytes)
-            keeps = true
+            writeDocument(target.id, bytes) { keeps.set(true) }
             awaitTaken(target.id, bytes.size.toLong())
             prove(target.id, bytes)
-        } catch (broken: NotProven) {
-            keeps = false
+        } catch (broken: Altered) {
+            keeps.set(false)
             throw broken
         } finally {
-            if (!keeps) discard(document(target.id))
+            if (!keeps.get()) discard(document(target.id))
             listings.remove(parentPath)
         }
     }
@@ -197,20 +196,24 @@ class DocumentSyncFolder(
     }
 
     private fun prove(id: String, bytes: ByteArray) {
+        var altered = false
         for (wait in PROOF_WAITS_MS + listOf(-1L)) {
             val stored = try {
                 readLimited(id, bytes.size.toLong())
             } catch (late: Late) {
                 throw late
+            } catch (stopped: Stopped) {
+                throw stopped
             } catch (unreadable: IOException) {
                 null
             }
             if (stored != null && stored.contentEquals(bytes)) return
+            altered = stored != null
             if (wait < 0) break
             if (cancelled) throw Stopped()
             pause(wait)
         }
-        throw NotProven()
+        throw if (altered) Altered() else NotProven()
     }
 
     private fun directoryId(path: String): String? {
@@ -294,6 +297,12 @@ class DocumentSyncFolder(
         }
     }
 
+    private fun createListed(parent: String, parentPath: String, name: String, directory: Boolean): Item = try {
+        create(parent, name, directory)
+    } finally {
+        listings.remove(parentPath)
+    }
+
     private fun create(parent: String, name: String, directory: Boolean): Item {
         val mime = if (directory) Document.MIME_TYPE_DIR else SEALED_MIME
         val handed = AtomicReference<Uri?>()
@@ -340,13 +349,14 @@ class DocumentSyncFolder(
         ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { readUpTo(it, limit) }
     }
 
-    private fun writeDocument(id: String, bytes: ByteArray) {
+    private fun writeDocument(id: String, bytes: ByteArray, written: () -> Unit = {}) {
         timed<Unit>(stoppable = false) { signal ->
             val descriptor = resolver.openFileDescriptor(document(id), "wt", signal) ?: throw FileNotFoundException(id)
             descriptor.use {
                 FileOutputStream(it.fileDescriptor).let { out ->
                     out.write(bytes)
                     out.flush()
+                    written()
                     runCatching { it.fileDescriptor.sync() }
                 }
             }
@@ -476,6 +486,7 @@ class DocumentSyncFolder(
     private class Late : IOException("the sync folder didn't answer in time")
     private class Stopped : IOException("the sync was stopped")
     private class NotProven : IOException("the folder couldn't read back what it was given")
+    private class Altered : IOException("the folder gave back something else than it was given")
     private class AlreadyThere : IOException("that item is already in the sync folder")
     private class TooLarge : IOException("that file is larger than sync reads")
     private class NotDownloaded : IOException("that file isn't on this phone yet")
