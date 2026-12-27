@@ -4292,6 +4292,7 @@ fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_betwe
         CameToOther,
         CameOutside,
         Quits,
+        Closes,
     }
     use Told::*;
     let all = [LeftHome, LeftOther, CameHome, CameToOther, CameOutside];
@@ -4305,7 +4306,7 @@ fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_betwe
             .flat_map(|&a| all.iter().map(move |&b| (a, b)))
             .flat_map(|(a, b)| all.iter().map(move |&c| vec![a, b, c])),
     );
-    orders.push(vec![Quits, LeftHome]);
+    orders.extend([vec![Quits, LeftHome], vec![Closes, LeftHome]]);
     let mut outcomes = [0; 3];
     for order in orders {
         let h = Harness::new();
@@ -4343,29 +4344,31 @@ fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_betwe
                     h.engine.begin_quitting();
                     continue;
                 }
+                Closes => {
+                    h.engine.hold_window_closes(home_native, true);
+                    h.patch_settings(SettingsPatch::new().set("warnBeforeClosingWindow", false));
+                    h.app.request_window_close(home.clone());
+                    let close = MockCall::Window(home_native, WindowCommand::Close);
+                    assert!(h.calls().contains(&close), "the window started closing");
+                    continue;
+                }
             });
             match told {
                 LeftHome => left = left.or((place == 0).then_some(0)),
                 LeftOther => left = left.or((place == 1).then_some(1)),
                 CameHome => (place, left) = (0, None),
                 CameToOther => (place, left) = (1, None),
-                CameOutside | Quits => {}
+                CameOutside | Quits | Closes => {}
             }
         }
         h.pump();
-        let quits = matches!(order[0], Quits);
+        let kept = left.is_none() || matches!(order[0], Quits | Closes);
         let state = h.state();
         let listed = state.tab(tab.as_str()).map(|tab| tab.window_id.clone());
-        let expected = (left.is_none() || quits).then(|| [&home, &other][place].clone());
+        let expected = kept.then(|| [&home, &other][place].clone());
         assert_eq!(listed, expected, "{order:?}");
         assert_eq!(state.windows.len(), 2, "{order:?}");
-        if !quits {
-            assert_eq!(
-                h.app.engine_tab(&tab).is_some(),
-                left.is_none(),
-                "{order:?}"
-            );
-        }
+        assert_eq!(h.app.engine_tab(&tab), kept.then_some(page), "{order:?}");
         outcomes[if expected.is_none() { 0 } else { 1 + place }] += 1;
     }
     assert!(outcomes.iter().all(|count| *count > 5), "{outcomes:?}");
