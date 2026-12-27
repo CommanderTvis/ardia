@@ -1,7 +1,7 @@
 import Testing
 
 final class PageTurns {
-  static let shared = PageTurns(slots: 4)
+  static let shared = PageTurns(slots: 6)
   let slots: Int
   private var free: Int
   private var waiting: [(isAlone: Bool, start: () -> Void)] = []

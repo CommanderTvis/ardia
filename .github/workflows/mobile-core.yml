@@ -545,7 +545,6 @@ jobs:
           }
           (
             set -euo pipefail
-            trap 'xcrun simctl shutdown "$SIM_DEVICE" >/dev/null 2>&1 || true' EXIT
             cache=(COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES "COMPILATION_CACHE_CAS_PATH=$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=3G)
             core=(-scheme ArdiaMobileCore -destination "id=$SIM_DEVICE" -derivedDataPath "$RUNNER_TEMP/dd" -jobs "$half" "${cache[@]}")
             runtime=(-scheme ArdiaRuntime SWIFT_SUPPRESS_WARNINGS=NO -destination "id=$SIM_DEVICE" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm-runtime" -derivedDataPath "$RUNNER_TEMP/runtime" -jobs "$ncpu" "${cache[@]}")
@@ -572,7 +571,7 @@ jobs:
             xcrun simctl bootstatus "$SIM_DEVICE" -b
             (
               cd apps/iphone/ArdiaRuntime
-              timed "ArdiaRuntime tests" xcodebuild test-without-building "${runtime[@]}"
+              timed "ArdiaRuntime tests" xcodebuild test-without-building -xctestrun "$RUNNER_TEMP"/runtime/Build/Products/ArdiaRuntime*.xctestrun -destination "id=$SIM_DEVICE" -derivedDataPath "$RUNNER_TEMP/runtime-tests"
             ) 2>&1 | tee "$runtime_log"
             declared="$(grep -rhoE --include='*.swift' '@Test\b' apps/iphone/ArdiaRuntime/Tests | wc -l | tr -d ' ')"
             ran="$(sed -nE 's/.*Test run with ([0-9]+) tests? in [0-9]+ suites? passed.*/\1/p' "$runtime_log")"

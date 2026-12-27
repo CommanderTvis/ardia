@@ -5311,7 +5311,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   assert.equal(simStep.env.RUN_MOBILE_CORE_TESTS, "${{ needs.changes.outputs.mobile_core_changed }}");
   assert.ok(simStep.run.includes('ARDIA_SKIP_CONTENT_RULES=1 timed "iPhone app build" xcodebuild build'));
   assert.ok(simStep.run.includes('xcrun simctl bootstatus "$SIM_DEVICE" -b'));
-  assert.ok(simStep.run.includes('xcrun simctl shutdown "$SIM_DEVICE"'));
+  assert.ok(!simStep.run.includes("simctl shutdown"), "the job doesn't wait for a simulator to shut down on a Mac that is thrown away");
   assert.equal((simStep.run.match(/COMPILATION_CACHE_LIMIT_SIZE=3G/g) ?? []).length, 2);
   assert.ok(repoFile("apps/iphone/scripts/release-ios").includes("COMPILATION_CACHE_LIMIT_SIZE=2048"));
   const cargoToml = repoFile("Cargo.toml");
@@ -6054,6 +6054,7 @@ test("mobile-core compiles the simulator tests while the simulator boots and bes
       '  for arg in "$@"; do',
       '    if [ "$prev" = -scheme ]; then scheme="$arg"; fi',
       '    if [ "$prev" = -jobs ]; then jobs="$arg"; fi',
+      '    if [ "$prev" = -xctestrun ]; then case "$arg" in "$RUNNER_TEMP"/runtime/Build/Products/ArdiaRuntime*) scheme=ArdiaRuntime ;; esac; fi',
       '    prev="$arg"',
       '  done',
       '  printf "start:%s:%s:j=%s:skip=%s\\n" "$1" "$scheme" "$jobs" "${ARDIA_SKIP_CONTENT_RULES:-0}" >> "$EVENTS"',
@@ -6087,17 +6088,15 @@ test("mobile-core compiles the simulator tests while the simulator boots and bes
   const full = runCase({});
   assert.equal(full.res.status, 0, full.res.stdout + full.res.stderr);
   assert.ok(full.events.includes("xcrun:simctl bootstatus SIM-1 -b"));
-  assert.ok(full.events.includes("xcrun:simctl shutdown SIM-1"));
   assert.ok(full.events.includes("start:build:Ardia:j=3:skip=1"));
-  const shutdown = full.events.indexOf("xcrun:simctl shutdown SIM-1");
-  for (const [scheme, jobs] of [["ArdiaMobileCore", 3], ["ArdiaRuntime", 6]]) {
+  for (const [scheme, jobs, testJobs] of [["ArdiaMobileCore", 3, 3], ["ArdiaRuntime", 6, ""]]) {
     const built = full.events.indexOf(`end:build-for-testing:${scheme}`);
-    const booted = full.events.lastIndexOf("xcrun:simctl bootstatus SIM-1 -b", full.events.indexOf(`start:test-without-building:${scheme}:j=${jobs}:skip=0`));
-    const tested = full.events.indexOf(`start:test-without-building:${scheme}:j=${jobs}:skip=0`);
+    const booted = full.events.lastIndexOf("xcrun:simctl bootstatus SIM-1 -b", full.events.indexOf(`start:test-without-building:${scheme}:j=${testJobs}:skip=0`));
+    const tested = full.events.indexOf(`start:test-without-building:${scheme}:j=${testJobs}:skip=0`);
     assert.ok(full.events.includes(`start:build-for-testing:${scheme}:j=${jobs}:skip=0`));
-    assert.ok(built >= 0 && built < booted && booted < tested && tested < shutdown, `${scheme}: ${full.events}`);
+    assert.ok(built >= 0 && built < booted && booted < tested, `${scheme}: ${full.events}`);
   }
-  assert.ok(full.events.indexOf("end:test-without-building:ArdiaMobileCore") < full.events.indexOf("start:test-without-building:ArdiaRuntime:j=6:skip=0"), "the suites never share the simulator");
+  assert.ok(full.events.indexOf("end:test-without-building:ArdiaMobileCore") < full.events.indexOf("start:test-without-building:ArdiaRuntime:j=:skip=0"), "the suites never share the simulator");
   assert.ok(full.events.indexOf("start:build-for-testing:ArdiaRuntime:j=6:skip=0") < full.events.indexOf("start:test-without-building:ArdiaMobileCore:j=3:skip=0"), "the runtime tests compile beside the core suite");
 
   const nice = (run) => Number(full.events.find((event) => event.startsWith(`nice:${run}:`)).split(":").at(-1));
@@ -6118,7 +6117,6 @@ test("mobile-core compiles the simulator tests while the simulator boots and bes
     for (const action of ["build-for-testing", "test-without-building"]) {
       const failSim = runCase({ FAIL: `${action}:${scheme}` });
       assert.notEqual(failSim.res.status, 0, `${action} ${scheme}`);
-      assert.ok(failSim.events.includes("xcrun:simctl shutdown SIM-1"));
       assert.ok(failSim.events.includes("end:build:Ardia"));
     }
   }

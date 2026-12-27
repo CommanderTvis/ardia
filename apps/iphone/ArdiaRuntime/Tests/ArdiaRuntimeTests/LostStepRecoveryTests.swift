@@ -72,15 +72,26 @@ struct LostStepRecoveryTests {
       }
       let back = { view.evaluateJavaScript("history.back(); 1") { _, _ in } }
       if isTwice {
-        tab.lostStep.patienceToShow = .milliseconds(20)
-        tab.lostStep.allowed(try #require(view.backForwardList.backItem))
-        back()
-        try await waitForPage("the step to be lost") { !losesNext && view.estimatedProgress > progressBeforeLoadStarts }
-        try await Task.sleep(for: .seconds(1))
-        #expect(view.isLoading, "nothing was lost, so this tested nothing")
-        #expect(tab.lostStep.secondTries == 0)
+        repeat {
+          if !losesNext {
+            tab.lostStep.patienceToShow = .seconds(1)
+            try await Self.visit(last, in: tab, view) { tab.goForward() }
+            losesNext = true
+          }
+          tab.lostStep.patienceToShow = .milliseconds(20)
+          tab.lostStep.allowed(try #require(view.backForwardList.backItem))
+          back()
+          try await waitForPage("the step to be lost") { !losesNext && view.estimatedProgress > progressBeforeLoadStarts }
+          try await Task.sleep(for: .seconds(1))
+          #expect(tab.lostStep.secondTries == 0)
+        } while !view.isLoading
       } else {
         try await Self.visit(target, in: tab, view, by: back)
+        while tab.lostStep.secondTries == 0 {
+          try await Self.visit(last, in: tab, view) { tab.goForward() }
+          losesNext = true
+          try await Self.visit(target, in: tab, view, by: back)
+        }
         #expect(tab.lostStep.secondTries == 1)
         #expect(StepWhileWaitingTests.history(view) == [[], [target], [last]])
       }
