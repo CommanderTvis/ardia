@@ -90,13 +90,15 @@ public static class FilmInput {
     }
     origin = new POINT(); return target != IntPtr.Zero && ClientToScreen(target, ref origin);
   }
+  static string Title(IntPtr hwnd) { var text = new System.Text.StringBuilder(200); GetWindowTextW(hwnd, text, 200); return "\"" + text + "\""; }
   public static string InFront(int pid) {
-    var front = GetAncestor(GetForegroundWindow(), 3);
+    var front = GetForegroundWindow();
     if (front == IntPtr.Zero) return "no window";
-    uint owner; GetWindowThreadProcessId(front, out owner);
-    var title = new System.Text.StringBuilder(200); GetWindowTextW(front, title, 200);
+    uint process; GetWindowThreadProcessId(front, out process);
     RECT r; GetWindowRect(front, out r);
-    return (owner == pid ? "Ardia's" : "another program's") + " window \"" + title + "\" at " + r.Left + "," + r.Top + " to " + r.Right + "," + r.Bottom + (IsZoomed(front) ? ", maximized" : "");
+    var owner = GetAncestor(front, 3);
+    return (process == pid ? "Ardia's" : "another program's") + " window " + Title(front) + " at " + r.Left + "," + r.Top + " to " + r.Right + "," + r.Bottom
+      + (IsZoomed(front) ? ", maximized" : "") + (owner == front || owner == IntPtr.Zero ? "" : ", opened by " + Title(owner));
   }
   public static void Front(IntPtr hwnd) { SetForegroundWindow(hwnd); }
   static void Send(INPUT input) { if (SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) != 1) throw new Exception("SendInput was refused: " + Marshal.GetLastWin32Error()); Thread.Sleep(30); }

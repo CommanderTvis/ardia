@@ -307,6 +307,13 @@ test("the script for a second display stops at once anywhere else", { skip: noPw
   }
 });
 
+test("state describes the window in front itself, such as a file dialog, and only names the one it belongs to", () => {
+  const shown = driver.slice(driver.indexOf("public static string InFront("), driver.indexOf("public static void Front("));
+  assert.match(shown, /var front = GetForegroundWindow\(\);/);
+  for (const about of ["GetWindowThreadProcessId(front,", "GetWindowRect(front,", "IsZoomed(front)", '" window " + Title(front)']) assert.ok(shown.includes(about), about);
+  assert.deepEqual(shown.match(/\(owner[,)]/g), ["(owner)"], "the owner is only named");
+});
+
 test("shots and moves reach the whole desktop", () => {
   assert.match(driver, /CopyFromScreen\(\$desktop\.X, \$desktop\.Y, 0, 0, \$bitmap\.Size\)/);
   assert.match(driver, /Mouse\(0xC001u, Absolute\(x - GetSystemMetrics\(76\), GetSystemMetrics\(78\)\), Absolute\(y - GetSystemMetrics\(77\), GetSystemMetrics\(79\)\), 0\)/);
