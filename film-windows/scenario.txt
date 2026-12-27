@@ -1,0 +1,32 @@
+state at the start
+open https://example.com/
+wait 3
+key ctrl+l
+key leftbracket
+key rightbracket
+wait 1
+shot brackets
+key escape
+key escape
+key win+shift+right
+wait 2
+state after Win+Shift+Right
+shot second-display
+move 1500,300
+wait 1
+click 1500,400
+wait 1
+state after a click on the second display
+key win+shift+left
+wait 2
+state after Win+Shift+Left
+launch ardia://settings/tabs
+wait 3
+state after the second launch
+shot second-launch
+launch
+wait 3
+state after a launch without arguments
+click 1900,700
+wait 1
+state after a click beside Ardia
