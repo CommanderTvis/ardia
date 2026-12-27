@@ -1,9 +1,11 @@
 use crate::common::{World, check_invariants};
 use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate};
 use ardia_state::groups::{GroupColor, ancestors};
+use ardia_state::model::restore_id;
 use ardia_state::splits::SplitSide;
 use ardia_state::{GroupId, TabId, WindowId};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const OUTER: &str = "Outer";
 const INNER: &str = "Inner";
@@ -882,4 +884,54 @@ fn a_page_goes_back_to_the_pin_in_its_own_container() {
         assert_eq!(containers.collect::<Vec<_>>(), [None, Some(work.clone())]);
     }
     assert!(s.groups[&scene.named(OUTER, 0)].tab_ids.contains(&kept));
+}
+
+#[test]
+fn a_page_removed_from_history_does_not_shift_which_page_belongs_to_which_pin() {
+    let mut scene = pinned_scene(false, 0);
+    for name in ["two", "last"] {
+        let tab = page(&scene, name, 1);
+        scene.w.act(Action::ActivateTab { tab });
+    }
+    let kept = page(&scene, "one", 0);
+    let profile = scene.w.state.tabs[&kept].profile_id.clone();
+    let group = scene.named(OUTER, 1);
+    scene.w.act(Action::CloseGroup { group });
+    go_to(&mut scene, &kept, "https://two.example/");
+    scene.w.act(Action::RemoveHistory {
+        profile,
+        url: "https://one.example/".into(),
+    });
+    assert_eq!(scene.w.state.closed.groups[0].tabs.len(), 1);
+    scene.w.act(Action::ReopenClosed { window: None });
+    check_invariants(&scene.w.state);
+    let s = &scene.w.state;
+    assert!(s.tabs[&kept].page.has_page(), "the page stays open");
+    assert!(s.group_of(kept.as_str()).is_none(), "it isn't that pin");
+    for window in [0, 1] {
+        assert_eq!(s.groups[&scene.named(OUTER, window)].tab_ids.len(), 1);
+    }
+}
+
+#[test]
+fn a_sleeping_pin_with_its_own_history_comes_back_with_it() {
+    let mut scene = pinned_scene(false, 0);
+    let kept = page(&scene, "one", 0);
+    let asleep = page(&scene, "one", 1);
+    let own = TabId::new("its-own-history");
+    let tabs = Arc::make_mut(&mut scene.w.state.tabs);
+    let tab = tabs.get_mut(&asleep).expect("the other copy");
+    assert!(!tab.page.has_page());
+    Arc::make_mut(tab).page.wake = Some(restore_id(&own));
+    let group = scene.named(OUTER, 1);
+    scene.w.act(Action::CloseGroup { group });
+    scene.w.act(Action::ReopenClosed { window: None });
+    check_invariants(&scene.w.state);
+    let s = &scene.w.state;
+    assert!(s.tabs[&kept].page.has_page(), "the other page stays open");
+    let folder = &s.groups[&scene.named(OUTER, 1)];
+    let mut histories = folder.tab_ids.iter().map(|t| s.tabs[t].history_key());
+    assert!(histories.any(|key| key == own), "its history is there");
+    let twice = scene.folders_listed_twice();
+    assert!(twice.is_empty(), "{twice:?} twice");
 }

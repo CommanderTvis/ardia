@@ -120,7 +120,7 @@ pub struct Outcome {
     pub counts: Vec<(&'static str, u64)>,
     pub reopened: Option<Reopened>,
     pub reopened_tabs: Vec<(TabId, TabId)>,
-    pub(crate) kept_pages: HashMap<String, String>,
+    pub kept_pages: HashMap<String, String>,
     pub layout: Option<crate::saved_layout::RestoredLayout>,
 }
 

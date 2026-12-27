@@ -29,11 +29,20 @@ impl Tx<'_> {
         if !group.pinned {
             return;
         }
-        let pins = group.tab_ids.iter();
-        let kept: Vec<Option<TabId>> = pins.map(|t| self.page_kept_for(t)).collect();
-        if kept.iter().any(Option::is_some) {
-            let kept = kept.iter().map(|t| t.as_ref().map(TabId::as_str));
-            extra.insert(KEPT_PAGES.into(), kept.map(Value::from).collect());
+        let mut pages = Fields::new();
+        for pin in group.tab_ids.iter().filter_map(|t| self.s.tabs.get(t)) {
+            let closed = self.closing_page(pin);
+            let own = self.page_owner(&closed);
+            let Some(kept) = self.page_kept_for(&pin.id) else {
+                continue;
+            };
+            let has_own_history = own.page.has_page() || dropped_copies::was_opened(own);
+            if own.id == kept || !has_own_history {
+                pages.insert(own.history_key().to_string(), kept.to_string().into());
+            }
+        }
+        if !pages.is_empty() {
+            extra.insert(KEPT_PAGES.into(), pages.into());
         }
     }
 
@@ -42,9 +51,12 @@ impl Tx<'_> {
         self.out
             .reopened_tabs
             .extend(closed.zip(made.iter().cloned()));
-        let kept = entry.extra.get(KEPT_PAGES).and_then(Value::as_array);
-        for (id, kept) in made.iter().zip(kept.into_iter().flatten()) {
-            if let Some(kept) = kept.as_str() {
+        let kept = entry.extra.get(KEPT_PAGES).and_then(Value::as_object);
+        let Some((kept, histories)) = kept.zip(entry.tab_ids.as_ref()) else {
+            return;
+        };
+        for (id, history) in made.iter().zip(histories) {
+            if let Some(kept) = kept.get(history).and_then(Value::as_str) {
                 self.out.kept_pages.insert(id.to_string(), kept.to_owned());
             }
         }
