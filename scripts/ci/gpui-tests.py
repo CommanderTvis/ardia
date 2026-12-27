@@ -1922,24 +1922,23 @@ def tracked_child(command, label, **options):
 
 
 def read_as_root(budget, *command):
-    left = budget.remaining(GPU_RESET_BUDGET)
-    if not left:
+    if not budget.remaining(1):
         return None
-    with tempfile.TemporaryFile() as shown:
-        try:
+    try:
+        with tempfile.TemporaryFile() as shown:
             process = subprocess.Popen(
                 ["sudo", "-n", *map(str, command)],
                 stdin=subprocess.DEVNULL, stdout=shown, stderr=subprocess.DEVNULL,
             )
-        except OSError:
-            return ""
-        try:
-            process.wait(timeout=left)
-        except subprocess.TimeoutExpired:
-            with suppress(OSError):
-                process.kill()
-            return None
-        return read_log(shown)
+            try:
+                process.wait(timeout=budget.remaining(GPU_RESET_BUDGET))
+            except subprocess.TimeoutExpired:
+                with suppress(OSError):
+                    process.kill()
+                return None
+            return read_log(shown)
+    except OSError:
+        return ""
 
 
 def gpu_reset_budget():

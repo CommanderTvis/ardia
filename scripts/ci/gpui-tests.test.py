@@ -4169,6 +4169,8 @@ class RunnerTest(unittest.TestCase):
             with patch.object(gpui.subprocess, "Popen", side_effect=problem), patch.object(gpui, "GPU_RESET_WAIT", 0):
                 self.assertEqual(gpui.recent_gpu_resets(gpui.gpu_reset_budget()), set())
                 self.assertIn("no new GPU reset report", gpui.gpu_resets(set()))
+        with patch.object(gpui.tempfile, "TemporaryFile", side_effect=OSError(24, "Too many open files")):
+            self.assertEqual(gpui.read_as_root(gpui.Deadline(30), "cat", "/a"), "")
 
     def test_every_read_of_the_reports_shares_one_budget_that_ends_with_the_test_deadline(self):
         for left, read in ((None, 1), (100, 1), (10, 1), (5, 0), (0, 0), (-3, 0)):
@@ -4216,11 +4218,16 @@ class RunnerTest(unittest.TestCase):
         now, waits = [0.0], []
         budget = gpui.Deadline(4, clock=lambda: now[0])
         child = SimpleNamespace(wait=lambda timeout: waits.append(timeout))
-        with patch.object(gpui.subprocess, "Popen", return_value=child):
-            for spent, shown in ((0, ""), (3, ""), (1, None)):
+
+        def start(*command, **options):
+            now[0] += 0.5
+            return child
+
+        with patch.object(gpui.subprocess, "Popen", side_effect=start):
+            for spent, shown in ((0, ""), (2, ""), (1, None)):
                 now[0] += spent
                 self.assertEqual(gpui.read_as_root(budget, "cat", "/a"), shown)
-        self.assertEqual(waits, [4, 1])
+        self.assertEqual(waits, [3.5, 1], "starting the read counts too")
 
     def test_a_read_that_cannot_be_killed_is_left_behind_at_the_limit(self):
         for refused in (None, PermissionError("a process of root")):
