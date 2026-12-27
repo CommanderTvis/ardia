@@ -8,10 +8,12 @@ use crate::platform::linux_login::{
 };
 
 pub(super) fn installed() -> bool {
-    let home = data_home(
+    let Some(home) = data_home(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
-    );
+    ) else {
+        return false;
+    };
     let dirs = std::env::var_os("XDG_DATA_DIRS")
         .filter(|dirs| !dirs.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -25,7 +27,7 @@ pub(super) fn installed() -> bool {
         return false;
     };
     matches_installation(
-        home.as_deref(),
+        Some(&home),
         std::env::split_paths(&dirs),
         &path,
         &exe,
@@ -34,13 +36,11 @@ pub(super) fn installed() -> bool {
 }
 
 fn data_home(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    xdg.map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| {
-            home.map(Path::new)
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join(".local/share"))
-        })
+    let dir = match xdg.filter(|value| !value.is_empty()) {
+        Some(value) => PathBuf::from(value),
+        None => Path::new(home?).join(".local/share"),
+    };
+    dir.is_absolute().then_some(dir)
 }
 
 fn program(name: &str, path: &OsStr) -> Option<PathBuf> {
@@ -99,26 +99,38 @@ fn matches_installation(
 ) -> bool {
     let id = crate::system_setup::desktop_id(None);
     let mut remaining = 8192;
+    let mut earlier = std::collections::HashSet::new();
     let nix = exe.ancestors().nth(3).filter(|prefix| {
         prefix.join("lib/ardia/ardia") == exe
             && read_desktop_entry(&exe.with_file_name(MARKER_NAME))
                 .is_some_and(|marker| read_marker(Some(marker.as_bytes())) == PackageManager::Nix)
     });
     let private_share = nix.map(|prefix| prefix.join("share"));
-    let shared = dirs.filter(|dir| dir.is_absolute() && Some(dir) != private_share.as_ref());
+    let shared =
+        dirs.filter(|dir| !dir.as_os_str().is_empty() && Some(dir) != private_share.as_ref());
     for dir in home.map(Path::to_owned).into_iter().chain(shared) {
+        if !dir.is_absolute()
+            || dir
+                .as_os_str()
+                .as_encoded_bytes()
+                .iter()
+                .any(|byte| b":*?[".contains(byte))
+        {
+            return false;
+        }
         let applications = dir.join("applications");
         let file = applications.join(&id);
         if std::fs::symlink_metadata(&file).is_err_and(|err| err.kind() == ErrorKind::NotFound) {
-            if !unshadowed(&applications, &id, 32, &mut remaining) {
-                return false;
-            }
+            earlier.insert(applications);
             continue;
         }
         return read_desktop_entry(&file)
             .and_then(|text| browser_command(&text, path, Some(dir.as_path()) == home))
             .is_some_and(|command| launches_copy(&command, exe, launch, nix))
-            && program("xdg-settings", path).is_some();
+            && program("xdg-settings", path).is_some()
+            && earlier
+                .iter()
+                .all(|root| unshadowed(root, &id, 32, &mut remaining));
     }
     false
 }
@@ -139,7 +151,7 @@ fn browser_command(text: &str, path: &OsStr, local: bool) -> Option<PathBuf> {
         let raw = record.trim_end_matches('\n');
         let line = raw.trim_matches([' ', '\t']);
         if line.starts_with('[') {
-            if line == "[Desktop Entry]" || !line.ends_with(']') {
+            if raw != line || line == "[Desktop Entry]" || !line.ends_with(']') {
                 return None;
             }
             in_entry = false;
@@ -188,7 +200,8 @@ fn browser_command(text: &str, path: &OsStr, local: bool) -> Option<PathBuf> {
     }
     let raw = fields.get("Exec")?;
     let exe = parse_exec(raw, web_arguments)?;
-    if raw.split_ascii_whitespace().next()? != exe
+    if raw.contains('\\')
+        || raw.split_ascii_whitespace().next()? != exe
         || (exe != "ardia" && !Path::new(&exe).is_absolute())
     {
         return None;
@@ -271,17 +284,47 @@ mod tests {
 
     #[test]
     fn desktop_registration_never_depends_on_the_working_directory() {
-        for relative in ["", "relative"] {
-            let invalid = Some(OsStr::new(relative));
-            assert_eq!(data_home(invalid, invalid), None);
+        let home = Some(OsStr::new("/home/me"));
+        for absent in [None, Some(OsStr::new(""))] {
             assert_eq!(
-                data_home(invalid, Some(OsStr::new("/home/me"))),
+                data_home(absent, home),
                 Some("/home/me/.local/share".into())
             );
+        }
+        assert_eq!(data_home(Some(OsStr::new("relative")), home), None);
+        for invalid in [None, Some(OsStr::new("")), Some(OsStr::new("relative"))] {
+            assert_eq!(data_home(None, invalid), None);
             assert_eq!(
                 data_home(Some(OsStr::new("/data")), invalid),
                 Some("/data".into())
             );
+        }
+    }
+
+    #[test]
+    fn ambiguous_search_roots_only_block_a_later_registration() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let exe = base.join("ardia");
+        executable(&exe, "");
+        executable(&base.join("xdg-settings"), "");
+        fs::create_dir(base.join("applications")).unwrap();
+        fs::write(base.join("applications/ardia.desktop"), entry("ardia")).unwrap();
+        let eligible = |dirs: [PathBuf; 2]| {
+            matches_installation(None, dirs.into_iter(), base.as_os_str(), &exe, &exe)
+        };
+        for ambiguous in [
+            PathBuf::from("relative"),
+            base.join("one:two"),
+            base.join("share?"),
+            base.join("share*"),
+            base.join("share[12]"),
+        ] {
+            assert!(
+                !eligible([ambiguous.clone(), base.clone()]),
+                "{ambiguous:?}"
+            );
+            assert!(eligible([base.clone(), ambiguous]));
         }
     }
 
@@ -312,6 +355,22 @@ mod tests {
             assert_eq!(browser_command(&text, &path, true), None, "{key:?}");
         }
         let action = entry("ardia") + "[Desktop Action New]\nExec=/other/ardia\n";
+        assert_eq!(
+            browser_command(
+                &action.replace("[Desktop Action", " [Desktop Action"),
+                &path,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            browser_command(
+                &entry("ardia").replace("%U", r"--disable-gpu\s%U"),
+                &path,
+                false
+            ),
+            None
+        );
         assert_eq!(browser_command(&action, &path, false), Some(first));
     }
 
