@@ -561,8 +561,8 @@ void Deliver(const std::string& directory) {
   links.push_back("mailto:a@b.c");
   assert(mixed.HandOff(links).err ==
          "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " + directory +
-             "/mixed, but it accepted only 64 of 66 links, because it takes at most 64 links at once, and only http, https "
-             "and file links, from another app.");
+             "/mixed, but it accepted only 64 of 66 links, because it takes at most 64 links at once, and only http, https, "
+             "file and ardia links, from another app.");
   assert(mixed.server.lines.size() == 1);
   Running odd(directory + "/odd", Mine());
   const hand_off::Outcome foreign = odd.HandOff({"https://a/", "mailto:a@b.c"});
@@ -644,8 +644,12 @@ void Window(const std::string& directory) {
   assert(private_only.HandOff({}, {"ardia", "--incognito"}).out ==
          opened(directory + "/private-only", "a new private window"));
   Running foreign(directory + "/foreign", Mine());
-  assert(foreign.HandOff({"chrome://version/"}).out == opened(directory + "/foreign", "the link in a new window"));
-  assert((foreign.server.lines == Strings{hand_off::OpenWindowRequest(1, false, {"chrome://version/"})}));
+  assert(foreign.HandOff({"mailto:a@b.c"}).out == opened(directory + "/foreign", "the link in a new window"));
+  assert((foreign.server.lines == Strings{hand_off::OpenWindowRequest(1, false, {"mailto:a@b.c"})}));
+  Running settings(directory + "/settings", Mine());
+  assert(settings.HandOff({"ardia://settings/tabs"}).out ==
+         "Ardia hand-off: Another Ardia (pid " + pid + ") is running with " + directory + "/settings, so it accepted the link.");
+  assert((settings.server.lines == Strings{hand_off::OpenUrlRequest(1, "ardia://settings/tabs")}));
   Running older(directory + "/older", Mine());
   older.server.answer = BeforeBatches;
   assert(older.HandOff({"https://a/"}, {"ardia", "--incognito", "https://a/"}).err ==
@@ -716,7 +720,7 @@ void Window(const std::string& directory) {
   counted.server.answer = [](const std::string&, size_t index) {
     return "{\"id\":" + std::to_string(index) + ",\"result\":{\"opened\":true,\"links\":2}}\n";
   };
-  assert(counted.HandOff({"https://a/", "chrome://version/"}).out == opened(directory + "/counted", "the 2 links in a new window"));
+  assert(counted.HandOff({"https://a/", "mailto:a@b.c"}).out == opened(directory + "/counted", "the 2 links in a new window"));
   Running flooded(directory + "/flooded", Mine());
   assert(flooded.HandOff(Strings(65, "https://a/"), {"ardia", "--incognito"}).err ==
          Refusal(directory + "/flooded", "it takes at most 64 links at once from another app"));
@@ -2407,7 +2411,8 @@ void Args() {
       {"https://example.com/", "file:///home/me/page%20one.html", "", "chrome://settings/", "about:blank",
        "mailto:someone@example.com", "http://example.com/a?b=c#d"});
   assert(takeable.asked == 7);
-  assert((takeable.urls == Strings{"https://example.com/", "file:///home/me/page%20one.html", "http://example.com/a?b=c#d"}));
+  assert((takeable.urls == Strings{"https://example.com/", "file:///home/me/page%20one.html", "chrome://settings/", "about:blank",
+                                   "http://example.com/a?b=c#d"}));
   Strings many(70, "https://example.com/");
   const hand_off::Takeable capped = hand_off::TakeableUrls(many);
   assert(capped.asked == 70);
