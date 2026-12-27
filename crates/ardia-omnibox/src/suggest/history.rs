@@ -184,7 +184,7 @@ impl SuggestionIndex {
         if reordered {
             marks = std::mem::take(&mut self.suffix);
             for range in &mut marks {
-                while !range.is_empty()
+                while range.start < range.end
                     && self
                         .pages
                         .get(range.start)
