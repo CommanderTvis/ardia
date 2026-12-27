@@ -5,7 +5,7 @@ use ardia_state::actions::same_address;
 use ardia_state::groups::{MAX_GROUP_DEPTH, TabGroup};
 use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::scope::ApplyRecords;
-use ardia_state::tabs::Tab;
+use ardia_state::tabs::{Tab, app_new_tab_address};
 use ardia_state::{BrowserState, ProfileId};
 use serde_json::Value;
 
@@ -47,7 +47,9 @@ impl<'a> Ids<'a> {
         let saved = self.records.record(&format!("{PIN_HOME}{key}"));
         let saved = saved.and_then(|record| record.v.as_str());
         let mut addresses = page.into_iter().chain(saved);
-        addresses.any(|address| same_address(home, address))
+        let known = |address: &str| app_new_tab_address(address.to_owned());
+        let home = known(home);
+        addresses.any(|address| same_address(&home, &known(address)))
     }
 
     fn is_another_pin(&self, held: &Tab, key: &str) -> bool {

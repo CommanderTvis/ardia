@@ -378,33 +378,60 @@ fn a_folder_under_an_old_key_reuses_a_folder_only_if_the_one_it_holds_was_remove
 }
 
 #[test]
-fn a_folder_that_moved_into_another_one_was_not_removed() {
-    let (s, id, docs) = one_folder_with_another_key();
-    let page = |group: &str, url: &str| json!({"u": url, "ti": "Page", "pos": "a0", "g": group});
-    let look = |name: &str| json!({"n": name, "pos": "a1"});
-    let arrives = [format!("{PIN_GROUP}{id}"), format!("{PIN_TAB}arrives")];
-    let records = [
-        (format!("{PIN_GROUP}held"), Value::Null),
-        (format!("{PIN_GROUP}outer"), look("Outer")),
-        (
-            format!("{PIN_NEST_GROUP}held"),
-            json!({"n": "Work", "p": "outer", "pos": "a1"}),
-        ),
-        (format!("{PIN_TAB}{docs}"), page("outer", DOCS)),
-        (
-            format!("{PIN_NEST_TAB}{docs}"),
-            json!({"g": "held", "pos": "a0"}),
-        ),
-        (arrives[0].clone(), look("Team")),
-        (arrives[1].clone(), page(id.as_str(), NEWS)),
+fn a_new_tab_pin_is_the_same_under_each_of_its_addresses_and_a_fragment_still_counts() {
+    let cases = [
+        ("ardia://newtab", "chrome://newtab/#most-visited", 1),
+        ("https://app.example/#one", "https://app.example/#one", 1),
+        ("https://app.example/#one", "https://app.example/#two", 2),
     ];
-    let after = synced(&s, &records, &arrives);
-    let names: BTreeSet<&str> = after.groups.values().map(|g| g.name.as_str()).collect();
-    assert!(
-        names.contains("Work") && names.contains("Team"),
-        "{names:?}"
-    );
-    assert_eq!(after.groups[&id].name, "Work");
+    for (home, address, want) in cases {
+        let (mut s, id) = one_pin_with_another_key();
+        let tabs = Arc::make_mut(&mut s.tabs);
+        Arc::make_mut(tabs.get_mut(&id).unwrap()).pinned_url = Some(home.into());
+        let pin = |url: &str| json!({"u": url, "ti": "Page", "pos": "a0"});
+        let arrives = format!("{PIN_TAB}{id}");
+        let records = [
+            (format!("{PIN_TAB}held"), pin(home)),
+            (arrives.clone(), pin(address)),
+        ];
+        let after = synced(&s, &records, &[arrives]);
+        let pinned = after.tabs.values().filter(|t| t.pin.is_some());
+        assert_eq!(pinned.count(), want, "{home} and {address}");
+    }
+}
+
+#[test]
+fn a_folder_that_moved_into_or_out_of_another_one_was_not_removed() {
+    for moved_in in [true, false] {
+        let (s, id, docs) = one_folder_with_another_key();
+        let page =
+            |group: &str, url: &str| json!({"u": url, "ti": "Page", "pos": "a0", "g": group});
+        let look = |name: &str| json!({"n": name, "pos": "a1"});
+        let arrives = [format!("{PIN_GROUP}{id}"), format!("{PIN_TAB}arrives")];
+        let mut records = vec![
+            (arrives[0].clone(), look("Team")),
+            (arrives[1].clone(), page(id.as_str(), NEWS)),
+        ];
+        let (top, nested) = (format!("{PIN_GROUP}held"), format!("{PIN_NEST_GROUP}held"));
+        if moved_in {
+            let inner = json!({"n": "Work", "p": "outer", "pos": "a1"});
+            records.push((top, Value::Null));
+            records.push((nested, inner));
+            records.push((format!("{PIN_GROUP}outer"), look("Outer")));
+            records.push((format!("{PIN_TAB}{docs}"), page("outer", DOCS)));
+            let member = json!({"g": "held", "pos": "a0"});
+            records.push((format!("{PIN_NEST_TAB}{docs}"), member));
+        } else {
+            records.push((top, look("Work")));
+            records.push((nested, Value::Null));
+            records.push((format!("{PIN_TAB}{docs}"), page("held", DOCS)));
+        }
+        let after = synced(&s, &records, &arrives);
+        let names: BTreeSet<&str> = after.groups.values().map(|g| g.name.as_str()).collect();
+        let both = names.contains("Work") && names.contains("Team");
+        assert!(both, "moved in {moved_in}: {names:?}");
+        assert_eq!(after.groups[&id].name, "Work", "moved in {moved_in}");
+    }
 }
 
 #[test]
