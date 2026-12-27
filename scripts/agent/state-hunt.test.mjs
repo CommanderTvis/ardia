@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { asRust, grouped, kindOf, readRun } from "./state-hunt.mjs";
+import { asRust, grouped, howItEnded, kindOf, readRun } from "./state-hunt.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "state-hunt");
 const scratch = mkdtempSync(join(tmpdir(), "state-hunt-test-"));
@@ -55,11 +55,34 @@ test("a run says how many sequences it tried and what failed", () => {
 });
 
 test("a run that dies without a report still counts as a failure", () => {
-  const { sequences, failure } = readRun("running 1 test\nthread 'main' has overflowed its stack\n\nended by SIGABRT", 1500);
+  const { sequences, failure } = readRun("running 1 test\nthread 'main' has overflowed its stack\n", 1500, "ended by SIGABRT");
   assert.equal(sequences, 0);
   assert.equal(failure.kind, "ended without a report");
-  assert.match(failure.message, /overflowed its stack .*ended by SIGABRT/);
+  assert.match(failure.message, /overflowed its stack; ended by SIGABRT$/);
   assert.equal(readRun("", 1500).failure.message, "it printed nothing");
+});
+
+test("a run that ends badly after its summary is a failure too", () => {
+  for (const ended of ["ended by SIGSEGV", "stopped after 600 s", "exited with code 3", "exited with code 101"]) {
+    for (const summary of [passed(1), passed(0)]) {
+      const { sequences, missing, failure } = readRun(summary, 1500, ended);
+      assert.deepEqual([sequences, missing, failure.kind], [0, undefined, "ended without a report"], ended);
+      assert.ok(failure.message.endsWith(`; ${ended}`), failure.message);
+    }
+  }
+  const crashed = readRun(report(LOST, CLEAR, 312), 1500, "ended by SIGSEGV");
+  assert.equal(crashed.sequences, 313);
+  assert.equal(crashed.failure.kind, "MoveTab {…} lost […] for good, then ended by SIGSEGV");
+  assert.equal(crashed.failure.input, "vec![Close(vec![44, 7], true), Clear(69)]");
+  assert.equal(readRun(report(LOST, CLEAR, 312), 1500, "exited with code 101").failure.message, LOST, "a failed test always exits with 101");
+});
+
+test("how a run ended comes from its exit, not from what it printed", () => {
+  assert.equal(howItEnded(null), "");
+  assert.equal(howItEnded({ code: 101, killed: false, signal: null }), "exited with code 101");
+  assert.equal(howItEnded({ code: null, killed: false, signal: "SIGSEGV" }), "ended by SIGSEGV");
+  assert.equal(howItEnded({ code: null, killed: true, signal: "SIGKILL" }), "stopped after 600 s");
+  assert.equal(howItEnded({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }), "stopped because it printed too much");
 });
 
 test("the most frequent kind comes first, and its shortest input", () => {
@@ -68,16 +91,17 @@ test("the most frequent kind comes first, and its shortest input", () => {
   assert.deepEqual(kinds.map(({ kind, found }) => [kind, found.map(({ input }) => input)]), [["often", ["22", "333"]], ["rare", ["1"]]]);
 });
 
-const hunt = (name, { test: body, cargo = "" }, args = []) => {
-  const dir = join(scratch, name);
+const hunt = (name, { test: body, cargo = "", mode = 0o755 }, args = []) => {
+  const dir = join(scratch, `${name} hunt`);
   const runs = join(dir, "runs");
   const out = join(dir, "out");
   mkdirSync(runs, { recursive: true });
   const exe = join(dir, "integration-1a2b");
-  writeFileSync(exe, `#!/bin/bash\nmkdir ${runs}/$$\necho "$1 $ARDIA_STATE_CASES $PROPTEST_DISABLE_FAILURE_PERSISTENCE \${PWD##*/}" > ${runs}/$$/asked\n${body}\n`);
+  writeFileSync(exe, `#!/bin/bash\nmkdir "${runs}/$$"\necho "$1 $ARDIA_STATE_CASES $PROPTEST_DISABLE_FAILURE_PERSISTENCE \${PWD##*/}" > "${runs}/$$/asked"\n${body}\n`);
   const built = [{ reason: "compiler-artifact", target: { name: "integration" }, executable: exe }, { reason: "compiler-artifact", target: { name: "ardia_state" }, executable: null }];
   writeFileSync(join(dir, "cargo"), `#!/bin/bash\n${cargo}\ncat <<'EOF'\n${built.map((item) => JSON.stringify(item)).join("\n")}\nEOF\n`);
-  for (const file of [exe, join(dir, "cargo")]) chmodSync(file, 0o755);
+  chmodSync(join(dir, "cargo"), 0o755);
+  chmodSync(exe, mode);
   const run = spawnSync(script, ["--seconds", "0", "--jobs", "1", "--out", out, ...args], { encoding: "utf8", timeout: 60_000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
   assert.ifError(run.error);
   return { ...run, asked: () => readdirSync(runs).map((pid) => readFileSync(join(runs, pid, "asked"), "utf8").trim()), failures: () => readFileSync(join(out, "failures.txt"), "utf8") };
@@ -102,9 +126,11 @@ test("a hunt that finds nothing says how much it tried", () => {
 });
 
 test("a run ended by a signal is reported", () => {
-  const run = hunt("signal", { test: "kill -ABRT $$" });
-  assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /1x ended without a report\n.*ended by SIGABRT/);
+  for (const [name, printed] of [["silent", ""], ["passed", print(passed(1))]]) {
+    const run = hunt(name, { test: `${printed}\nkill -ABRT $$` });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /1x ended without a report\n.*; ended by SIGABRT/, name);
+  }
 });
 
 test("a hunt that tried nothing fails", () => {
@@ -115,6 +141,22 @@ test("a hunt that tried nothing fails", () => {
   assert.equal(unbuilt.status, 1);
   assert.match(unbuilt.stderr, /the test didn't build/);
   assert.deepEqual(unbuilt.asked(), []);
+});
+
+test("a test program that can't start fails the hunt", () => {
+  const locked = hunt("locked", { test: print(passed(1)), mode: 0o644 });
+  assert.equal(locked.status, 1);
+  assert.match(locked.stderr, /state-hunt: the test didn't start: .*EACCES/);
+  const gone = hunt("gone", { test: print(passed(1)), cargo: 'rm "$(dirname "$0")/integration-1a2b"' });
+  assert.equal(gone.status, 1);
+  assert.match(gone.stderr, /state-hunt: the test didn't start: .*ENOENT/);
+  for (const run of [locked, gone]) assert.doesNotMatch(run.stdout, /0 failures/);
+});
+
+test("one run that can't start stops the others long before the time is up", () => {
+  const run = hunt("breaks", { test: `rm -f "$0"\n${print(passed(1))}` }, ["--seconds", "3600", "--jobs", "4"]);
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /the test didn't start: .*ENOENT/);
 });
 
 test("wrong options are refused before anything is built", () => {

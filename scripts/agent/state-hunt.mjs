@@ -26,6 +26,7 @@ crates/ardia-state/tests/integration/action_sequences.rs. main fails in known wa
 with a hunt on main. Exits 0 when the hunt ran, whatever it found, and 1 when the test didn't build or didn't run.`;
 
 const RUN_LIMIT_MS = 600_000;
+const TEST_FAILED = "exited with code 101";
 const REPORT = /Test failed: ([\s\S]*?)\nminimal failing input: \w+ = ([\s\S]*?)\n\s*successes: (\d+)/;
 
 export function kindOf(message) {
@@ -69,16 +70,24 @@ export function asRust(input) {
   return boxed(line, "Rearrange");
 }
 
-export function readRun(output, cases) {
-  const passed = /^test result: ok\. (\d+) passed/m.exec(output);
+export function howItEnded(error) {
+  if (!error) return "";
+  if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return "stopped because it printed too much";
+  if (error.killed) return `stopped after ${RUN_LIMIT_MS / 1000} s`;
+  return error.signal ? `ended by ${error.signal}` : `exited with code ${error.code}`;
+}
+
+export function readRun(output, cases, ended = "") {
+  const passed = !ended && /^test result: ok\. (\d+) passed/m.exec(output);
   if (passed) return passed[1] === "0" ? { missing: true } : { sequences: cases * Number(passed[1]) };
   const report = REPORT.exec(output);
   if (report) {
     const message = report[1].replace(/\s+/g, " ").trim();
-    return { sequences: Number(report[3]) + 1, failure: { kind: kindOf(message), message, input: asRust(report[2]) } };
+    const then = ended && ended !== TEST_FAILED ? `, then ${ended}` : "";
+    return { sequences: Number(report[3]) + 1, failure: { kind: `${kindOf(message)}${then}`, message: `${message}${then}`, input: asRust(report[2]) } };
   }
-  const end = output.trim().split("\n").slice(-5).join(" ").slice(-600);
-  return { sequences: 0, failure: { kind: "ended without a report", message: end || "it printed nothing", input: "" } };
+  const end = output.trim().split("\n").slice(-5).join(" ").slice(-600) || "it printed nothing";
+  return { sequences: 0, failure: { kind: "ended without a report", message: ended ? `${end}; ${ended}` : end, input: "" } };
 }
 
 export function grouped(failures) {
@@ -101,10 +110,10 @@ function build(root) {
 
 function runOnce(exe, { cwd, test, cases }) {
   const env = { ...process.env, ARDIA_STATE_CASES: String(cases), PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1" };
-  return new Promise((done) => {
+  return new Promise((done, fail) => {
     execFile(exe, [test], { cwd, env, encoding: "utf8", maxBuffer: 1 << 28, timeout: RUN_LIMIT_MS, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
-      const why = error?.killed ? `\nstopped after ${RUN_LIMIT_MS / 1000} s` : error?.signal ? `\nended by ${error.signal}` : "";
-      done(readRun(`${stdout}\n${stderr}${why}`, cases));
+      if (error?.syscall?.startsWith("spawn")) return fail(new Error(`the test didn't start: ${error.message}`));
+      done(readRun(`${stdout}\n${stderr}`, cases, howItEnded(error)));
     });
   });
 }
@@ -144,12 +153,14 @@ async function main() {
   const seen = new Set();
   let runs = 0;
   let sequences = 0;
-  let missing = false;
+  let broken = null;
   const worker = async () => {
     do {
-      const run = await runOnce(exe, { cwd: join(root, "crates/ardia-state"), test: values.test, cases });
-      if (run.missing) missing = true;
-      if (missing) return;
+      const run = await runOnce(exe, { cwd: join(root, "crates/ardia-state"), test: values.test, cases }).catch((error) => {
+        broken ??= error;
+      });
+      if (run?.missing) broken ??= new Error(`no test is called ${values.test}`);
+      if (broken) return;
       runs += 1;
       sequences += run.sequences;
       if (!run.failure) continue;
@@ -161,7 +172,7 @@ async function main() {
     } while (elapsed() < seconds);
   };
   await Promise.all(Array.from({ length: jobs }, worker));
-  if (missing) throw new Error(`no test is called ${values.test}`);
+  if (broken) throw broken;
 
   const kinds = grouped(failures);
   console.log(`\nstate-hunt: ${counted(sequences, "sequence")} in ${counted(runs, "run")} and ${elapsed()} s, ${counted(failures.length, "failure")} of ${counted(kinds.length, "kind")}`);
