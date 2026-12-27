@@ -1,0 +1,180 @@
+#!/usr/bin/env node
+import { execFile, spawnSync } from "node:child_process";
+import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+const HELP = `Runs a random state test of crates/ardia-state for minutes instead of seconds, and groups what fails by kind.
+
+  scripts/agent/state-hunt [--seconds 540] [--cases 1500] [--jobs <cores>] [--show 3] [--test NAME] [--out DIR]
+
+It uses every core, so run it on CI: its 8 cores try about 2.5 million sequences in 9 minutes.
+
+  scripts/agent/run --ci --runner ubuntu --timeout 1500 --artifact target/state-hunt -- scripts/agent/state-hunt
+
+  --seconds N  start no new run after N seconds; a run in progress finishes
+  --cases N    sequences in one run, which ends at its first failure
+  --jobs N     runs at the same time
+  --show N     inputs to print for each kind, shortest first
+  --test NAME  the test (any_sequence_of_actions_keeps_the_state_consistent)
+  --out DIR    where failures.txt gets every failure as it is found (target/state-hunt)
+
+A kind is the message without its ids, addresses and numbers. An input is printed as Rust for a test in
+crates/ardia-state/tests/integration/action_sequences.rs. main fails in known ways too, so compare the kinds
+with a hunt on main. Exits 0 when the hunt ran, whatever it found, and 1 when the test didn't build or didn't run.`;
+
+const RUN_LIMIT_MS = 600_000;
+const REPORT = /Test failed: ([\s\S]*?)\nminimal failing input: \w+ = ([\s\S]*?)\n\s*successes: (\d+)/;
+
+export function kindOf(message) {
+  const plain = message.replace(/ at \S+\.rs:\d+\.?\s*$/, "").replace(/"(?:\\.|[^"\\])*"/g, '""');
+  let kind = "";
+  let depth = 0;
+  for (const char of plain) {
+    if ("([{".includes(char)) {
+      if (depth === 0) kind += `${char}…`;
+      depth += 1;
+    } else if (")]}".includes(char)) {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) kind += char;
+    } else if (depth === 0) {
+      kind += char;
+    }
+  }
+  return kind.replace(/""/g, '"…"').replace(/\d+/g, "N").replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+function boxed(text, name) {
+  const at = text.indexOf(`${name}(`);
+  if (at < 0) return text;
+  const start = at + name.length + 1;
+  let end = start;
+  for (let depth = 1; end < text.length; end++) {
+    if (text[end] === "(") depth += 1;
+    if (text[end] === ")" && --depth === 0) break;
+  }
+  return `${text.slice(0, start)}Box::new(${text.slice(start, end)})${boxed(text.slice(end), name)}`;
+}
+
+export function asRust(input) {
+  const line = input
+    .replace(/\s+/g, " ")
+    .replace(/,\s*([\])}])/g, "$1")
+    .replace(/([[(]) /g, "$1")
+    .replace(/ ([\])])/g, "$1")
+    .replace(/(?<![\w!])\[/g, "vec![")
+    .replace(/Crafted \{[^{}]*\}/g, "Box::new($&)");
+  return boxed(line, "Rearrange");
+}
+
+export function readRun(output, cases) {
+  const passed = /^test result: ok\. (\d+) passed/m.exec(output);
+  if (passed) return passed[1] === "0" ? { missing: true } : { sequences: cases * Number(passed[1]) };
+  const report = REPORT.exec(output);
+  if (report) {
+    const message = report[1].replace(/\s+/g, " ").trim();
+    return { sequences: Number(report[3]) + 1, failure: { kind: kindOf(message), message, input: asRust(report[2]) } };
+  }
+  const end = output.trim().split("\n").slice(-5).join(" ").slice(-600);
+  return { sequences: 0, failure: { kind: "ended without a report", message: end || "it printed nothing", input: "" } };
+}
+
+export function grouped(failures) {
+  const kinds = new Map();
+  for (const failure of failures) kinds.set(failure.kind, [...(kinds.get(failure.kind) ?? []), failure]);
+  return [...kinds]
+    .map(([kind, found]) => ({ kind, found: found.toSorted((a, b) => a.input.length - b.input.length) }))
+    .sort((a, b) => b.found.length - a.found.length || a.kind.localeCompare(b.kind));
+}
+
+function build(root) {
+  const args = ["test", "--locked", "-p", "ardia-state", "--test", "integration", "--no-run", "--message-format=json"];
+  const env = { ...process.env, CARGO_PROFILE_TEST_OPT_LEVEL: "2", CARGO_PROFILE_DEV_OPT_LEVEL: "2" };
+  const { status, stdout, error } = spawnSync("cargo", args, { cwd: root, env, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "inherit"] });
+  if (error) throw error;
+  if (status !== 0) return "";
+  const built = stdout.split("\n").filter((line) => line.startsWith("{"));
+  return built.map((line) => JSON.parse(line)).findLast((item) => item.executable && item.target?.name === "integration")?.executable ?? "";
+}
+
+function runOnce(exe, { cwd, test, cases }) {
+  const env = { ...process.env, ARDIA_STATE_CASES: String(cases), PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1" };
+  return new Promise((done) => {
+    execFile(exe, [test], { cwd, env, encoding: "utf8", maxBuffer: 1 << 28, timeout: RUN_LIMIT_MS, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
+      const why = error?.killed ? `\nstopped after ${RUN_LIMIT_MS / 1000} s` : error?.signal ? `\nended by ${error.signal}` : "";
+      done(readRun(`${stdout}\n${stderr}${why}`, cases));
+    });
+  });
+}
+
+const counted = (n, noun) => `${n.toLocaleString("en-US")} ${noun}${n === 1 ? "" : "s"}`;
+
+async function main() {
+  const text = (value) => ({ type: "string", default: value });
+  const { values } = parseArgs({
+    options: {
+      help: { type: "boolean", short: "h" },
+      seconds: text("540"),
+      cases: text("1500"),
+      jobs: text(String(availableParallelism())),
+      show: text("3"),
+      test: text("any_sequence_of_actions_keeps_the_state_consistent"),
+      out: text("target/state-hunt"),
+    },
+  });
+  if (values.help) return console.log(HELP);
+  const [seconds, cases, jobs, show] = ["seconds", "cases", "jobs", "show"].map((name) => {
+    const least = name === "cases" || name === "jobs" ? 1 : 0;
+    if (!/^\d+$/.test(values[name]) || Number(values[name]) < least) throw new Error(`--${name} takes a whole number from ${least}`);
+    return Number(values[name]);
+  });
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const exe = build(root);
+  if (!exe) throw new Error("the test didn't build");
+  const out = resolve(values.out);
+  const list = join(out, "failures.txt");
+  mkdirSync(out, { recursive: true });
+  writeFileSync(list, "");
+
+  const began = performance.now();
+  const elapsed = () => Math.round((performance.now() - began) / 1000);
+  const failures = [];
+  const seen = new Set();
+  let runs = 0;
+  let sequences = 0;
+  let missing = false;
+  const worker = async () => {
+    do {
+      const run = await runOnce(exe, { cwd: join(root, "crates/ardia-state"), test: values.test, cases });
+      if (run.missing) missing = true;
+      if (missing) return;
+      runs += 1;
+      sequences += run.sequences;
+      if (!run.failure) continue;
+      const { kind, message, input } = run.failure;
+      failures.push(run.failure);
+      appendFileSync(list, `${kind}\n  ${message}\n  ${input}\n\n`);
+      if (!seen.has(kind)) console.log(`state-hunt: new after ${elapsed()} s: ${kind}`);
+      seen.add(kind);
+    } while (elapsed() < seconds);
+  };
+  await Promise.all(Array.from({ length: jobs }, worker));
+  if (missing) throw new Error(`no test is called ${values.test}`);
+
+  const kinds = grouped(failures);
+  console.log(`\nstate-hunt: ${counted(sequences, "sequence")} in ${counted(runs, "run")} and ${elapsed()} s, ${counted(failures.length, "failure")} of ${counted(kinds.length, "kind")}`);
+  for (const { kind, found } of kinds) {
+    console.log(`\n${String(found.length).padStart(5)}x ${kind}`);
+    for (const { message, input } of found.slice(0, show)) console.log(`       ${message.slice(0, 600)}\n       ${input}`);
+  }
+  if (failures.length) console.log(`\nstate-hunt: every failure is in ${list}`);
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  main().catch((error) => {
+    console.error(`state-hunt: ${error.message}`);
+    process.exitCode = 1;
+  });
+}
