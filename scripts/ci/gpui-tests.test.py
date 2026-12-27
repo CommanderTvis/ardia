@@ -2487,7 +2487,7 @@ class RunnerTest(unittest.TestCase):
         self.assertCountEqual([job.identity(n) for shard in tiny_shards for job in shard for n in job.names], tiny_expected)
 
     def test_the_linux_harness_shard_ends_with_the_others_on_a_full_run(self):
-        harness_seconds = {"attached_linux": 31.5, "refusal_dialog_attached": 2.1, "fake_engine": 4.3, "shots": 22.0}
+        harness_seconds = {"attached_linux": 43.5, "refusal_dialog_attached": 2.1, "fake_engine": 4.5, "shots": 23.6}
         workers = 4
         scenarios = (
             ("full", gpui.LINUX_HARNESSES, ((6, 2000, 25.0), (82, 380, 5.0), (160, 30, 1.5)), 4030, 0.30),
@@ -2573,6 +2573,17 @@ class RunnerTest(unittest.TestCase):
                 self.assertGreaterEqual(gpui.libtest_test_weight(prefix + "probe", "ardia-app"), 170)
                 name = prefix.rsplit("::", 1)[1]
                 self.assertTrue(any(f"fn {name}" in source for source in sources))
+
+    def test_every_quit_that_waits_out_its_deadline_runs_in_a_waiting_lane(self):
+        source = (gpui.REPO / "crates/ardia-app/tests/integration/shutdown_exit.rs").read_text()
+        bodies = re.findall(r"^#\[test\]\n(?:#\[[^\n]*\n)*fn (\w+)\(\)[^{]*\{\n(.*?)^\}", source, re.MULTILINE | re.DOTALL)
+        names = [f"shutdown_exit::{name}" for name, body in bodies if re.search(r"\brun_(?:logging_)?child\(", body)]
+        self.assertIn("shutdown_exit::usage_counts_stuck_on_their_way_to_the_disk_neither_hold_up_nor_fail_a_quit", names)
+        for name in names:
+            with self.subTest(name=name):
+                job = gpui.LibtestJob("ardia-app", "integration", Path("integration"), self.scratch, [name])
+                self.assertTrue(job.waits)
+                self.assertGreaterEqual(job.weight, 350)
 
     def test_every_linux_test_built_on_a_fixed_wait_runs_in_a_waiting_lane(self):
         source = gpui.REPO / "crates/ardia-app/src"
