@@ -528,8 +528,16 @@ impl AppCoordinator {
             }
             self.flush_pages(&mut batch);
             self.report_commits(&mut commits);
-            if let EngineEvent::TabRemoved { window, tab } = event {
-                left_home.push(crate::counted::Counted::new((window, tab)));
+            match event {
+                EngineEvent::TabRemoved { window, tab } => {
+                    left_home.push(crate::counted::Counted::new((window, tab)));
+                }
+                EngineEvent::TabInserted { window, tab, .. }
+                    if self.state_window(window).is_some() =>
+                {
+                    left_home.retain(|page| page.get().1 != tab);
+                }
+                _ => {}
             }
             self.apply_event(event);
         }

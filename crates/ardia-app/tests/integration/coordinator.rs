@@ -8,8 +8,8 @@ use ardia_app::{AppCoordinator, CoordinatorConfig, ShellEffect};
 use ardia_engine::mock::MockCall;
 use ardia_engine::{
     BrowserEngine, DownloadEvent, DownloadItem, EngineBackend, EngineEvent, EngineTabId,
-    GlobalCommand, MockBrowserEngine, NewBrowserKind, PermissionRequest, PermissionResult,
-    TabAction, TabCommand, WindowCommand,
+    EngineWindowId, GlobalCommand, MockBrowserEngine, NewBrowserKind, PermissionRequest,
+    PermissionResult, TabAction, TabCommand, WindowCommand,
 };
 use ardia_state::actions::{Action, NewTab, PageUpdate, ProfilePatch};
 use ardia_state::ids::IdGen;
@@ -4290,10 +4290,11 @@ fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_betwe
         LeftOther,
         CameHome,
         CameToOther,
+        CameOutside,
         Quits,
     }
     use Told::*;
-    let all = [LeftHome, LeftOther, CameHome, CameToOther];
+    let all = [LeftHome, LeftOther, CameHome, CameToOther, CameOutside];
     let mut orders: Vec<Vec<Told>> = all.iter().map(|&first| vec![first]).collect();
     orders.extend(
         all.iter()
@@ -4313,7 +4314,13 @@ fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_betwe
         let other = h.open_window(WindowKind::Main, Some("https://other.example/"));
         let tab = h.open(&home, "https://installed.example/");
         let page = h.live(&tab);
-        let native = [&home, &other].map(|window| h.app.engine_window(window).unwrap());
+        let [home_native, other_native] =
+            [&home, &other].map(|window| h.app.engine_window(window).unwrap());
+        let native = [
+            home_native,
+            other_native,
+            EngineWindowId::from_raw(9_999).unwrap(),
+        ];
         let (mut place, mut left) = (0, None);
         for told in &order {
             let came = |window: usize| EngineEvent::TabInserted {
@@ -4331,6 +4338,7 @@ fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_betwe
                 LeftOther => went(1),
                 CameHome => came(0),
                 CameToOther => came(1),
+                CameOutside => came(2),
                 Quits => EngineEvent::WillShutDown,
             });
             match told {
@@ -4338,7 +4346,7 @@ fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_betwe
                 LeftOther => left = left.or((place == 1).then_some(1)),
                 CameHome => (place, left) = (0, None),
                 CameToOther => (place, left) = (1, None),
-                Quits => {}
+                CameOutside | Quits => {}
             }
         }
         h.pump();
