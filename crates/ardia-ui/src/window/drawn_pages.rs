@@ -257,6 +257,7 @@ mod tests {
         pages.submit();
         assert!(pages.settle().is_empty());
         assert_eq!(pages.report(), Some(vec![page(2)]));
+        assert_eq!(pages.told.as_ptr(), buffers.2);
     }
 
     impl Screen {
