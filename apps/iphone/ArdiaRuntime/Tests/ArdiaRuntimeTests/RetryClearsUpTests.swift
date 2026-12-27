@@ -201,7 +201,7 @@ struct RetryClearsUpTests {
   }
 }
 
-@Suite("A download that opens in a new or restored tab leaves no empty tab behind", .serialized, .loadsPages, .timeLimit(.minutes(2)))
+@Suite("A download that opens in a new tab leaves no empty tab behind", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct NewTabDownloadTests {
   typealias Answer = RetryClearsUpTests.Answer
   enum Way: Sendable { case link, linkInBackground, address }
@@ -281,7 +281,10 @@ struct NewTabDownloadTests {
     web.closeAllPages()
     await runtime.close()
   }
+}
 
+@Suite("A tab with something to go back to stays after a download", .serialized, .loadsPages, .timeLimit(.minutes(2)))
+struct TabsThatStayTests {
   @Test("A tab with a page behind it, and the only Incognito tab, stay after a download")
   func tabsThatStay() async throws {
     for isPrivate in [false, true] {
