@@ -169,7 +169,6 @@ impl SettingsWindowView {
         dns.busy = true;
         let before = dns.draft.clone();
         let read = action == "read";
-        let action_save = action == "save";
         let enabling = action == "on";
         let reply = self.host.settings_call(SettingsCall::SecureDns(request));
         cx.spawn(async move |this, cx| {
@@ -182,15 +181,14 @@ impl SettingsWindowView {
                 let dns = &mut view.dns;
                 dns.busy = false;
                 if let Some(config) = response {
-                    let same = dns
-                        .config
-                        .as_ref()
-                        .is_some_and(|c| c.mode == config.mode && c.address == config.address);
+                    let refresh =
+                        read && dns.draft.is_some()
+                            && dns.config.as_ref().is_none_or(|c| {
+                                c.mode == config.mode && c.address == config.address
+                            });
                     let keep_edit = !config.managed
                         && config.mode != Mode::Off
-                        && (config.invalid
-                            || (read && same)
-                            || (before != dns.draft && action_save));
+                        && (config.invalid || refresh || before != dns.draft);
                     if !keep_edit {
                         dns.draft =
                             (config.custom() && !config.managed).then(|| config.address.clone());
@@ -198,7 +196,7 @@ impl SettingsWindowView {
                             input.reset_text(dns.draft.clone().unwrap_or_default(), cx)
                         });
                     }
-                    if !read || !keep_edit {
+                    if !read || !keep_edit || dns.config.is_none() {
                         dns.error = (config.invalid && before == dns.draft).then_some(INVALID);
                     }
                     dns.config = Some(config);
@@ -378,6 +376,68 @@ mod tests {
     fn config(mode: &str, address: &str, managed: bool) -> serde_json::Value {
         json!({"mode":mode,"address":address,"managed":managed,"invalid":false,
             "providers":[{"name":"Example DNS","value":PRESET}]})
+    }
+
+    #[gpui::test]
+    fn secure_dns_preserves_edits_made_while_choosing_a_provider(cx: &mut TestAppContext) {
+        let host = MockUiHost::fresh();
+        host.reply_to_settings("SecureDns", config("automatic", "", false));
+        let handle = settings_window(cx, host.clone());
+        cx.run_until_parked();
+        handle.with_view(cx, |view, _, cx| view.reveal("general.secureDns", cx));
+        let send = |cx: &mut TestAppContext, action: &str| {
+            send_settings_command(cx, handle, &format!("{PREFIX}{action}"))
+        };
+        send(cx, "custom");
+        host.hold_settings();
+        send(cx, "Example DNS");
+        cx.simulate_input(handle.into(), CUSTOM);
+        handle.read_view(cx, |v, _| {
+            assert!(v.dns.busy);
+            assert_eq!(v.dns.draft.as_deref(), Some(CUSTOM));
+        });
+        host.answer_held_settings(0, Ok(config("secure", PRESET, false)));
+        cx.run_until_parked();
+        handle.read_view(cx, |v, cx| {
+            assert_eq!(v.dns.config.as_ref().unwrap().address, PRESET);
+            assert_eq!(v.dns.input.read(cx).text(), CUSTOM);
+            assert!(v.dns.request("save").is_some());
+        });
+        send(cx, "automatic");
+        host.answer_held_settings(0, Ok(config("automatic", "", false)));
+        cx.run_until_parked();
+        handle.read_view(cx, |v, _| assert!(v.dns.draft.is_none()));
+    }
+
+    #[gpui::test]
+    fn secure_dns_preserves_custom_input_through_a_failed_refresh(cx: &mut TestAppContext) {
+        let host = MockUiHost::fresh();
+        host.reply_to_settings("SecureDns", config("automatic", "", false));
+        let handle = settings_window(cx, host.clone());
+        cx.run_until_parked();
+        handle.with_view(cx, |view, _, cx| view.reveal("general.secureDns", cx));
+        let send = |cx: &mut TestAppContext, action: &str| {
+            send_settings_command(cx, handle, &format!("{PREFIX}{action}"))
+        };
+        send(cx, "custom");
+        cx.simulate_input(handle.into(), CUSTOM);
+        host.refuse_settings("SecureDns", "unavailable");
+        send(cx, "read");
+        handle.read_view(cx, |v, _| {
+            assert_eq!(v.dns.error, Some(FAILED));
+            assert!(!v.dns.editable());
+            assert_eq!(v.dns.draft.as_deref(), Some(CUSTOM));
+        });
+        host.reply_to_settings("SecureDns", config("automatic", "", false));
+        send(cx, "read");
+        handle.read_view(cx, |v, cx| {
+            assert_eq!(v.dns.input.read(cx).text(), CUSTOM);
+            assert_eq!(v.dns.error, None);
+            assert!(v.dns.request("save").is_some());
+        });
+        host.reply_to_settings("SecureDns", config("off", "", false));
+        send(cx, "read");
+        handle.read_view(cx, |v, _| assert!(v.dns.draft.is_none()));
     }
 
     #[gpui::test]

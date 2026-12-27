@@ -45,9 +45,11 @@ The panes are listed down the left side. To jump straight to an option, type in 
 
 ### Secure DNS
 
-Under **General → Privacy**, turn on **Use secure DNS** and choose a provider. **Automatic** uses your current provider and can fall back to unencrypted DNS. Choosing a specific provider requires encrypted lookups, so sites may fail to load if that provider is unavailable.
+Under **General → Privacy**, turn on **Use secure DNS** and choose a provider. **Automatic** uses your current provider and can fall back to unencrypted DNS. Choosing a specific provider requires encrypted lookups for ordinary browsing, so sites may fail to load if that provider is unavailable.
 
 For your own server, choose **Custom**, enter its DNS over HTTPS URL and select **Save**. Ardia checks the address format before saving. Use the full HTTPS address supplied by your provider.
+
+On networks that require sign-in, Chromium can use unencrypted DNS to detect the sign-in page and open it in a separate window. Your chosen provider still applies to ordinary browsing.
 
 This setting applies to Chromium tabs in all profiles and private windows on this computer. It doesn't sync. WebKit pages on Mac and Ardia's own requests continue to use system DNS. Device policies and parental controls can lock the setting.
 
