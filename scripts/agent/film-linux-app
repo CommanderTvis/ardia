@@ -21,7 +21,8 @@ download it.
 Supported runner: --runner ubuntu (Ubuntu 24.04, x86_64). before and after refuse every other system. --runner ubuntu-24.04 is
 the same system on GitHub's machines, so it passes that check too, but only --runner ubuntu keeps its builds for later films.
 
-  scripts/agent/film-linux-app find --before REF --after     here: prints --download RUN/NAME for each side that is kept
+  scripts/agent/film-linux-app find --before REF --after     here: prints --download RUN/NAME for each side that is kept,
+                                                             or, when it refuses, an option that stops scripts/agent/run
   scripts/agent/film-linux-app before --before SHA --out DIR on the runner: the kept library, else a build that is kept
   scripts/agent/film-linux-app after --out DIR               on the runner: the same for the checkout
 
@@ -62,6 +63,9 @@ LONGEST_STEP = 1800
 FILM_ONLY = ("film/", "scripts/agent/", ".agents/")
 
 
+STOPS_RUN = "--film-find-failed"
+
+
 class Problem(Exception):
     pass
 
@@ -83,6 +87,7 @@ class App(typing.NamedTuple):
     engine_artifact: str
     bundles_engine: bool = False
     missing: typing.Callable = lambda built: []
+    check: typing.Callable = lambda side, tree: None
 
 
 def output(*command, cwd=None, env=None):
@@ -156,6 +161,22 @@ def find(name):
         print(f"{APP.name}: couldn't look for a kept build, so the run makes one ({problem})", file=sys.stderr)
         return None
     return f"{run}/{name}" if run else None
+
+
+def find_sides(options):
+    sides = []
+    if options.before:
+        sha = output("git", "rev-parse", "--verify", f"{options.before}^{{commit}}")
+        sides.append(("before", sha, name_of(sha)))
+    if options.after and not (APP.bundles_engine and options.engine):
+        tree = working_tree()
+        sides.append(("after", tree, after_name(tree)))
+    found = []
+    for side, tree, name in sides:
+        found.append(find(name))
+        if not found[-1]:
+            APP.check(side, tree)
+    return found
 
 
 def find_engine(run):
@@ -358,12 +379,12 @@ def main():
         if options.side != "find":
             on_runner(options)
         else:
-            names = [name_of(output("git", "rev-parse", "--verify", f"{options.before}^{{commit}}"))] if options.before else []
-            names += [after_name(working_tree())] if options.after and not (APP.bundles_engine and options.engine) else []
-            found = list(map(find, names)) + [find_engine(options.engine) if options.engine else None]
+            found = find_sides(options) + [find_engine(options.engine) if options.engine else None]
             print(*(f"--download {one}" for one in found if one), end="\n" if any(found) else "")
     except (Problem, OSError) as problem:
         print(f"{APP.name}: {problem}", file=sys.stderr)
+        if options.side == "find":
+            print(STOPS_RUN)
         return 1
     return 0
 
