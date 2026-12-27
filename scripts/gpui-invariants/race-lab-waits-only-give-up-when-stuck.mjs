@@ -10,7 +10,7 @@ const shortWaits = [
   new RegExp(String.raw`\bInstant::now\(\)\s*\+(?!\s*(?:${giveUp}|within\b))`, "g"),
   new RegExp(String.raw`\brecv_timeout\((?!\s*${giveUp})`, "g"),
   new RegExp(String.raw`(?<!\bfn )\bwait_for\(\s*&?\w+,(?!\s*${giveUp})(?![^|;]*\|_\| false\))`, "g"),
-  /\bO_NONBLOCK\b/g,
+  /\.write\(true\)[^;]*\bO_NONBLOCK\b/g,
   /\bCommand::new\(\s*"mkfifo"/g,
 ];
 const offenders = (source) => {
@@ -34,7 +34,7 @@ test("the race lab wait rule rejects short and polled waits and allows the share
     "let deadline = std::time::Instant::now() + Duration::from_secs(5);",
     "call.recv_timeout(Duration::from_secs(5))",
     "wait_for(&lab, Duration::from_secs(2), |lab| listed(lab).is_some())",
-    "options.custom_flags(libc::O_NONBLOCK)",
+    "File::options().write(true).custom_flags(libc::O_NONBLOCK).open(fifo)",
     'std::process::Command::new("mkfifo")',
   ]) assert.deepEqual(offenders(`\n${bad}`), [2], bad);
   for (const good of [
@@ -42,6 +42,7 @@ test("the race lab wait rule rejects short and polled waits and allows the share
     "let deadline = std::time::Instant::now() + super::GIVE_UP;",
     "let until = Instant::now() + within;",
     "call.recv_timeout(super::GIVE_UP)",
+    "File::options().read(true).custom_flags(libc::O_NONBLOCK).open(fifo)",
     "wait_for(&lab, super::GIVE_UP, |lab| listed(lab).is_some())",
     "wait_for(&lab, Duration::from_millis(300), |_| false);",
     "fn wait_for(lab: &Lab, within: Duration, done: impl Fn(&Lab) -> bool) -> bool {",
