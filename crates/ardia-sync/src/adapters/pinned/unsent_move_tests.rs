@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use ardia_state::actions::{Action, NewTab};
-use ardia_state::groups::pinned_group_members;
+use ardia_state::groups::{depth, pinned_group_members};
 use ardia_state::model::TabPin;
+use ardia_state::sync_engine::hlc::Clock;
 use ardia_state::{BrowserState, GroupId, TabId, WindowId};
 
 use crate::rebase_tests::default_profile;
@@ -93,7 +96,7 @@ fn pins(s: &BrowserState) -> Vec<String> {
             .values()
             .filter(|g| g.pinned && g.tab_ids.contains(&t.id));
         let mut holding: Vec<_> = holding.collect();
-        holding.sort_by_key(|g| std::cmp::Reverse(g.tab_ids.len()));
+        holding.sort_by_key(|g| depth(&s.groups, g.id.as_str()));
         let path: Vec<&str> = holding.iter().map(|g| g.name.as_str()).collect();
         pins.push(format!("{} {}", path.join("/"), t.pin_home()));
     }
@@ -244,10 +247,7 @@ impl Later {
         let tab = tab_at(m, MAIL);
         match self {
             Later::IntoAFolder => group(m, "Later", vec![tab]),
-            Later::TopApp => {
-                let pin = Some(TabPin::TILE);
-                edit(m, Action::SetPin { tab, pin });
-            }
+            Later::TopApp => set_pin(m, TabPin::TILE),
             Later::Removed => edit(m, Action::SetPin { tab, pin: None }),
         }
     }
@@ -261,15 +261,44 @@ impl Later {
     }
 }
 
-fn wait_for_a_later_time() {
-    let start = ardia_state::store::now_ms();
-    while ardia_state::store::now_ms() <= start {
-        std::hint::spin_loop();
+fn last_stamp(m: &Mac) -> String {
+    let edited = m.engine.edit_clock.lock().last();
+    let inner = m.engine.inner.lock();
+    let synced = inner.clock.as_ref().map(Clock::last);
+    synced.unwrap_or_default().max(edited)
+}
+
+fn change_next(later: &Mac, earlier: &Mac, now: i64) {
+    let (before, own) = (last_stamp(earlier), last_stamp(later));
+    let device = later.engine.doc.lock().device_id.clone();
+    let clock = || {
+        let device = device.as_deref().unwrap_or_default();
+        let mut clock = Clock::with_clock(device, Some(&own), Arc::new(move || now));
+        clock.observe(&before);
+        clock
+    };
+    let mut inner = later.engine.inner.lock();
+    if inner.clock.is_some() {
+        inner.clock = Some(clock());
     }
+    *later.engine.edit_clock.lock() = clock();
+}
+
+fn is_top_app(m: &Mac) -> bool {
+    let s = m.store.snapshot();
+    let pin = s.tabs[&tab_at(m, MAIL)].pin.clone();
+    pin.is_some_and(|pin| pin.is_tile())
+}
+
+fn set_pin(m: &Mac, pin: TabPin) {
+    let tab = tab_at(m, MAIL);
+    let pin = Some(pin);
+    edit(m, Action::SetPin { tab, pin });
 }
 
 #[test]
 fn a_later_change_on_the_other_computer_wins_over_a_move_that_was_not_sent() {
+    let now = ardia_state::store::now_ms();
     let moves = Move::ALL.into_iter().filter(|made| made.page() == MAIL);
     for made in moves {
         for later in [Later::IntoAFolder, Later::TopApp, Later::Removed] {
@@ -282,7 +311,7 @@ fn a_later_change_on_the_other_computer_wins_over_a_move_that_was_not_sent() {
                     edit(&rejoins, Action::ActivateTab { tab });
                 }
                 rejoins.engine.stop(false);
-                wait_for_a_later_time();
+                change_next(&stays, &rejoins, now);
                 later.make(&stays);
                 stays.cycles(1);
                 let (path, words) = (pstr(folder.path()), stays.words());
@@ -293,11 +322,148 @@ fn a_later_change_on_the_other_computer_wins_over_a_move_that_was_not_sent() {
                 let mail = found[0].iter().filter(|pin| pin.ends_with(MAIL));
                 assert_eq!(mail.cloned().collect::<Vec<_>>(), later.lands(), "{case}");
                 if later == Later::TopApp {
-                    let s = rejoins.store.snapshot();
-                    let pin = s.tabs[&tab_at(&rejoins, MAIL)].pin.clone();
-                    assert!(pin.is_some_and(|pin| pin.is_tile()), "{case}");
+                    assert!(is_top_app(&stays) && is_top_app(&rejoins), "{case}");
                 }
             }
         }
     }
+}
+
+#[test]
+fn a_pin_that_went_through_a_folder_to_the_top_apps_before_a_rejoin_stays_there() {
+    let now = ardia_state::store::now_ms();
+    for changed_later in [false, true] {
+        let ([stays, rejoins], folder) = two_computers();
+        assert!(!is_top_app(&stays) && !is_top_app(&rejoins));
+        rejoins.engine.stop(false);
+        group(&rejoins, "New", vec![tab_at(&rejoins, MAIL)]);
+        set_pin(&rejoins, TabPin::TILE);
+        if changed_later {
+            change_next(&stays, &rejoins, now);
+            set_pin(&stays, TabPin::TILE);
+            set_pin(&stays, TabPin::Row);
+            stays.cycles(1);
+        }
+        let words = stays.words();
+        let path = pstr(folder.path());
+        rejoins.engine.enter_phrase(&path, &words).unwrap();
+        settle(&[&rejoins, &stays]);
+        for m in [&stays, &rejoins] {
+            let case = format!("changed later {changed_later}, {}", m.name);
+            assert_eq!(is_top_app(m), !changed_later, "{case}");
+            let found = pins(&m.store.snapshot());
+            assert!(found.contains(&format!(" {MAIL}")), "{case}: {found:?}");
+        }
+    }
+}
+
+fn meet(rejoins: &Mac, stays: &Mac, folder: &tempfile::TempDir) -> Vec<String> {
+    let (path, words) = (pstr(folder.path()), stays.words());
+    rejoins.engine.enter_phrase(&path, &words).unwrap();
+    settle(&[rejoins, stays]);
+    let found = [stays, rejoins].map(|m| pins(&m.store.snapshot()));
+    assert_eq!(found[0], found[1], "the computers differ");
+    let [found, _] = found;
+    found
+}
+
+fn in_both_orders(shared: impl Fn(&Mac), own: impl Fn(&Mac), check: impl Fn(bool, Vec<String>)) {
+    let now = ardia_state::store::now_ms();
+    for own_is_later in [false, true] {
+        let ([stays, rejoins], folder) = two_computers();
+        let page = open(&stays, PLAN);
+        group(&stays, "Other", vec![page]);
+        let page = open(&stays, "https://team.example/");
+        group(&stays, "Inner", vec![page]);
+        nest(&stays, "Inner", "Work");
+        settle(&[&stays, &rejoins]);
+        rejoins.engine.stop(false);
+        let change = |m: &Mac, is_shared: bool, after: &Mac| {
+            change_next(m, after, now);
+            if is_shared {
+                shared(m);
+                m.cycles(1);
+            } else {
+                own(m);
+            }
+        };
+        if own_is_later {
+            change(&stays, true, &rejoins);
+            change(&rejoins, false, &stays);
+        } else {
+            change(&rejoins, false, &stays);
+            change(&stays, true, &rejoins);
+        }
+        check(own_is_later, meet(&rejoins, &stays, &folder));
+    }
+}
+
+fn mail_in(m: &Mac, name: &str) {
+    let tabs = vec![tab_at(m, MAIL)];
+    let group = folder(m, name);
+    edit(m, Action::DropIntoGroup { group, tabs });
+}
+
+fn place_of_mail(found: &[String]) -> Option<&str> {
+    let mut mail = found.iter().filter_map(|pin| pin.strip_suffix(MAIL));
+    let place = mail.next().map(str::trim_end);
+    assert_eq!(mail.next(), None, "{found:?}");
+    place
+}
+
+#[test]
+fn of_a_removal_and_a_move_the_newer_one_wins() {
+    let remove = |m: &Mac| {
+        let tab = tab_at(m, MAIL);
+        edit(m, Action::SetPin { tab, pin: None });
+    };
+    in_both_orders(
+        remove,
+        |m| mail_in(m, "Work"),
+        |own_is_later, found| {
+            let want = own_is_later.then_some("Work");
+            assert_eq!(place_of_mail(&found), want, "{own_is_later}: {found:?}");
+        },
+    );
+    let into_a_new_one = |m: &Mac| group(m, "New", vec![tab_at(m, MAIL)]);
+    in_both_orders(remove, into_a_new_one, |own_is_later, found| {
+        let want = own_is_later.then_some("New");
+        assert_eq!(place_of_mail(&found), want, "{own_is_later}: {found:?}");
+    });
+}
+
+#[test]
+fn a_folder_that_was_ungrouped_comes_back_only_for_a_newer_move_into_it() {
+    for name in ["Other", "Inner"] {
+        let ungroup = |m: &Mac| {
+            edit(
+                m,
+                Action::Ungroup {
+                    group: folder(m, name),
+                },
+            )
+        };
+        in_both_orders(
+            ungroup,
+            |m| mail_in(m, name),
+            |own_is_later, found| {
+                let place = place_of_mail(&found).expect("Mail is still a pin");
+                let is_in_it = place.split('/').any(|folder| folder == name);
+                assert_eq!(is_in_it, own_is_later, "{name}, {own_is_later}: {found:?}");
+            },
+        );
+    }
+}
+
+#[test]
+fn a_page_moved_into_a_folder_goes_along_when_that_folder_was_moved_elsewhere() {
+    let move_it = |m: &Mac| nest(m, "Inner", "Other");
+    in_both_orders(
+        move_it,
+        |m| mail_in(m, "Inner"),
+        |own_is_later, found| {
+            let place = place_of_mail(&found);
+            assert_eq!(place, Some("Other/Inner"), "{own_is_later}: {found:?}");
+        },
+    );
 }

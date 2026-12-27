@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ardia_state::actions::same_address;
+use ardia_state::groups::MAX_GROUP_DEPTH;
 use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::scope::{ApplyRecords, ScopeState};
 use ardia_state::{BrowserState, ProfileId};
@@ -109,6 +110,50 @@ pub fn claim_unsynced<'v>(
     view
 }
 
+pub(super) fn shared_rows<'v>(
+    s: &BrowserState,
+    profile: &ProfileId,
+    visible: &'v IndexMap<String, Value>,
+    records: &ApplyRecords,
+) -> HashSet<&'v str> {
+    let chosen = choices(s, profile);
+    let is_newer_here = |key: &str, k: &str| {
+        let stamp = records.record(k).map(|record| record.h.as_str());
+        joining(records.state()) && choice_still_out(&chosen, key, stamp)
+    };
+    let rows = visible.keys().filter_map(|k| {
+        let key = k.strip_prefix(PIN_ROW)?;
+        (!is_newer_here(key, k)).then_some(key)
+    });
+    rows.collect()
+}
+
+fn root_shown(
+    view: &mut IndexMap<String, Value>,
+    local: &IndexMap<String, Value>,
+    folder: Option<&str>,
+    is_newer: &dyn Fn(&[String]) -> bool,
+) -> Option<String> {
+    let mut root = None;
+    let mut at = folder.map(str::to_owned);
+    for _ in 0..=MAX_GROUP_DEPTH {
+        let Some(key) = at else { break };
+        let names = [PIN_GROUP, PIN_NEST_GROUP].map(|prefix| format!("{prefix}{key}"));
+        let is_live = |view: &IndexMap<String, Value>| names.iter().any(|n| view.contains_key(n));
+        if !is_live(view) && is_newer(&names) {
+            let own = names.iter().filter_map(|name| local.get_key_value(name));
+            view.extend(own.map(|(name, look)| (name.clone(), look.clone())));
+        }
+        if !is_live(view) {
+            break;
+        }
+        let parent = view.get(&names[1]).and_then(|look| text(look, "p"));
+        at = parent.map(str::to_owned);
+        root = Some(key);
+    }
+    root
+}
+
 fn with_unsent_moves<'v>(
     s: &BrowserState,
     profile: &ProfileId,
@@ -123,32 +168,32 @@ fn with_unsent_moves<'v>(
     let base = |key: &str| records.base(key);
     let local = super::extract::pinned_values(s, profile, &base, &HashMap::new(), records.now);
     for (k, here) in &local {
-        let shared = visible.get(k).and_then(Value::as_object);
-        let (Some(key), Some(shared)) = (k.strip_prefix(PIN_TAB), shared) else {
+        let Some(key) = k.strip_prefix(PIN_TAB).filter(|_| records.known(k)) else {
             continue;
         };
+        let is_newer = |names: &[String]| {
+            let shared = names.iter().filter_map(|name| records.record(name));
+            let last = shared.map(|record| record.h.as_str()).max();
+            choice_still_out(&chosen, &place_choice_key(key), last)
+        };
         let places = [PIN_TAB, PIN_NEST_TAB, PIN_ROW].map(|prefix| format!("{prefix}{key}"));
-        let shared_moves = places.iter().filter_map(|place| records.record(place));
-        let last = shared_moves.map(|record| record.h.as_str()).max();
-        if !choice_still_out(&chosen, &place_choice_key(key), last) {
+        if !is_newer(&places) {
             continue;
         }
         let view = view.to_mut();
-        let mut placed = shared.clone();
-        for field in ["g", "pos"] {
-            let value = here.get(field).cloned().unwrap_or_default();
-            placed.insert(field.to_owned(), value);
-        }
-        view.insert(k.clone(), Value::Object(placed));
-        let nested = format!("{PIN_NEST_TAB}{key}");
-        match local.get(&nested) {
-            Some(inner) => view.insert(nested, inner.clone()),
-            None => view.shift_remove(&nested),
+        let own = local.get(&places[1]);
+        let inner = own.and_then(|own| text(own, "g"));
+        let inner_root = root_shown(view, &local, inner, &is_newer);
+        match own.filter(|_| inner_root.is_some()) {
+            Some(own) => view.insert(places[1].clone(), own.clone()),
+            None => view.shift_remove(&places[1]),
         };
-        let folder = text(here, "g").map(|g| format!("{PIN_GROUP}{g}"));
-        if let Some((name, look)) = folder.and_then(|name| local.get_key_value(&name)) {
-            view.entry(name.clone()).or_insert_with(|| look.clone());
-        }
+        let root = inner_root.or_else(|| root_shown(view, &local, text(here, "g"), &is_newer));
+        let shared = visible.get(k).unwrap_or(here).as_object();
+        let mut placed = shared.cloned().unwrap_or_default();
+        placed.insert("g".into(), root.map_or(Value::Null, Value::String));
+        placed.insert("pos".into(), here.get("pos").cloned().unwrap_or_default());
+        view.insert(k.clone(), Value::Object(placed));
     }
     view
 }
