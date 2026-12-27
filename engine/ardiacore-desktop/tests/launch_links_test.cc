@@ -24,20 +24,14 @@ void EveryOrderKeepsEachLinkOnceAndInPlace() {
     for (size_t left = pick, place = 0; place < 4; ++place, left /= arguments.size() + 1) {
       if (const size_t at = left % (arguments.size() + 1)) given.push_back(arguments[at - 1]);
     }
-    Strings read;
+    Strings read_as;
     Strings expected;
-    bool unread = false;
     for (const std::string& argument : given) {
-      if (ChromiumReads(argument)) read.push_back(argument);
-      if (ChromiumReads(argument) || links::OpensInTheApp(argument)) expected.push_back(argument);
-      unread |= argument.starts_with("mailto:");
+      const bool read = ChromiumReads(argument);
+      read_as.push_back(read ? argument : std::string());
+      if (read || links::OpensInTheApp(argument)) expected.push_back(argument);
     }
-    Strings opened = links::InLaunchOrder(given, read);
-    if (unread) {
-      std::ranges::sort(opened);
-      std::ranges::sort(expected);
-    }
-    assert(opened == expected);
+    assert(links::InLaunchOrder(given, read_as) == expected);
   }
 }
 
@@ -56,7 +50,9 @@ int main() {
   assert(links::OpensInTheApp("ardia://" + std::string(links::kLinkBytes - 8, 'a')));
   assert(!links::OpensInTheApp("ardia://" + std::string(links::kLinkBytes - 7, 'a')));
   assert(links::InLaunchOrder({}, {}).empty());
-  assert((links::InLaunchOrder({"page.html", "ardia://settings/tabs", "https://a/"}, {"file:///home/me/page.html", "https://a/"}) ==
+  assert((links::InLaunchOrder({"page.html", "ardia://settings/tabs", "https://a/"}, {"file:///home/me/page.html", "", "https://a/"}) ==
           Strings{"file:///home/me/page.html", "ardia://settings/tabs", "https://a/"}));
+  assert((links::InLaunchOrder({"mailto:a@b.c", "ardia://settings/tabs", "https://a/"}, {"", "", "https://a/"}) ==
+          Strings{"ardia://settings/tabs", "https://a/"}));
   EveryOrderKeepsEachLinkOnceAndInPlace();
 }

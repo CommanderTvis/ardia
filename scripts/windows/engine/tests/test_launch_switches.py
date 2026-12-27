@@ -362,9 +362,11 @@ class LaunchSwitches(unittest.TestCase):
 
     def test_a_relaunch_hands_the_app_the_links_only_it_can_open(self):
         relaunched = function((WIN / 'main.cc').read_text(), 'bool Relaunched(')
-        kept = relaunched.index('if (ardia::desktop_launch_links::OpensInTheApp(link)) {\n      urls.Append(link);\n      continue;')
-        self.assertLess(kept, relaunched.index('GURL url(link);'))
-        self.assertLess(kept, relaunched.index('SchemeIsHTTPOrHTTPS()'))
+        self.assertEqual(relaunched.count('arguments.push_back('), 1)
+        self.assertEqual(relaunched.count('read_as.push_back('), 1)
+        self.assertNotIn('continue;', relaunched)
+        self.assertRegex(relaunched, r'for \(const std::string& link :\s+ardia::desktop_launch_links::InLaunchOrder\(arguments, read_as\)\) \{\s+urls\.Append\(link\);')
+        self.assertEqual(relaunched.count('urls.Append('), 1)
 
     def test_disk_cache_size_and_feature_switches_preserve_explicit_overrides(self):
         compiler = shutil.which('clang++') or shutil.which('c++')

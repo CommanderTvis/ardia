@@ -51,6 +51,8 @@ class OpenUrlsTests(unittest.TestCase):
         self.assertIn('+      deps += [ "//ardia/linux:open_urls" ]', patch)
         self.assertIn('+#include "ardia/linux/ac_linux_launch_urls.h"', patch)
         self.assertEqual(patch.count('ArdiaShellTakesLaunchUrls('), 3)
+        self.assertIn('+    one.AppendArgNative(argument);', patch)
+        self.assertIn('+    urls.push_back(tabs.empty() ? GURL() : tabs.front().url);', patch)
         startup = patch[patch.index('"StartupBrowserCreator::Start"'):]
         self.assertIn('+    return ProcessCmdLineImpl(ardia::LinuxLaunchWithoutUrls(cmd_line), cur_dir,', startup)
         launch = patch[patch.index('     const Profiles& last_opened_profiles) {'):]
@@ -97,11 +99,11 @@ class OpenUrlsTests(unittest.TestCase):
         self.assertIn('payload.Set("private", window.private_window);', window)
         self.assertIn('payload.Set("activationToken", std::move(window.activation.token));', window)
         self.assertIn('payload.Set("urls", std::move(window_urls));', window)
-        self.assertIn('if (!url.is_valid()) return false;', take)
+        self.assertIn('read_as.push_back(url.is_valid() ? url.spec() : std::string());', take)
         strip = glue[glue.index('base::CommandLine LinuxLaunchWithoutUrls('):glue.index('bool LinuxOpenUrlsPending(')]
         self.assertIn('base::CommandLine launch(command_line.GetProgram());', strip)
         self.assertIn('for (const auto& [name, value] : command_line.GetSwitches()) launch.AppendSwitchNative(name, value);', strip)
-        self.assertLess(take.index('launch.app = app_library;'), take.index('InLaunchOrder(command_line.GetArgs(), launch.urls)'))
+        self.assertLess(take.index('launch.app = app_library;'), take.index('InLaunchOrder(command_line.GetArgs(), read_as)'))
         self.assertLess(take.index('InLaunchOrder('), take.index('ShellWindowFor(launch)'))
         self.assertEqual(glue.count('GetArgs'), 1)
         self.assertNotIn('getenv', glue)

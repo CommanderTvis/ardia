@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,19 +33,12 @@ inline bool OpensInTheApp(std::string_view link) {
 }
 
 inline std::vector<std::string> InLaunchOrder(const std::vector<std::string>& arguments,
-                                              const std::vector<std::string>& chromium_reads) {
+                                              const std::vector<std::string>& read_as) {
   std::vector<std::string> links;
-  auto read = chromium_reads.begin();
-  for (const std::string& argument : arguments) {
-    if (OpensInTheApp(argument)) {
-      links.push_back(argument);
-      continue;
-    }
-    while (read != chromium_reads.end() && OpensInTheApp(*read)) ++read;
-    if (read != chromium_reads.end()) links.push_back(*read++);
+  for (size_t at = 0; at < arguments.size() && at < read_as.size(); ++at) {
+    const std::string& link = OpensInTheApp(arguments[at]) ? arguments[at] : read_as[at];
+    if (!link.empty()) links.push_back(link);
   }
-  std::copy_if(read, chromium_reads.end(), std::back_inserter(links),
-               [](const std::string& link) { return !OpensInTheApp(link); });
   return links;
 }
 
