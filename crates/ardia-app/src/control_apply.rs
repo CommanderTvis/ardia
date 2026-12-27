@@ -409,7 +409,8 @@ impl<'a> Runner<'a> {
     fn ran(&mut self, result: OpResult) {
         let mut notes = std::mem::take(&mut self.stand_ins);
         notes.retain(|(copy, page, places)| self.places(copy, page) == *places);
-        let page = result.tabs.iter().flatten().next().map(TabId::new);
+        let page = result.tabs.as_ref().and_then(|ids| ids.first());
+        let page = page.map(TabId::new);
         if let Some((copy, page)) = result.left.clone().zip(page) {
             let places = self.places(&copy, &page);
             notes.push((copy, page, places));
