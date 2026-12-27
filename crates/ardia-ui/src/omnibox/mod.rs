@@ -837,13 +837,10 @@ impl CommandPanel {
         let before = self.typed.clone();
         let next = self.input.read(cx).typed().to_owned();
         self.shown_rows_key = None;
-        let (keyword, space) = match self.waiting_keyword(&next) {
-            Some(waiting) => waiting,
-            None => (
-                keyword_by_space(&before, &next),
-                self.space_just_typed(&before, &next, edit, cx),
-            ),
-        };
+        let (keyword, mut spaces) = self
+            .waiting_keyword(&before, &next)
+            .unwrap_or_else(|| (keyword_by_space(&before, &next), Vec::new()));
+        spaces.extend(self.space_just_typed(&before, &next, edit, cx));
         if self.scope.is_none()
             && self.keyword_scopes
             && let Some(by_space) = keyword
@@ -855,7 +852,7 @@ impl CommandPanel {
                 self.edited = true;
                 self.defer_rows();
                 let pending = self.pending_index.get_or_insert_default();
-                (pending.keyword, pending.space) = (Some(by_space), space);
+                (pending.keyword, pending.spaces) = (Some(by_space), spaces);
                 return;
             };
             if let Some(scope) = self.space_scope(&by_space.keyword, state, window, &indexed) {
@@ -867,12 +864,13 @@ impl CommandPanel {
                 self.input.update(cx, |input, cx| {
                     input.set_text(self.typed.clone(), false, cx)
                 });
+                self.replace_words_at(&spaces, self.scope_from.len(), cx);
                 self.rebuild(state, window, true, now, cx);
                 return;
             }
         }
         self.typed = next;
-        self.replace_word_at(space, cx);
+        self.replace_words_at(&spaces, 0, cx);
         self.edited = true;
         self.split_from = state
             .active_tab(window.as_str())

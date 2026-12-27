@@ -6,17 +6,19 @@ use super::people::SmartServices;
 use super::support::Browser;
 use crate::primitives::text_editing::TextServices;
 
+fn notes() -> Vec<PluginProvider> {
+    vec![PluginProvider {
+        id: format!("{}notes", crate::omnibox::hero::HOOK_PROVIDER_PREFIX),
+        title: "Notes".into(),
+        keyword: Some("nt".into()),
+        global: false,
+    }]
+}
+
 fn browser(cx: &mut TestAppContext) -> Browser {
     let services = std::sync::Arc::new(SmartServices);
     cx.update(|cx| TextServices::install(services, cx));
-    let browser = Browser::open_with(cx, |host| {
-        host.set_hook_providers(vec![PluginProvider {
-            id: format!("{}notes", crate::omnibox::hero::HOOK_PROVIDER_PREFIX),
-            title: "Notes".into(),
-            keyword: Some("nt".into()),
-            global: false,
-        }])
-    });
+    let browser = Browser::open_with(cx, |host| host.set_hook_providers(notes()));
     browser.keys(cx, "cmd-l");
     browser
 }
@@ -69,18 +71,47 @@ fn undo_and_redo_never_count_as_typing_a_space(cx: &mut TestAppContext) {
     assert_eq!(text(&browser, cx), "omw", "redo is still there");
 }
 
-#[gpui::test]
-fn a_word_typed_before_the_suggestions_are_ready_is_replaced_once_they_are(
-    cx: &mut TestAppContext,
-) {
-    let services = std::sync::Arc::new(SmartServices);
-    cx.update(|cx| TextServices::install(services, cx));
+fn typed_before_the_suggestions_are_ready(cx: &mut TestAppContext, keys: &str) -> String {
     let browser = super::list_perf::cold_omnibox(cx);
-    for key in ["o", "m", "w", "space", "h"] {
+    browser.host.set_hook_providers(notes());
+    for key in keys.split(' ') {
         super::list_perf::press_without_workers(&browser, cx, key);
     }
+    let waiting = browser.view(cx, |view| view.panel.typed().to_owned());
+    assert!(
+        !waiting.contains("On my way!"),
+        "{keys}: the index was ready"
+    );
     cx.run_until_parked();
-    assert_eq!(text(&browser, cx), "On my way! h");
+    text(&browser, cx)
+}
+
+#[gpui::test]
+fn words_typed_before_the_suggestions_are_ready_are_replaced_once_they_are(
+    cx: &mut TestAppContext,
+) {
+    let ready = browser(cx);
+    for (keys, becomes) in [
+        ("o m w space h", "On my way! h"),
+        ("h i space o m w space", "hi On my way! "),
+        ("o m w space o m w space h", "On my way! On my way! h"),
+        ("h i space o m w space backspace space", "hi On my way! "),
+        ("n t space o m w space h", "On my way! h"),
+    ] {
+        let cold = typed_before_the_suggestions_are_ready(cx, keys);
+        assert_eq!(cold, becomes, "{keys}, before");
+        after_typing(&ready, cx, "");
+        for key in keys.split(' ') {
+            ready.keys(cx, key);
+        }
+        assert_eq!(text(&ready, cx), becomes, "{keys}, after");
+        ready.keys(cx, "escape");
+        ready.keys(cx, "escape");
+        ready.keys(cx, "cmd-l");
+    }
+    let deleted = "h i space o m w space backspace e space";
+    let cold = typed_before_the_suggestions_are_ready(cx, deleted);
+    assert_eq!(cold, "hi omwe ", "a space deleted again doesn't count");
 }
 
 #[gpui::test]

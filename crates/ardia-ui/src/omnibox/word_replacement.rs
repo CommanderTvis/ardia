@@ -4,13 +4,20 @@ use gpui::App;
 use super::CommandPanel;
 use crate::primitives::text_input::Edit;
 
-type KeywordAndSpace = (Option<KeywordBySpace>, Option<usize>);
+type KeywordAndSpaces = (Option<KeywordBySpace>, Vec<usize>);
+
+fn same_start(before: &str, next: &str) -> usize {
+    let pairs = before.bytes().zip(next.bytes());
+    pairs.take_while(|(a, b)| a == b).count()
+}
 
 impl CommandPanel {
-    pub(super) fn waiting_keyword(&mut self, next: &str) -> Option<KeywordAndSpace> {
-        let pending = self.pending_index.take()?;
+    pub(super) fn waiting_keyword(&mut self, before: &str, next: &str) -> Option<KeywordAndSpaces> {
+        let mut pending = self.pending_index.take()?;
         let keyword = pending.keyword.filter(|it| next.starts_with(&it.from))?;
-        Some((Some(keyword), pending.space))
+        let unchanged = same_start(before, next);
+        pending.spaces.retain(|space| *space < unchanged);
+        Some((Some(keyword), pending.spaces))
     }
 
     pub(super) fn space_just_typed(
@@ -25,12 +32,16 @@ impl CommandPanel {
         (one_more && next.as_bytes().get(space) == Some(&b' ')).then_some(space)
     }
 
-    pub(super) fn replace_word_at(&mut self, space: Option<usize>, cx: &mut App) {
-        if let Some(space) = space {
-            self.typed = self.input.update(cx, |input, cx| {
+    pub(super) fn replace_words_at(&mut self, spaces: &[usize], cut: usize, cx: &mut App) {
+        let spaces = spaces
+            .iter()
+            .rev()
+            .filter_map(|space| space.checked_sub(cut));
+        self.typed = self.input.update(cx, |input, cx| {
+            for space in spaces {
                 input.replace_word_before(space, cx);
-                input.typed().to_owned()
-            });
-        }
+            }
+            input.typed().to_owned()
+        });
     }
 }
