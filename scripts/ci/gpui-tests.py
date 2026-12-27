@@ -1138,14 +1138,14 @@ def prune_sticky(root, *, budget=20 * 2**30, package_messages=()):
         if not target.is_dir() or target.is_symlink():
             continue
         triples = [path for path in sticky_children(target)
-                   if path in package_bases or "-unknown-linux-" in path.name or "-pc-windows-" in path.name]
+                   if path in package_bases or any(part in path.name for part in ("-unknown-linux-", "-linux-android", "-pc-windows-"))]
         for base in [target, *triples]:
             if not base.is_dir():
                 continue
             doc = base / "doc"
             if doc.is_dir() and not doc.is_symlink():
                 shutil.rmtree(doc)
-            for name in ("debug", "release", "ci-package"):
+            for name in ("debug", "release", "ci-package", "mobile-ci"):
                 profile = base / name
                 if not profile.is_dir() or profile.is_symlink():
                     continue
