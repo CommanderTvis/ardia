@@ -121,6 +121,19 @@ pub fn is_settings_menu_command(command: &str, arg: Option<&str>) -> bool {
 }
 
 impl AppCoordinator {
+    pub(crate) fn run_window_command(&self, window: WindowId, command: &str) {
+        if self.take_quit_shortcut(command) {
+            return;
+        }
+        let target = Some(window).filter(|w| {
+            w.as_str() != ardia_ui::little_search::WINDOW_ID
+                && !ardia_ui::window::app_shortcuts::is_utility_window(w.as_str())
+        });
+        if let Err(problem) = self.run_command_at(command, None, target, None) {
+            log::debug!("{command} didn't run: {problem}");
+        }
+    }
+
     pub fn run_menu_command(
         &self,
         command: &str,
