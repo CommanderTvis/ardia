@@ -8,7 +8,10 @@ use ardia_state::sync_engine::scope::{ApplyRecords, ScopeState};
 use ardia_state::{BrowserState, ProfileId};
 use serde_json::Value;
 
-use super::{PIN_GROUP, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_TAB};
+use super::{
+    PIN_GROUP, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_ROW, PIN_TAB, choice_still_out, choices,
+    place_choice_key,
+};
 use crate::adapters::CycleContext;
 
 pub fn joining(state: &ScopeState) -> bool {
@@ -98,13 +101,56 @@ pub fn claim_unsynced<'v>(
         return Cow::Borrowed(visible);
     }
     claim_keys(s, profile, visible, records);
-    let kept = local_members_of_synced_groups(s, profile, visible, records);
-    if kept.is_empty() {
-        return Cow::Borrowed(visible);
+    let mut view = with_unsent_moves(s, profile, visible, records);
+    let kept = local_members_of_synced_groups(s, profile, &view, records);
+    if !kept.is_empty() {
+        view.to_mut().extend(kept);
     }
-    let mut view = visible.clone();
-    view.extend(kept);
-    Cow::Owned(view)
+    view
+}
+
+fn with_unsent_moves<'v>(
+    s: &BrowserState,
+    profile: &ProfileId,
+    visible: &'v IndexMap<String, Value>,
+    records: &ApplyRecords,
+) -> Cow<'v, IndexMap<String, Value>> {
+    let mut view = Cow::Borrowed(visible);
+    let chosen = choices(s, profile);
+    if chosen.is_empty() {
+        return view;
+    }
+    let base = |key: &str| records.base(key);
+    let local = super::extract::pinned_values(s, profile, &base, &HashMap::new(), records.now);
+    for (k, here) in &local {
+        let shared = visible.get(k).and_then(Value::as_object);
+        let (Some(key), Some(shared)) = (k.strip_prefix(PIN_TAB), shared) else {
+            continue;
+        };
+        let places = [PIN_TAB, PIN_NEST_TAB, PIN_ROW].map(|prefix| format!("{prefix}{key}"));
+        let shared_moves = places.iter().filter_map(|place| records.record(place));
+        let last = shared_moves.map(|record| record.h.as_str()).max();
+        if !choice_still_out(&chosen, &place_choice_key(key), last) {
+            continue;
+        }
+        let view = view.to_mut();
+        let mut placed = shared.clone();
+        for field in ["g", "pos"] {
+            let value = here.get(field).cloned().unwrap_or_default();
+            placed.insert(field.to_owned(), value);
+        }
+        view.insert(k.clone(), Value::Object(placed));
+        let nested = format!("{PIN_NEST_TAB}{key}");
+        match local.get(&nested) {
+            Some(inner) => view.insert(nested, inner.clone()),
+            None => view.shift_remove(&nested),
+        };
+        let folder = text(here, "g").map(|g| format!("{PIN_GROUP}{g}"));
+        if let Some((name, look)) = folder.and_then(|name| local.get_key_value(&name)) {
+            view.entry(name.clone()).or_insert_with(|| look.clone());
+        }
+    }
+    view
 }
 
 fn local_members_of_synced_groups(
