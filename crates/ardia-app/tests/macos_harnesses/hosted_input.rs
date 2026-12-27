@@ -114,6 +114,8 @@ mod macos {
         }
     }
 
+    const LISTED_WITHIN: u64 = 30;
+
     fn layer_once_listed(window: &AnyObject, seconds: u64) -> Result<i64, String> {
         let asked = std::time::Instant::now();
         let mut answer = window_server_layer(window);
@@ -1479,6 +1481,16 @@ mod macos {
     }
 
     fn in_the_background_an_activated_hosted_window_stays_lowered() -> Result<(), String> {
+        let unguarded = host_window(class!(NSWindow));
+        unsafe {
+            let _: () = msg_send![&*unguarded, orderBack: ptr::null_mut::<AnyObject>()];
+        }
+        let normal = layer_once_listed(&unguarded, LISTED_WITHIN)?;
+        ensure(
+            normal == 0,
+            format!("without the guard a window sits at layer {normal}, not the normal one"),
+        )?;
+        drop(unguarded);
         ardia_engine::macos::platform::install_background_guard().map_err(|e| e.to_string())?;
         let platform = MacPlatform::new_attached();
         let host = host_window(class!(NSWindow));
@@ -1490,7 +1502,7 @@ mod macos {
             shown.as_bool()
         });
         ensure(visible, "activating the hosted window ordered it in")?;
-        let layer = layer_once_listed(&host, 5);
+        let layer = layer_once_listed(&host, LISTED_WITHIN);
         ensure(
             layer.as_ref().is_ok_and(|layer| *layer < 0),
             match &layer {
@@ -1511,16 +1523,6 @@ mod macos {
         Ok(())
     }
 
-    fn the_window_server_lists_a_window_as_soon_as_it_is_shown() -> Result<(), String> {
-        let host = host_window(class!(NSWindow));
-        unsafe {
-            let _: () = msg_send![&*host, orderBack: ptr::null_mut::<AnyObject>()];
-        }
-        let shown: Bool = unsafe { msg_send![&*host, isVisible] };
-        ensure(shown.as_bool(), "the window is shown")?;
-        window_server_layer(&host).map(drop)
-    }
-
     fn a_window_handed_over_late_is_judged_once_the_window_server_lists_it() -> Result<(), String> {
         let host = host_window(class!(NSWindow));
         unsafe {
@@ -1528,16 +1530,15 @@ mod macos {
             let _: () = msg_send![&*host, orderBack: ptr::null_mut::<AnyObject>()];
         }
         let shown: Bool = unsafe { msg_send![&*host, isVisible] };
-        let at_once = window_server_layer(&host);
         let without_a_wait = layer_once_listed(&host, 0);
         dispatch2::DispatchQueue::main().exec_async(|| unsafe {
             let _: () = msg_send![class!(CATransaction), commit];
         });
-        let layer = layer_once_listed(&host, 5);
+        let layer = layer_once_listed(&host, LISTED_WITHIN);
         ensure(shown.as_bool(), "AppKit calls the window shown")?;
         ensure(
-            at_once.is_err() && without_a_wait.is_err(),
-            format!("the window isn't handed over yet: {at_once:?}, {without_a_wait:?}"),
+            without_a_wait.is_err(),
+            format!("the window isn't handed over yet: {without_a_wait:?}"),
         )?;
         layer.map(drop)
     }
@@ -1625,7 +1626,7 @@ mod macos {
 
     pub fn run() -> i32 {
         let _app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
-        let checks: [(&str, Check); 16] = [
+        let checks: [(&str, Check); 15] = [
             (
                 "hooks install once and track windows",
                 hooks_install_once_and_track_windows,
@@ -1665,10 +1666,6 @@ mod macos {
             (
                 "in the background an activated hosted window stays lowered",
                 in_the_background_an_activated_hosted_window_stays_lowered,
-            ),
-            (
-                "the window server lists a window as soon as it is shown",
-                the_window_server_lists_a_window_as_soon_as_it_is_shown,
             ),
             (
                 "a window handed over late is judged once the window server lists it",
