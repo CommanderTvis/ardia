@@ -1945,8 +1945,8 @@ def gpu_resets(earlier, wait=GPU_RESET_WAIT):
 
 
 def run_logged(command, *, cwd, env, timeout, label, capture_output=True, cancelled=None):
-    limit = bounded(timeout, label)
     earlier_resets = recent_gpu_resets() if sys.platform == "darwin" and os.environ.get("CI") else set()
+    limit = bounded(timeout, label)
     print(f"==> start {label}", flush=True)
     with tempfile.TemporaryFile() if capture_output else nullcontext() as log, tracked_child(
         command, label, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT if capture_output else None,

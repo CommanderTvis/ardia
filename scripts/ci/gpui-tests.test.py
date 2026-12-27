@@ -3963,6 +3963,119 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual((gpu.readers, gpu.enders), (0, 0))
             self.assertEqual(gpui.Counter(kind for kind, change in seen if change > 0)["reads"], 13)
 
+    def test_every_order_of_gpu_turns_keeps_readers_and_enders_apart_and_gives_each_turn_back(self):
+        pairs = {"ends": next(iter(gpui.MACOS_ENDS_WEBKIT_HARNESSES)), "shots": next(iter(gpui.MACOS_READS_GPU_PIXELS_HARNESSES))}
+        outcomes = set()
+
+        class Actor(threading.Thread):
+            def __init__(self, order, kind):
+                super().__init__(daemon=True)
+                self.order, self.kind, self.at, self.locks = order, kind, "start", 0
+                self.go, self.back = threading.Semaphore(0), threading.Semaphore(0)
+
+            def pause(self, at):
+                self.at = at
+                self.back.release()
+                self.go.acquire()
+
+            def use(self):
+                self.order.inside.append(self.kind)
+                try:
+                    self.pause("inside")
+                    if self.order.fails:
+                        raise ValueError("the test failed")
+                finally:
+                    self.order.inside.remove(self.kind)
+
+            def act(self):
+                gpu = self.order.gpu
+                if self.kind in pairs:
+                    with gpu.turn(pairs[self.kind], self.order.cancelled):
+                        self.use()
+                elif not gpu.start_reading():
+                    return "refused"
+                else:
+                    try:
+                        self.use()
+                    finally:
+                        gpu.stop_reading()
+                return "ran"
+
+            def run(self):
+                self.go.acquire()
+                try:
+                    ending = self.act()
+                except (gpui.TestStopped, ValueError) as error:
+                    ending = type(error).__name__
+                outcomes.add((self.kind, ending))
+                self.at = "ended"
+                self.back.release()
+
+        class Turns:
+            def __enter__(self):
+                actor = threading.current_thread()
+                actor.locks += 1
+                actor.pause("locks")
+
+            def __exit__(self, *error):
+                return False
+
+            def notify_all(self):
+                pass
+
+            def wait(self, timeout):
+                threading.current_thread().pause("waits")
+
+        class Order:
+            def __init__(self, test, fails):
+                self.test, self.fails, self.inside = test, fails, []
+                self.gpu, self.cancelled = gpui.SharedGpu(), threading.Event()
+                self.gpu.changed = Turns()
+                self.actors = {kind: Actor(self, kind) for kind in (*pairs, "reads")}
+                for actor in self.actors.values():
+                    actor.start()
+
+            def choices(self):
+                running = [kind for kind, actor in self.actors.items() if actor.at != "ended"]
+                return running if self.cancelled.is_set() else [*running, "cancel"]
+
+            def step(self, choice):
+                if choice == "cancel":
+                    return self.cancelled.set()
+                readers, enders = self.gpu.readers, self.gpu.enders
+                actor = self.actors[choice]
+                actor.go.release()
+                self.test.assertTrue(actor.back.acquire(timeout=30), "an actor is stuck")
+                self.test.assertFalse("ends" in self.inside and len(self.inside) > 1, self.inside)
+                self.test.assertFalse(enders and self.gpu.readers > readers, "a reader went before a waiting harness")
+
+            def state(self):
+                actors = tuple((actor.at, actor.locks) for actor in self.actors.values())
+                return actors, self.gpu.readers, self.gpu.enders, self.cancelled.is_set()
+
+            def finish(self):
+                for _ in range(20):
+                    for kind in [kind for kind in self.choices() if kind != "cancel"]:
+                        self.step(kind)
+                self.test.assertEqual({actor.at for actor in self.actors.values()}, {"ended"})
+                self.test.assertEqual((self.gpu.readers, self.gpu.enders, self.inside), (0, 0, []))
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            for fails in (False, True):
+                seen, orders = set(), [()]
+                while orders:
+                    path = orders.pop()
+                    order = Order(self, fails)
+                    for choice in path:
+                        order.step(choice)
+                    state = order.state()
+                    if state not in seen:
+                        seen.add(state)
+                        orders += [(*path, choice) for choice in order.choices()]
+                    order.finish()
+        ran = {(kind, ending) for kind in ("ends", "shots", "reads") for ending in ("ran", "ValueError")}
+        self.assertEqual(outcomes, ran | {("ends", "TestStopped"), ("shots", "TestStopped"), ("reads", "refused")})
+
     def test_a_waiting_webkit_harness_goes_next_and_stops_with_the_run(self):
         ender = next(iter(gpui.MACOS_ENDS_WEBKIT_HARNESSES))
         gpu, cancelled, stopped = gpui.SharedGpu(), threading.Event(), []
@@ -4048,6 +4161,16 @@ class RunnerTest(unittest.TestCase):
             ):
                 _, output = gpui.run_logged(command, **options)
             self.assertEqual("blamed after ['old']" in output, (platform, text, code) == ("darwin", gpui.GPU_HANG, 1))
+
+    def test_a_slow_look_at_earlier_resets_counts_against_the_test_deadline(self):
+        order = []
+        with (
+            patch.object(gpui, "recent_gpu_resets", side_effect=lambda: order.append("looked") or set()),
+            patch.object(gpui, "bounded", side_effect=lambda timeout, label: order.append("limit") or timeout),
+            patch.dict(os.environ, {"CI": "true"}), patch.object(gpui.sys, "platform", "darwin"),
+        ):
+            gpui.run_logged([sys.executable, "-c", ""], cwd=gpui.REPO, env=os.environ.copy(), timeout=30, label="late")
+        self.assertEqual(order, ["looked", "limit"])
 
     def test_a_failed_lane_still_waits_for_the_others_and_reports_every_failure(self):
         def broken():

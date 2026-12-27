@@ -5,17 +5,25 @@ import { test } from "node:test";
 import { maskLiterals, read, root, withoutComments } from "../lib/gpui-source.mjs";
 
 const runner = "scripts/ci/gpui-tests.py";
-const readsBack = /\bcurrent_headless_renderer\b|\bMetalRenderer::new_headless\b|\bcapture_screenshot\s*\(/;
-const rustFiles = readdirSync(join(root, "crates"), { recursive: true }).filter((path) => path.endsWith(".rs")).map((path) => `crates/${path}`).sort();
-const sharesTheHarnessLane = "crates/ardia-app/tests/macos_harnesses/password_popover.rs";
+const readsBack = /\bcurrent_headless_renderer\b|\bMetalRenderer::new_headless\b|\b(?:capture_screenshot|render_scene_to_image)\s*\(/;
+const rustFiles = ["crates", "third_party/gpui/gpui_apple", "third_party/gpui/gpui_macos"].flatMap((folder) => readdirSync(join(root, folder), { recursive: true }).filter((path) => path.endsWith(".rs")).map((path) => `${folder}/${path}`)).sort();
 
 const listed = (source, name) => {
   const block = source.match(new RegExp(`^${name} = (?:frozenset\\()?[({]([\\s\\S]*?)[)}]\\)?\\n`, "m"));
   assert.ok(block, `${runner} has no ${name}`);
   return [...block[1].matchAll(/"([^"]+)"/g)].map(([, text]) => text);
 };
+const harnessesIn = (source, name) => {
+  const names = listed(source, name);
+  return names.filter((_, at) => at % 2 === 0).map((crate, at) => `${crate}/${names[at * 2 + 1]}`);
+};
+const runsOneByOne = (source) => {
+  const elsewhere = ["MACOS_HEADLESS_HARNESSES", "MACOS_OWN_LANE_HARNESSES", "MACOS_ATTACHED_HARNESSES"].flatMap((name) => harnessesIn(source, name));
+  const lane = listed(source, "MACOS_APP_CASES").map((name) => `ardia-app/${name}`).filter((harness) => !elsewhere.includes(harness));
+  return harnessesIn(source, "MACOS_ENDS_WEBKIT_HARNESSES").every((harness) => lane.includes(harness)) ? lane : [];
+};
 
-const step = /((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*([;{])|\binclude!\(\s*"[^"]*"\s*\)|[{}]/g;
+const step = /((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*([;{])|\binclude!\(\s*,?\s*\)|[{}]/g;
 const pathsIn = (text) => [...text.matchAll(/\bpath\s*=\s*"([^"]+)"/g)].map(([, path]) => path);
 
 const modulesOf = (start, target, files) => {
@@ -30,7 +38,10 @@ const modulesOf = (start, target, files) => {
       const at = open.at(-1);
       if (match[0] === "{") open.push(at);
       else if (match[0] === "}") open.pop();
-      else if (match[2] === undefined) visit(join(dirname(file), text.match(/"([^"]*)"/)[1]), at.module, dirname(join(dirname(file), text.match(/"([^"]*)"/)[1])));
+      else if (match[2] === undefined) {
+        const included = text.match(/"([^"]*)"/)?.[1];
+        if (included) visit(join(dirname(file), included), at.module, dirname(join(dirname(file), included)));
+      }
       else {
         const name = `${at.module}${match[2]}::`;
         const paths = pathsIn(text);
@@ -54,9 +65,9 @@ const sources = new Map(rustFiles.map((path) => [path, () => read(path)]));
 const identities = (files) => {
   const all = new Map();
   for (const start of files.keys()) {
-    const [, crate, where] = start.match(/^crates\/([^/]+)\/(src\/lib|tests\/integration\/main)\.rs$/) ?? [];
+    const [, crate, where] = start.match(/^(?:crates|third_party\/gpui)\/([^/]+)\/(src\/lib|src\/\1|tests\/integration\/main)\.rs$/) ?? [];
     if (!crate) continue;
-    const target = where === "src/lib" ? crate.replaceAll("-", "_") : "integration";
+    const target = where.startsWith("src/") ? crate.replaceAll("-", "_") : "integration";
     for (const [file, modules] of modulesOf(start, `${crate}/${target}/`, files)) all.set(file, [...(all.get(file) ?? []), ...modules]);
   }
   return all;
@@ -70,11 +81,10 @@ const harnessOf = (path) => {
 
 const outside = (paths, source, runnerSource, modules = named) => {
   const prefixes = listed(runnerSource, "MACOS_READS_GPU_PIXELS");
-  const pairs = listed(runnerSource, "MACOS_READS_GPU_PIXELS_HARNESSES");
-  const harnesses = pairs.filter((_, at) => at % 2 === 0).map((crate, at) => `${crate}/${pairs[at * 2 + 1]}`);
+  const harnesses = [...harnessesIn(runnerSource, "MACOS_READS_GPU_PIXELS_HARNESSES"), ...runsOneByOne(runnerSource)];
   const problems = new Set();
   for (const path of paths) {
-    if (path === sharesTheHarnessLane || !readsBack.test(withoutComments(source(path)))) continue;
+    if (!readsBack.test(withoutComments(source(path)))) continue;
     const harness = harnessOf(path);
     if (harness) {
       if (!harnesses.includes(harness)) problems.add(`harness ${harness} isn't in MACOS_READS_GPU_PIXELS_HARNESSES`);
@@ -120,4 +130,40 @@ test("a harness counts only in the harness list", () => {
   const missing = read(runner).replace(`MACOS_READS_GPU_PIXELS_HARNESSES = ${shots}`, 'MACOS_READS_GPU_PIXELS_HARNESSES = frozenset({("ardia-ui", "other")})')
     .replace('MACOS_READS_GPU_PIXELS = (\n', 'MACOS_READS_GPU_PIXELS = (\n    "harness ardia-ui/shots",\n    "ardia-ui/shots",\n');
   assert.deepEqual(outside(rustFiles, read, missing), ["harness ardia-ui/shots isn't in MACOS_READS_GPU_PIXELS_HARNESSES"]);
+});
+
+test("a file reached through include! has the name of the module that includes it", () => {
+  const files = new Map(Object.entries({
+    "crates/app/src/lib.rs": 'mod glow { include!("pixels.rs"); include!(concat!("a", "b")); }\nmod after;',
+    "crates/app/src/pixels.rs": "mod rays;",
+    "crates/app/src/rays.rs": "",
+    "crates/app/src/after.rs": "",
+  }).map(([path, code]) => [path, () => code]));
+  assert.deepEqual(Object.fromEntries(identities(files)), {
+    "crates/app/src/lib.rs": ["app/app/"],
+    "crates/app/src/pixels.rs": ["app/app/glow::"],
+    "crates/app/src/rays.rs": ["app/app/glow::rays::"],
+    "crates/app/src/after.rs": ["app/app/after::"],
+  });
+});
+
+test("a harness that reads pixels outside the list has to run one by one with the harness that ends WebKit", () => {
+  const popover = ["crates/ardia-app/tests/macos_harnesses/password_popover.rs"];
+  const problem = ["harness ardia-app/password_popover isn't in MACOS_READS_GPU_PIXELS_HARNESSES"];
+  const ownLane = "MACOS_OWN_LANE_HARNESSES = frozenset({";
+  assert.ok(read(runner).includes(ownLane));
+  assert.deepEqual(outside(popover, read, read(runner)), []);
+  for (const moved of ["password_popover", "webkit_exit_teardown"]) {
+    assert.deepEqual(outside(popover, read, read(runner).replace(ownLane, `${ownLane}("ardia-app", "${moved}"), `)), problem);
+  }
+});
+
+test("GPUI's own pixel tests are noticed when their crate's prefix gets narrower", () => {
+  for (const [crate, kept, missed] of [["gpui_apple", "metal_renderer", "fast::layers::"], ["gpui_macos", "metal_prewarm", "window::snapshot::"]]) {
+    const narrowed = read(runner).replace(`    "${crate}/",\n`, `    "${crate}/${crate}/${kept}::",\n`);
+    const problems = outside(rustFiles, read, narrowed);
+    assert.ok(problems.length && problems.every((problem) => problem.startsWith(`${crate}/${crate}/`)), problems.join("\n"));
+    assert.ok(problems.some((problem) => problem.startsWith(`${crate}/${crate}/${missed}`)), problems.join("\n"));
+    assert.ok(!problems.some((problem) => problem.startsWith(`${crate}/${crate}/${kept}::`)), problems.join("\n"));
+  }
 });
