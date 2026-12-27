@@ -103,8 +103,8 @@
 #                    branch left origin/main; give it once per path, or say origin/main for every file this branch
 #                    changed. New files stay, so a new test also runs against the old code. The run passes only when the test
 #                    failed without the change and never with it, often enough that luck would do it less than 5% of the
-#                    time. A test that isn't there without the change, or code that doesn't build, proves nothing. The two
-#                    results also land beside the log as text files for a proof card:
+#                    time. Both sides have to run the same tests from one test program: code that doesn't build or load
+#                    without the change, or a test that only one side has, proves nothing. The two results also land beside the log as text files for a proof card:
 #                    scripts/agent/run --ci --runner windows --repeat 200 --busy 16 --compare crates/ardia-fs/src/lib.rs -- cargo test -p ardia-fs --lib replaced
 #   --at-once N      with --repeat: how many run at the same time (default: one for each CPU of the machine).
 #   --busy N         with --repeat: also keep N threads busy, for a test that fails only on a loaded machine.
@@ -205,10 +205,8 @@ fi
 if [[ -n "$repeat" ]]; then
   [[ -z "$proof" ]] || { say "--repeat and $proof each run the command their own way, so give one at a time; --repeat takes what to revert as --compare"; usage; }
   proof=--repeat
-elif [[ -n "$at_once$busy" || ${#compares[@]} != 0 ]]; then
-  say "--at-once, --busy and --compare belong to --repeat N"
-  usage
 fi
+[[ -n "$repeat" || -z "$at_once$busy${compares[*]-}" ]] || { say "--at-once, --busy and --compare belong to --repeat N"; usage; }
 if [[ -n "$proof" ]]; then
   [[ $mode != local ]] || { say "$proof changes the checkout it runs in, so it can't take --local"; usage; }
   [[ -z "$artifact" ]] || { say "$proof ends with changed code, so what it leaves can't come back as an --artifact; run the command once more for that"; usage; }
@@ -530,11 +528,7 @@ tree=$(GIT_INDEX_FILE="$index" git write-tree) || snapshot_failed "couldn't snap
 head=$(git rev-parse -q --verify 'HEAD^{commit}') || snapshot_failed "another Mac or CI needs a commit to snapshot on"
 add_to_snapshot() {
   local made=$1 folder=.agent-revert.${1##*.} file blob
-  if [[ $proof == --repeat ]]; then
-    cp "$here/repeat-check.mjs" "$made/check.mjs" || return 1
-  else
-    cp "$here/revert-check" "$made/check" && cp "$here/deadline" "$made/deadline" || return 1
-  fi
+  if [[ $proof == --repeat ]]; then cp "$here/repeat-check.mjs" "$made/check.mjs"; else cp "$here/revert-check" "$made/check" && cp "$here/deadline" "$made/deadline"; fi || return 1
   for file in "$made"/*; do
     blob=$(git hash-object -w --no-filters -- "$file") && GIT_INDEX_FILE="$index" git update-index --add --cacheinfo "100644,$blob,$folder/${file##*/}" || return 1
   done
@@ -1207,9 +1201,7 @@ else
   say "GitHub gave no output for this run${log_problem:+ ($log_problem)}; try later: gh run view $run_id --log"
 fi
 [[ "$kept" == "$raw" ]] || rm -f "$raw"
-if [[ $proof == --repeat && -s "$kept" ]]; then
-  cards=$(node "$here/repeat-check.mjs" --cards "$kept" "$logs/$run_id") && [[ -n "$cards" ]] && say "results as text: $cards"
-fi
+[[ $proof != --repeat || ! -s "$kept" ]] || node "$here/repeat-check.mjs" --cards "$kept" "$logs/$run_id" >&2
 
 download_seconds=${AC_RUN_DOWNLOAD_TIMEOUT:-600}
 [[ "$download_seconds" =~ ^[1-9][0-9]{0,5}$ ]] || download_seconds=600

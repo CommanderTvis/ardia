@@ -472,7 +472,7 @@ test("--repeat --compare counts a flaky test's failures with and without the cha
     assert.equal(status, 0, stderr + said);
     assert.match(said, /repeat before: 8 of 24 runs failed\nrepeat before:   8x limit too low in run \d+\n[\s\S]*repeat after: 0 of 24 runs failed\n[\s\S]*repeat: PROVEN: 8 of 24/);
     assert.match(dispatch, /inputs\[command\]=node (\.agent-revert\.\w{8})\/check\.mjs \1 24 4 1 bash flaky\.sh /);
-    assert.equal(tried, 50, "24 runs and one try for each side");
+    assert.equal(tried, 48, "24 runs for each side");
   }
   assert.equal(readFileSync(join(repo, "src/limit.txt"), "utf8"), "200\n", "the change stays here");
 });

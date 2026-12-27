@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { Worker } from "node:worker_threads";
@@ -12,6 +12,8 @@ const LONGEST_REASON = 160;
 const REASONS_SHOWN = 5;
 const OUTPUT_READ = 1 << 22;
 const LUCK_ALLOWED = 0.05;
+const RAN_TO_ITS_END = [0, 1, 101];
+const NEVER_LOADED = /^(SyntaxError|ImportError|ModuleNotFoundError|IndentationError)\b|ERR_MODULE_NOT_FOUND|Cannot find module/;
 
 export function cargoTest(command) {
   let at = command[0] === "env" ? 1 : 0;
@@ -38,18 +40,32 @@ export function reason(output, ended) {
 
 export function ranNoTest(output, command = []) {
   const text = stripVTControlCharacters(output);
-  if (command.some((word) => word.startsWith("--test-name-pattern"))) {
-    const results = text.match(/^[✔✖] .*$/gm) ?? [];
-    if (results.length && results.every((line) => /^✔ .*\.[cm]?[jt]s \([\d.]+ms\)\r?$/.test(line))) return true;
-  }
+  const results = command.some((word) => word.startsWith("--test-name-pattern")) ? (text.match(/^[✔✖] .*$/gm) ?? []) : [];
+  if (results.length && results.every((line) => /^✔ .*\.[cm]?[jt]s \([\d.]+ms\)\r?$/.test(line))) return true;
   return /^running 0 tests\r?$|^(ℹ|#) tests 0\r?$|^Ran 0 tests\b/m.test(text) && !/^running [1-9]/m.test(text);
+}
+
+export function testsIn(output) {
+  const text = stripVTControlCharacters(output);
+  if (text.includes("unittest.loader._FailedTest")) return ["a module that didn't load"];
+  const named = [...text.matchAll(/^test (\S+)(?: - should panic)? \.\.\. |^\s*[✔✖] (.+?) \([\d.]+ms\)/gm)].map(([, rust, node]) => rust ?? node);
+  return [...new Set([...named, ...(text.match(/^Ran \d+ tests?\b/m) ?? [])])].sort();
+}
+
+export function notTheSame(before, after) {
+  const programs = [before, after].map((results) => [...new Set(results.map(({ program }) => basename(program).replace(/-[0-9a-f]{16}(\.exe)?$/, "")))]);
+  if (programs.some((names) => names.length > 1) || programs[0][0] !== programs[1][0]) return `more than one test program ran (${[...new Set(programs.flat())].join(", ")}), and their results can't be added up. Name one, such as -p CRATE --lib`;
+  const [old, now] = [before, after].map((results) => results.find(({ tests }) => tests)?.tests);
+  const missing = (from, there) => from.filter((name) => !there.includes(name)).slice(0, 3).join(", ");
+  if (old && now && missing(now, old)) return `without the change this didn't run: ${missing(now, old)}. A failure to load, or a test that isn't there, is no failing test`;
+  if (old && now && missing(old, now)) return `with the change this didn't run: ${missing(old, now)}`;
+  const loading = !old?.length && before.find(({ why }) => NEVER_LOADED.test(why));
+  return loading ? `without the change the code doesn't load: ${loading.why}` : "";
 }
 
 export function chanceByLuck(before, after) {
   if (after.failed || !before.failed) return 1;
-  let chance = 1;
-  for (let i = 0; i < before.failed; i++) chance *= (before.runs - i) / (before.runs + after.runs - i);
-  return chance;
+  return Array.from({ length: before.failed }, (_, i) => (before.runs - i) / (before.runs + after.runs - i)).reduce((all, one) => all * one, 1);
 }
 
 const seconds = (ms) => `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 0)} s`;
@@ -82,22 +98,9 @@ export function verdict(before, after) {
 
 export const shellQuoted = (words) => words.map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(" ");
 
-function remove(path) {
-  try {
-    rmSync(path, { recursive: true, force: true, maxRetries: 5 });
-  } catch (error) {
-    console.log(`repeat: left ${path} behind (${error.code})`);
-  }
-}
-
-function stopTree(pid) {
-  if (WINDOWS) return void spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { stdio: "ignore" });
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    return;
-  }
-}
+const quietly = (action) => { try { action(); } catch { return; } };
+const remove = (path) => quietly(() => rmSync(path, { recursive: true, force: true, maxRetries: 5 }));
+const stopTree = (pid) => (WINDOWS ? spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { stdio: "ignore" }) : quietly(() => process.kill(-pid, "SIGKILL")));
 
 function once(command, file, limit) {
   return new Promise((done) => {
@@ -127,23 +130,27 @@ async function repeat(plan, command) {
   const folder = mkdtempSync(join(tmpdir(), "agent-repeat-runs-"));
   const note = (result) => appendFileSync(plan.results, `${JSON.stringify(result)}\n`);
   try {
-    const first = await once(command, join(folder, "try"), plan.limit);
-    if (ranNoTest(first.output, plan.command)) return note({ empty: true });
-    if ([126, 127].includes(first.status)) return note({ broken: first.why });
-    const limit = Math.max(plan.limit, Math.ceil((first.ms * 10) / 1000));
+    let [next, limit, shown, listed] = [0, plan.limit, false, false];
+    const run = async () => {
+      const file = join(folder, String(++next));
+      const { ms, status, why, output } = await once(command, file, limit);
+      rmSync(file, { force: true });
+      if (next === 1 && ranNoTest(output, plan.command)) return note({ empty: true });
+      if (next === 1 && [126, 127].includes(status)) return note({ broken: why });
+      const tests = !listed && RAN_TO_ITS_END.includes(status) ? testsIn(output) : undefined;
+      listed ||= Boolean(tests);
+      note({ ms, why, tests, program: command[0] });
+      if (why && !shown) console.log(`repeat: the first run that failed ended with:\n${output.trimEnd().split("\n").slice(-60).join("\n")}\n`);
+      shown ||= Boolean(why);
+      return ms;
+    };
+    const first = await run();
+    if (first === undefined) return;
+    limit = Math.max(limit, Math.ceil((first * 10) / 1000));
     const loops = Array.from({ length: plan.busy }, () => new Worker("for (;;);", { eval: true }));
     const until = Date.now() + plan.budget * 1000;
-    let next = 0;
-    let shown = false;
     const lane = async () => {
-      while (next < plan.runs && Date.now() < until) {
-        const file = join(folder, String(++next));
-        const { ms, why, output } = await once(command, file, limit);
-        note({ ms, why, program: command[0] });
-        if (!why || shown) continue;
-        shown = true;
-        console.log(`repeat: the first run that failed ended with:\n${output.trimEnd().split("\n").slice(-60).join("\n")}\n`);
-      }
+      while (next < plan.runs && Date.now() < until) await run();
     };
     await Promise.all(Array.from({ length: Math.min(plan.atOnce, plan.runs) }, lane));
     await Promise.all(loops.map((loop) => loop.terminate()));
@@ -155,10 +162,10 @@ async function repeat(plan, command) {
 const hostOf = (cargo) => spawnSync(cargo[0], [...cargo.slice(1), "-vV"], { encoding: "utf8" }).stdout?.match(/^host: (\S+)/m)?.[1];
 
 async function side(kept, name, plan, command, cargo) {
-  const file = join(kept, `${name}.json`);
-  const full = { ...plan, command, results: join(kept, `${name}.jsonl`) };
+  const [file, results] = [join(kept, `${name}.json`), join(kept, `${name}.jsonl`)];
+  const full = { ...plan, command, results };
   writeFileSync(file, JSON.stringify(full));
-  writeFileSync(full.results, "");
+  writeFileSync(results, "");
   if (cargo) {
     const variable = `CARGO_TARGET_${cargo.target.toUpperCase().replaceAll(/[-.]/g, "_")}_RUNNER`;
     const env = { ...process.env, [variable]: `node ${join(kept, "check.mjs")} --each ${file}` };
@@ -169,19 +176,18 @@ async function side(kept, name, plan, command, cargo) {
     writeFileSync(script, `exec ${shellQuoted(command)}\n`);
     await repeat(full, ["bash", script]);
   }
-  const said = readFileSync(full.results, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const said = readFileSync(results, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
   if (!said.length) return { problem: "cargo test started no test program" };
   const broken = said.find((result) => result.broken);
   if (broken) return { problem: `the command couldn't start: ${broken.broken}` };
-  const results = said.filter((result) => !result.empty);
-  if (!results.length) return { problem: "the command ran no test. Check the test's name and the target" };
-  return { results };
+  const counted = said.filter((result) => !result.empty);
+  return counted.length ? { counted } : { problem: "the command ran no test. Check the test's name and the target" };
 }
 
 async function main([folder, runs, atOnce, busy, ...command]) {
   const kept = mkdtempSync(join(tmpdir(), "agent-repeat-"));
   for (const file of readdirSync(folder)) copyFileSync(join(folder, file), join(kept, file));
-  const git = (...args) => spawnSync("git", args, { stdio: ["ignore", "inherit", "inherit"] }).status === 0;
+  const git = (...args) => spawnSync("git", args, { stdio: "inherit" }).status === 0;
   const stop = (problem, status = 1) => {
     console.log(`repeat: NOT PROVEN: ${problem}`);
     return status;
@@ -207,18 +213,17 @@ async function main([folder, runs, atOnce, busy, ...command]) {
       console.log(`repeat: ${title.toLowerCase()}: ${runs} runs, ${machine}`);
       const made = await side(kept, name, plan, command, cargo);
       if (made.problem) return stop(`${title.toLowerCase()}, ${made.problem}`);
-      sides[name] = summary(title, made.results, plan.runs * Math.max(1, new Set(made.results.map(({ program }) => program)).size));
+      const programs = new Set(made.counted.map(({ program }) => program)).size;
+      sides[name] = { ...summary(title, made.counted, plan.runs * programs), counted: made.counted };
     }
-    for (const name of ["before", "after", "now"]) {
-      if (!sides[name]) continue;
+    for (const name of ["before", "after", "now"].filter((one) => sides[one])) {
       const [title, ...rest] = sides[name].lines;
       for (const line of [title, machine, "", ...rest]) console.log(`repeat ${name}: ${line}`);
       console.log("");
     }
-    if (!both) {
-      console.log(`repeat: ${sides.now.failed} of ${sides.now.runs} runs failed`);
-      return sides.now.failed ? 1 : 0;
-    }
+    if (!both) return sides.now.failed ? 1 : 0;
+    const unlike = notTheSame(sides.before.counted, sides.after.counted);
+    if (unlike) return stop(unlike);
     const { proven, text } = verdict(sides.before, sides.after);
     if (!proven) return stop(text);
     console.log(`repeat: PROVEN: ${text}`);
@@ -230,18 +235,17 @@ async function main([folder, runs, atOnce, busy, ...command]) {
 
 function cards(log, prefix) {
   const text = readFileSync(log, "utf8");
-  const made = ["before", "after", "now"].flatMap((name) => {
-    const lines = [...text.matchAll(new RegExp(`^repeat ${name}: ?(.*)$`, "gm"))].map(([, line]) => line.trimEnd());
-    if (!lines.length) return [];
-    writeFileSync(`${prefix}.${name}.txt`, `${lines.join("\n")}\n`);
-    return [`${prefix}.${name}.txt`];
-  });
-  if (made.length) console.log(made.join(" "));
+  for (const name of ["before", "after", "now"]) {
+    const lines = [...text.matchAll(new RegExp(`^repeat ${name}: ?(.*)$`, "gm"))].map(([, line]) => `${line.trimEnd()}\n`);
+    if (!lines.length) continue;
+    writeFileSync(`${prefix}.${name}.txt`, lines.join(""));
+    console.log(`run: result as text in ${prefix}.${name}.txt`);
+  }
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  const [mode, ...rest] = process.argv.slice(2);
-  if (mode === "--each") await repeat(JSON.parse(readFileSync(rest[0], "utf8")), rest.slice(1));
-  else if (mode === "--cards") cards(...rest);
+  const [mode, file, ...rest] = process.argv.slice(2);
+  if (mode === "--each") await repeat(JSON.parse(readFileSync(file, "utf8")), rest);
+  else if (mode === "--cards") cards(file, ...rest);
   else process.exitCode = await main(process.argv.slice(2));
 }

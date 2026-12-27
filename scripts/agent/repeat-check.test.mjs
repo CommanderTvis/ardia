@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import "../lib/scratch-git.mjs";
-import { cargoTest, chanceByLuck, ranNoTest, reason, shellQuoted, summary, verdict } from "./repeat-check.mjs";
+import { cargoTest, chanceByLuck, notTheSame, ranNoTest, reason, shellQuoted, summary, testsIn, verdict } from "./repeat-check.mjs";
 
 const script = fileURLToPath(new URL("./repeat-check.mjs", import.meta.url));
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "repeat-check-")));
@@ -66,7 +66,7 @@ test("a race is counted on both sides, with its messages grouped, and proven whe
   assert.match(said, /repeat before: 5 of 20 runs failed\nrepeat before: {3}5x RangeError: lost the race in run \d+\nrepeat before: a run took [\d.]+ s \(middle\), [\d.]+ s \(slowest\)\n/);
   assert.match(said, /repeat after: 0 of 20 runs failed\n/);
   assert.match(said, /repeat: PROVEN: 5 of 20 runs failed without the change, 0 of 20 with it/);
-  assert.equal(tried, 42);
+  assert.equal(tried, 40);
   assert.equal(said.split("the first run that failed ended with").length, 2, "only one failing run's output is shown for a side");
 });
 
@@ -134,7 +134,7 @@ $CARGO_TARGET_X86_64_TEST_OS_1_RUNNER "${bin}/empty" --exact && $CARGO_TARGET_X8
   assert.equal(built.status, 0, built.said);
   assert.match(built.said, /repeat: PROVEN: 5 of 20/);
   assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), Array(2).fill("test -p demo --lib race -- --exact"));
-  assert.equal(readFileSync(join(bin, "args"), "utf8").trim().split("\n").length, 42);
+  assert.equal(readFileSync(join(bin, "args"), "utf8").trim().split("\n").length, 40);
   cargo(false);
   const broken = check(checkout("racy", "fixed"), [4, 2, 0], ["cargo", "test", "--lib"], env);
   assert.equal(broken.status, 1);
@@ -185,7 +185,7 @@ test("the two results in a CI log become one text file each", () => {
   const log = join(scratch, "ci.log");
   writeFileSync(log, "repeat: with the change: 9 runs\nrepeat before: Without the change\nrepeat before: \nrepeat before:   3x lost\nrepeat after: With the change\nrepeat: PROVEN: x\n");
   const { stdout } = spawnSync(process.execPath, [script, "--cards", log, join(scratch, "77")], { encoding: "utf8" });
-  assert.equal(stdout.trim(), ["before", "after"].map((side) => join(scratch, `77.${side}.txt`)).join(" "));
+  assert.equal(stdout, ["before", "after"].map((side) => `run: result as text in ${join(scratch, `77.${side}.txt`)}\n`).join(""));
   assert.equal(readFileSync(join(scratch, "77.before.txt"), "utf8"), "Without the change\n\n  3x lost\n");
   assert.equal(readFileSync(join(scratch, "77.after.txt"), "utf8"), "With the change\n");
 });
@@ -194,4 +194,41 @@ test("long messages that differ only in their numbers stay one group, shown cut 
   const results = [1.5, 22.75, 333.125].map((at) => ({ ms: 10, why: `${"x".repeat(140)} started at ${at}, ended at ${at + 1}` }));
   const { lines } = summary("Title", results, 3);
   assert.deepEqual(lines.slice(2, -1), [`  3x ${results[0].why.slice(0, 160)}…`]);
+});
+
+test("the very first run counts, so a failure in it is never lost", () => {
+  const files = { "once.mjs": 'import { mkdirSync } from "node:fs"; try { mkdirSync(process.env.RUNS + "/0"); } catch { process.exit(0); } throw new Error("only the first");' };
+  const { status, said } = check(checkout("fine", undefined, files), [5, 2, 0], ["node", "once.mjs"]);
+  assert.equal(status, 1, said);
+  assert.match(said, /repeat now: 1 of 5 runs failed\nrepeat now: {3}1x Error: only the first/);
+});
+
+test("code that doesn't load without the change is no failing test", () => {
+  const imports = 'import { state } from "./state.mjs";\nimport test from "node:test";\ntest("fixed", () => { if (state !== "fixed") throw new Error("no"); });\n';
+  const broken = checkout('fine"; const = "', "fixed", { "a.test.mjs": imports, "plain.mjs": 'import { state } from "./state.mjs"; if (state !== "fixed") throw new Error("no");' });
+  const tested = check(broken, [6, 3, 0], ["node", "--test", "a.test.mjs"]);
+  assert.equal(tested.status, 1, tested.said);
+  assert.match(tested.said, /repeat before: 6 of 6 runs failed[\s\S]*NOT PROVEN: without the change this didn't run: fixed\. A failure to load/);
+  const again = checkout('fine"; const = "', "fixed", { "plain.mjs": 'import { state } from "./state.mjs"; if (state !== "fixed") throw new Error("no");' });
+  assert.match(check(again, [6, 3, 0], ["node", "plain.mjs"]).said, /NOT PROVEN: without the change the code doesn't load: SyntaxError/);
+  const works = checkout("fine", "fixed", { "a.test.mjs": imports });
+  assert.match(check(works, [6, 3, 0], ["node", "--test", "a.test.mjs"]).said, /PROVEN: 6 of 6 runs failed without the change, 0 of 6 with it/);
+});
+
+test("only the same tests from one test program are compared", () => {
+  const ran = (program, tests, why = "") => [{ ms: 1, why: "stopped by SIGABRT", program }, { ms: 1, why, tests, program }];
+  const lib = "/t/deps/demo-0123456789abcdef";
+  assert.equal(notTheSame(ran(lib, ["race"]), ran("/u/demo-fedcba9876543210", ["race"])), "");
+  assert.equal(notTheSame(ran("C:/t/demo-0123456789abcdef.exe", []), ran("C:/t/demo-fedcba9876543210.exe", [])), "");
+  assert.match(notTheSame(ran(lib, ["calm", "race"]), ran(lib, ["calm"])), /^with the change this didn't run: race$/);
+  assert.match(notTheSame(ran(lib, ["calm"]), ran(lib, ["calm", "race"])), /^without the change this didn't run: race\./);
+  assert.match(notTheSame(ran(lib, ["race"]), [...ran(lib, ["race"]), ...ran("/t/other-0123456789abcdef", ["race"])]), /^more than one test program ran \(demo, other\)/);
+  assert.equal(notTheSame([{ ms: 1, why: "ran out of time (120 s)", program: lib }], ran(lib, ["race"])), "", "a test that always hangs never lists its tests");
+});
+
+test("the tests that ran are read from Rust, Node and Python output", () => {
+  assert.deepEqual(testsIn("running 3 tests\ntest a::two ... FAILED\ntest a::one ... ok\ntest b - should panic ... ok\n"), ["a::one", "a::two", "b"]);
+  assert.deepEqual(testsIn("✖ race: it's late (3.5ms)\n  ✔ inner (1ms)\nℹ tests 2\n✖ failing tests:\n✖ race: it's late (3.5ms)\n"), ["inner", "race: it's late"]);
+  assert.deepEqual(testsIn("..F\nRan 3 tests in 0.1s\n"), ["Ran 3 tests"]);
+  assert.deepEqual(testsIn("ERROR: test_x (unittest.loader._FailedTest.test_x)\nRan 1 test in 0.0s\n"), ["a module that didn't load"]);
 });
