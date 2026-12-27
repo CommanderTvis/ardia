@@ -172,7 +172,13 @@ fn a_profile_used_during_a_long_lock_is_listed_at_the_next_start() {
         let store = computer.open();
         delete(&store, "old");
         assert!(store.flush(WAIT), "{case:?}");
-        assert!(!computer.path(UNLISTED_PROFILES).exists(), "{case:?}");
+        assert_eq!(
+            fs::read_to_string(computer.path(UNLISTED_PROFILES))
+                .ok()
+                .as_deref(),
+            noted_before,
+            "{case:?}"
+        );
         drop(store);
         let state = computer.open().snapshot();
         assert!(!state.profiles.contains_key("old"), "{case:?}");
@@ -218,16 +224,29 @@ fn earlier_deletions_wait_for_a_complete_list_of_reused_profiles() {
         json!({"version": "bad", "profiles": {}}).to_string(),
         json!({"version": 1, "profiles": {"old": null}}).to_string(),
         json!({"version": 1, "profiles": {"other": old}}).to_string(),
+        json!({"version": 1, "profiles": {"old": {"id": "old", "name": "old", "dataId": "old/"}}})
+            .to_string(),
+        json!({"version": 1, "profiles": {"old/": {"id": "old/", "name": "old"}}}).to_string(),
         json!({"version": 1, "profiles": {"old": {"id": "old", "name": "old", "dataId": 3}}})
             .to_string(),
     ];
     for text in unusable {
-        for save in [false, true] {
+        for (save, locked) in [(false, false), (true, false), (false, true), (true, true)] {
             let computer = Computer::new(Some(&text));
             computer.uses("old");
+            if locked {
+                let (store, release) = computer.open_locked();
+                computer.uses("again");
+                end_run(store, release, false);
+            }
             let path = computer.path(UNLISTED_PROFILES);
             let store = computer.open();
             assert!(store.snapshot().persisted.deletions_wait, "{text}");
+            assert_eq!(
+                store.snapshot().profiles.contains_key("again"),
+                locked,
+                "{text}"
+            );
             if save {
                 change(&store, "other change");
                 assert!(store.flush(WAIT));
