@@ -1299,6 +1299,7 @@ mod tests {
 
     mod incoming {
         use crate::coordinator::{AppCoordinator, CoordinatorConfig, ShellEffect};
+        use crate::links::admit_incoming_url;
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
 
         use ardia_state::actions::Action;

@@ -263,10 +263,7 @@ impl SettingsDestination {
     ) -> Option<Option<Self>> {
         use ardia_state::commands::Command;
         Some(match command {
-            Command::OpenSettings => match arg {
-                Some(section) => Some(Self::from_section(section, profile)?),
-                None => None,
-            },
+            Command::OpenSettings => arg.and_then(|section| Self::from_section(section, profile)),
             Command::ManagePlugins => Some(Self::pane(Pane::Plugins)),
             Command::KeyboardShortcuts => Some(Self::pane(Pane::Shortcuts)),
             Command::ManageExtensions => Some(SettingsDestination {
@@ -426,6 +423,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_command_for_a_page_this_platform_lacks_still_opens_settings_in_every_window() {
+        use ardia_state::commands::Command;
+        for section in ["engines", "webEngine", "captions", "nowhere"] {
+            assert_eq!(
+                SettingsDestination::from_command(Command::OpenSettings, Some(section), None),
+                Some(SettingsDestination::from_section(section, None)),
+                "{section}"
+            );
+            assert!(
+                crate::little_ardia::handles_command(&format!("openSettings:{section}")),
+                "{section} does nothing in Little Ardia"
+            );
+        }
+        assert_eq!(
+            SettingsDestination::from_command(Command::OpenSettings, Some("nowhere"), None),
+            Some(None)
+        );
     }
 
     #[test]
