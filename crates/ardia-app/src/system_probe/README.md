@@ -15,4 +15,6 @@ A single Windows choice can follow several opens. Dividing accepted by opened th
 
 Settings and first launch check the first `applications/ardia.desktop` in XDG search order. A broken, hidden or mismatched entry masks lower-priority copies. Settings leaves out the action until that entry can open HTTP and HTTPS in this installation. First launch leaves the associations alone and logs how to register the copy. Flatpak has a separate desktop ID and is tracked in #3643.
 
+After an in-place upgrade, Ardia uses the install path it recorded at startup. A new Nix generation has a different store path. Restart into the new generation to make it the default.
+
 For a tarball, run its `install.sh` and start the installed launcher. For an AppImage, see [the Linux registration steps](../../../../scripts/linux/linux-port.md#default-browser-launch-at-login-and-links-to-other-apps). Direct launches may include common display and rendering switches such as `--ozone-platform=wayland`. Shell commands, profile overrides and unrecognized arguments cannot be verified and are ignored.

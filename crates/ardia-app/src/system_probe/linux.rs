@@ -44,8 +44,10 @@ fn autostart_dir() -> Option<PathBuf> {
 
 fn resolved_executable() -> Option<PathBuf> {
     let appimage = std::env::var_os("APPIMAGE");
-    let current = std::env::current_exe().ok();
-    linux_login_executable(appimage.as_deref(), current.as_deref())
+    linux_login_executable(
+        appimage.as_deref(),
+        crate::control_peer::remembered_executable(),
+    )
 }
 
 pub fn login_item() -> LoginItem {

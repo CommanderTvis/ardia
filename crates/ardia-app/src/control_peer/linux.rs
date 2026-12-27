@@ -27,6 +27,10 @@ pub fn remember_own_executable() {
     own_executable();
 }
 
+pub(crate) fn remembered_executable() -> Option<&'static std::path::Path> {
+    OWN_EXECUTABLE.get()?.as_deref().map(std::path::Path::new)
+}
+
 pub(crate) fn own_executable() -> Option<String> {
     OWN_EXECUTABLE
         .get_or_init(|| {

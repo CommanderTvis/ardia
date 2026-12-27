@@ -94,7 +94,7 @@ pub mod desktop {
     pub(super) fn set_default() -> bool {
         let Some(id) = registered_id() else {
             log::warn!(
-                "[system] Install this copy with install.sh or register its absolute path in applications/ardia.desktop for HTTP and HTTPS before making it the default"
+                "[system] Check that xdg-utils is installed. Run install.sh for this copy or register its absolute path in applications/ardia.desktop for HTTP and HTTPS."
             );
             return false;
         };
