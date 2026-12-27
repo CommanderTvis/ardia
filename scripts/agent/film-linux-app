@@ -362,6 +362,19 @@ APP = App(
 
 
 def main():
+    failed = True
+    try:
+        failed = bool(code := run_side())
+        return code
+    except SystemExit as stopped:
+        failed = bool(stopped.code)
+        raise
+    finally:
+        if failed and sys.argv[1:2] not in (["before"], ["after"]):
+            print(STOPS_RUN)
+
+
+def run_side():
     parser = argparse.ArgumentParser(description=APP.help, formatter_class=argparse.RawDescriptionHelpFormatter)
     sides = parser.add_subparsers(dest="side", required=True)
     for side in ("find", "before", "after"):
@@ -383,8 +396,6 @@ def main():
             print(*(f"--download {one}" for one in found if one), end="\n" if any(found) else "")
     except (Problem, OSError) as problem:
         print(f"{APP.name}: {problem}", file=sys.stderr)
-        if options.side == "find":
-            print(STOPS_RUN)
         return 1
     return 0
 

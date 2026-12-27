@@ -309,7 +309,7 @@ test("find refuses an engine that doesn't fit before any run starts, and names t
   assert.deepEqual([listed.status, listed.stderr], [0, ""], "a listed engine of its own needs no other look");
 });
 
-test("find reads an uncommitted header, fetches a missing release without cutting the history, and leaves the rest to the run", (t) => {
+test("find reads an uncommitted header, asks the origin for the release without cutting the history, and leaves the rest to the run", (t) => {
   const films = lab(t);
   writeFileSync(join(films.dir, "key"), SHA);
   const find = () => films.run(["find", "--after"], { lookup: NOTHING_KEPT });
@@ -320,7 +320,8 @@ test("find reads an uncommitted header, fetches a missing release without cuttin
   const origin = join(films.dir, "origin.git");
   execFileSync("git", ["clone", "-q", "--bare", films.repo, origin]);
   films.git("remote", "set-url", "origin", `file://${origin}`);
-  films.git("tag", "-d", "engine-newest");
+  films.git("commit", "-qam", "calls 3");
+  films.git("tag", "-f", "engine-newest");
   const commits = films.git("rev-list", "--count", "HEAD");
   assert.equal(find().stdout, STOPS_RUN);
   assert.equal(films.git("rev-parse", "--is-shallow-repository"), "false");
@@ -337,6 +338,29 @@ test("what find prints when it refuses stops scripts/agent/run before it sends a
   const ran = spawnSync(join(root, "scripts/agent/run"), ["--ci", "--runner", "macos", refused, "--", "true"], { encoding: "utf8", timeout: 60_000 });
   assert.equal(ran.status, 64, ran.stderr);
   assert.match(ran.stderr, /unknown option --film-find-failed/);
+});
+
+for (const tool of ["film-macos-app", "film-linux-app"]) {
+  test(`${tool} find stops the run however it fails, and only find does`, () => {
+    const call = (...args) => spawnSync("python3", ["-I", "-B", join(root, "scripts/agent", tool), ...args], { encoding: "utf8", timeout: 60_000 });
+    for (const args of [["find", "--engine", "not-a-run"], ["find", "--befor"], ["find", "--before"], ["find", "--unknown"], ["fnid", "--before", "main"], []]) {
+      const failed = call(...args);
+      assert.equal(failed.status, 2, args.join(" "));
+      assert.equal(failed.stdout, STOPS_RUN, args.join(" "));
+      assert.match(failed.stderr, /usage: /);
+    }
+    const help = call("find", "--help");
+    assert.equal(help.status, 0);
+    assert.doesNotMatch(help.stdout, /^--film-find-failed$/m);
+    for (const side of ["before", "after"]) assert.equal(call(side, "--unknown").stdout, "", side);
+  });
+}
+
+test("a find that crashes stops the run too", () => {
+  const crashed = python('film.find_sides = lambda options: 1 / 0\nsys.argv = ["film-macos-app", "find", "--before", "main"]\nsys.exit(film.main())');
+  assert.equal(crashed.status, 1);
+  assert.equal(crashed.stdout, STOPS_RUN);
+  assert.match(crashed.stderr, /ZeroDivisionError/);
 });
 
 test("the newest engine is also checked when a numbered release holds it", (t) => {
