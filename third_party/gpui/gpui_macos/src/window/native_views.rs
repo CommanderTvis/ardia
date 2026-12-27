@@ -3318,6 +3318,9 @@ pub(super) unsafe fn route_send_event(
             return call_super();
         };
         reclaim_root_input_before_key_down(&window_state, this, event);
+        if crate::fast::input_mode_key::taken_from_native_text(this, event) {
+            return;
+        }
         if let Some(key_down) = key_down_for_native_view(&window_state, this, event) {
             let key_code: u16 = msg_send![event, keyCode];
             if native_editor_accepts_option(this, &key_down) {
