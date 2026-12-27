@@ -21,14 +21,51 @@ struct AddressEditingTests {
     #expect(model.shell.search?.query == Self.stored)
   }
 
+  static func queries(in source: String) -> [String] {
+    source.matches(of: /(?:SearchSession|\.init)\s*\(\s*anchor\s*:/).compactMap { call in
+      var depth = 0
+      var arguments = [""]
+      for character in source[call.range.upperBound...] {
+        if depth == 0, character == ")" { break }
+        if depth == 0, character == "," {
+          arguments.append("")
+          continue
+        }
+        if "([{".contains(character) { depth += 1 }
+        if ")]}".contains(character) { depth -= 1 }
+        arguments[arguments.count - 1].append(character)
+      }
+      let query = arguments.lazy.compactMap { $0.wholeMatch(of: /\s*query\s*:\s*((?s:.*?))\s*/) }.first
+      return query.map { String($0.1) }
+    }
+  }
+
+  @Test(arguments: [
+    ("SearchSession(anchor: .address, query: url, incognito: false)", ["url"]),
+    ("SearchSession(anchor: .address, query: url)", ["url"]),
+    ("SearchSession(anchor:.address,query:url)", ["url"]),
+    ("SearchSession(\n  anchor: .address,\n  query: url,\n  incognito: false\n)", ["url"]),
+    ("SearchSession(\n  anchor: .address,\n  query: url\n)", ["url"]),
+    ("send(.openSearch(.init(anchor: .address, query: url)))", ["url"]),
+    ("SearchSession(anchor: pick(a, b), query: core.readableUrl(url))", ["core.readableUrl(url)"]),
+    ("SearchSession(anchor: nil, query: String(text.prefix(max(1, 2))), incognito: false)", ["String(text.prefix(max(1, 2)))"]),
+    ("SearchSession(anchor: nil, query: a) + SearchSession(anchor: nil, query: b)", ["a", "b"]),
+    ("SearchSession(anchor: nil)\nfind(in: page, query: url)", []),
+    ("SearchSession(anchor: nil, incognito: true)", []),
+    ("public init(anchor: SearchAnchorID?, query: String = \"\", incognito: Bool = false)", []),
+  ])
+  func `a call that opens search is found however it is laid out`(source: String, found: [String]) {
+    #expect(Self.queries(in: source) == found)
+  }
+
   @Test func `every page address reaches search through editAddress`() throws {
     let iphone = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../..").standardizedFileURL
     var queries: [String] = []
     for folder in ["ArdiaUI/Sources", "ArdiaRuntime/Sources"] {
       let files = try #require(FileManager.default.enumerator(at: iphone.appending(path: folder), includingPropertiesForKeys: nil))
       for case let file as URL in files where file.pathExtension == "swift" {
-        for match in try String(contentsOf: file, encoding: .utf8).matches(of: /SearchSession\(anchor: [^,]+, query: ([^,]+),/) {
-          queries.append("\(file.lastPathComponent): \(match.1)")
+        for query in Self.queries(in: try String(contentsOf: file, encoding: .utf8)) {
+          queries.append("\(file.lastPathComponent): \(query)")
         }
       }
     }
