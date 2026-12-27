@@ -133,11 +133,14 @@ pub(super) fn asks_again_after_every_refusal() -> bool {
             let mut asking = Asking::default();
             let mut coming = std::collections::VecDeque::new();
             let (mut state, mut now) = (OUTSIDE, Duration::ZERO);
+            let mut asked = None;
             while state != IN_FULLSCREEN && now < Duration::from_secs(30) {
                 if asking.is_due(state, now) {
-                    if state != OUTSIDE || !coming.is_empty() {
+                    let too_soon = asked.is_some_and(|asked| now - asked < ASK_AGAIN_AFTER);
+                    if too_soon || state != OUTSIDE || !coming.is_empty() {
                         return false;
                     }
+                    asked = Some(now);
                     let attempt = asking.asks - 1;
                     let entering = [1, 5, 15][waits / 3usize.pow(attempt) % 3];
                     coming.extend(std::iter::repeat_n(ENTERING, entering));

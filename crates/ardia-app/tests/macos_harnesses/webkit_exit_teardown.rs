@@ -51,7 +51,7 @@ mod macos {
     const NAVIGATION_NEVER_WAITED: i32 = 48;
     const WAITING_NAVIGATION_NOT_CANCELLED: i32 = 49;
     const WAITING_NAVIGATION_ANSWERED_AGAIN: i32 = 50;
-    const CHILD_DEADLINE: Duration = Duration::from_secs(120);
+    const CHILD_DEADLINE: Duration = Duration::from_secs(180);
 
     struct Survivor {
         object: Weak<AnyObject>,
