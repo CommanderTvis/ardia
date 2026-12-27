@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { app, production, read, rust, ui } from "../lib/gpui-source.mjs";
 
 const OPENS = "Action::OpenWindow {";
+const LITERAL = /\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])'/g;
 const onlyInTests = /\/(?:regressions|cases|conformance|test_support)\.rs$/;
 const tabsMoveIn = {
   [`${ui}/bookmarks_bar/groups.rs`]: 1,
@@ -26,7 +27,8 @@ function fields(code, from) {
   return new Map(found.map((field) => /^\s*(\w+)\s*(?::([\s\S]*))?$/.exec(field)).filter(Boolean).map(([, name, value]) => [name, (value ?? name).trim()]));
 }
 
-function emptyWindows(code) {
+function emptyWindows(source) {
+  const code = source.replace(LITERAL, (literal) => " ".repeat(literal.length));
   const starts = code.split(OPENS).slice(0, -1).reduce((all, part) => [...all, (all.at(-1) ?? 0) + part.length + OPENS.length], []);
   return starts.map((from) => fields(code, from)).filter((given) => given.get("url") === "None" && !/^(?:\w+::)*WindowKind::(?!Main\b)\w+$/.test(given.get("kind"))).length;
 }
@@ -38,11 +40,16 @@ test("an empty normal window is recognized however it is written", () => {
     "url: None, frame: None, profile: at(|w| { w.id }, 1), kind: WindowKind::Main",
     "kind, profile, url: None, frame: None",
     "url: None, kind, profile, frame",
+    'kind: WindowKind::Main, profile: Some(ProfileId::new("work")), url: None, frame: None',
+    'kind: WindowKind::Main, profile: Some(ProfileId::new("work)")), url: None, frame: None',
+    String.raw`kind: WindowKind::Main, profile: named("a \" } b", r#"c" }, url: Some(d)"#, '}'), url: None, frame: None`,
     "kind: if private { WindowKind::Incognito } else { WindowKind::Main }, profile, url: None, frame",
   ]) assert.equal(emptyWindows(`let kind = WindowKind::Main; store.dispatch(${OPENS} ${literal} });`), 1, literal);
   for (const literal of [
     "kind: WindowKind::Main, profile, url: Some(url), frame: None",
     "kind, profile, url, frame: None",
+    'kind: WindowKind::Main, profile: Some(ProfileId::new("work)")), url: Some(url), frame: None',
+    'kind: WindowKind::Main, profile: named(", url: None, "), url, frame: None',
     "url: None, profile, kind: WindowKind::LittleArdia, frame: None",
     "kind: ardia_state::windows::WindowKind::Incognito, profile, url: None, frame: None",
   ]) assert.equal(emptyWindows(`store.dispatch(${OPENS} ${literal} }); let url = None;`), 0, literal);
