@@ -1058,7 +1058,6 @@ impl Tx<'_> {
             } else {
                 let mut edited = (**g).clone();
                 edited.pinned = false;
-                edited.pin_key = None;
                 edited.tab_ids = left;
                 groups.insert(g.id.clone(), Arc::new(edited));
                 kept.insert(g.id.clone());

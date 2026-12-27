@@ -1,4 +1,5 @@
 use super::*;
+use crate::actions::pin_homes::same_address;
 
 fn is_blank(s: &BrowserState, id: &TabId) -> bool {
     s.tabs.get(id).is_some_and(|t| {
@@ -13,6 +14,16 @@ fn is_blank(s: &BrowserState, id: &TabId) -> bool {
 fn own_blank_tabs(s: &BrowserState, group: &TabGroup) -> Vec<TabId> {
     let mut own = group.tab_ids.clone();
     own.retain(|t| is_blank(s, t) && s.group_of(t.as_str()).is_some_and(|g| g.id == group.id));
+    own
+}
+
+fn own_page_tabs(s: &BrowserState, group: &TabGroup) -> Vec<TabId> {
+    let mut own = group.tab_ids.clone();
+    own.retain(|t| {
+        s.tabs.get(t).is_some_and(|t| !t.url.is_empty())
+            && s.split_of(t.as_str()).is_none()
+            && s.group_of(t.as_str()).is_some_and(|g| g.id == group.id)
+    });
     own
 }
 
@@ -97,7 +108,20 @@ impl Tx<'_> {
         let mut places = own_blank_tabs(self.s, pinned).into_iter();
         let mut blanks = own_blank_tabs(self.s, folder);
         blanks.sort_by_key(|t| !shown.contains(t));
+        let mut homes = own_page_tabs(self.s, pinned);
+        homes.retain(|t| !self.s.tabs[t].page.has_page());
+        let pages = own_page_tabs(self.s, folder);
         let mut gone: Vec<TabId> = Vec::new();
+        for page in pages {
+            let is_home =
+                |home: &TabId| same_address(&self.s.tabs[home].url, &self.s.tabs[&page].url);
+            if let Some(at) = homes.iter().position(is_home) {
+                let home = homes.remove(at);
+                self.take_pin_settings(&page, &home);
+                self.swap_places(&home, &page);
+                gone.push(home);
+            }
+        }
         for blank in blanks {
             if let Some(place) = places.next() {
                 self.take_pin_settings(&blank, &place);

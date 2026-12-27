@@ -601,7 +601,7 @@ impl Tx<'_> {
                 .zip(made.iter().cloned()),
         );
         let mut groups = (*self.s.groups).clone();
-        let mut restore_token = TabGroup::id_restorer(&groups, &entry.extra, self.ids);
+        let mut restore_token = TabGroup::id_restorer(&groups, entry, self.ids);
         let parent = entry.group.parent_id.clone().filter(|p| {
             groups
                 .get(p)
