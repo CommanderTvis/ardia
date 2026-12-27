@@ -104,7 +104,9 @@
 #                    changed. New files stay, so a new test also runs against the old code. The run passes only when the test
 #                    failed without the change and never with it, often enough that luck would do it less than 5% of the
 #                    time. Both sides have to run the same tests from one test program: code that doesn't build or load
-#                    without the change, or a test that only one side has, proves nothing. The two results also land beside the log as text files for a proof card:
+#                    without the change, or a test that only one side has, proves nothing. So the output has to name the
+#                    tests: run Python's unittest or pytest with -v, and cargo test without -q. The two results also land
+#                    beside the log as text files for a proof card:
 #                    scripts/agent/run --ci --runner windows --repeat 200 --busy 16 --compare crates/ardia-fs/src/lib.rs -- cargo test -p ardia-fs --lib replaced
 #   --at-once N      with --repeat: how many run at the same time (default: one for each CPU of the machine).
 #   --busy N         with --repeat: also keep N threads busy, for a test that fails only on a loaded machine.
@@ -528,6 +530,7 @@ tree=$(GIT_INDEX_FILE="$index" git write-tree) || snapshot_failed "couldn't snap
 head=$(git rev-parse -q --verify 'HEAD^{commit}') || snapshot_failed "another Mac or CI needs a commit to snapshot on"
 add_to_snapshot() {
   local made=$1 folder=.agent-revert.${1##*.} file blob
+  made_in=${1##*.}
   if [[ $proof == --repeat ]]; then cp "$here/repeat-check.mjs" "$made/check.mjs"; else cp "$here/revert-check" "$made/check" && cp "$here/deadline" "$made/deadline"; fi || return 1
   for file in "$made"/*; do
     blob=$(git hash-object -w --no-filters -- "$file") && GIT_INDEX_FILE="$index" git update-index --add --cacheinfo "100644,$blob,$folder/${file##*/}" || return 1
@@ -1201,7 +1204,7 @@ else
   say "GitHub gave no output for this run${log_problem:+ ($log_problem)}; try later: gh run view $run_id --log"
 fi
 [[ "$kept" == "$raw" ]] || rm -f "$raw"
-[[ $proof != --repeat || ! -s "$kept" ]] || node "$here/repeat-check.mjs" --cards "$kept" "$logs/$run_id" >&2
+[[ $proof != --repeat || ! -s "$kept" ]] || node "$here/repeat-check.mjs" --cards "$kept" "$logs/$run_id" "$made_in" >&2
 
 download_seconds=${AC_RUN_DOWNLOAD_TIMEOUT:-600}
 [[ "$download_seconds" =~ ^[1-9][0-9]{0,5}$ ]] || download_seconds=600

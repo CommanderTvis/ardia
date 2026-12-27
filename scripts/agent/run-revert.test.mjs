@@ -470,7 +470,7 @@ test("--repeat --compare counts a flaky test's failures with and without the cha
   for (const compare of ["src/limit.txt", "origin/main"]) {
     const { status, stderr, said, dispatch, tried } = repeated({ "src/limit.txt": "200\n", "flaky.sh": SOMETIMES }, "--busy", "1", "--compare", compare, "--", "bash", "flaky.sh");
     assert.equal(status, 0, stderr + said);
-    assert.match(said, /repeat before: 8 of 24 runs failed\nrepeat before:   8x limit too low in run \d+\n[\s\S]*repeat after: 0 of 24 runs failed\n[\s\S]*repeat: PROVEN: 8 of 24/);
+    assert.match(said, /repeat before: 8 of 24 runs failed\nrepeat before:   8x limit too low in run \d+\n[\s\S]*repeat after: 0 of 24 runs failed\n[\s\S]*repeat after: PROVEN: 8 of 24/);
     assert.match(dispatch, /inputs\[command\]=node (\.agent-revert\.\w{8})\/check\.mjs \1 24 4 1 bash flaky\.sh /);
     assert.equal(tried, 48, "24 runs for each side");
   }
