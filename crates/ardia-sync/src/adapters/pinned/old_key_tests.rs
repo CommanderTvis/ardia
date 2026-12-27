@@ -1031,59 +1031,141 @@ fn a_tab_that_moved_on_after_its_pin_was_removed_keeps_its_page_when_the_pin_com
     }
 }
 
+fn three_that_share_tabs(both_had_it: bool) -> ([Mac; 3], tempfile::TempDir) {
+    let folder = tmp();
+    let macs = [mac("pc-a"), mac("pc-b"), mac("pc-c")];
+    let [a, b, c] = &macs;
+    pin_and_folder(a);
+    if both_had_it {
+        pin_and_folder(b);
+    } else {
+        open_win(&b.store, &default_profile(), Some(OTHER));
+    }
+    open_win(&c.store, &default_profile(), Some(OTHER));
+    let path = pstr(folder.path());
+    a.engine.turn_on(&path).unwrap();
+    a.cycles(2);
+    for m in [b, c] {
+        m.engine.enter_phrase(&path, &a.words()).unwrap();
+        settle(&[m, a]);
+    }
+    let patch = ProfilePatch {
+        sync_tabs: Some(true),
+        ..ProfilePatch::default()
+    };
+    let profile = default_profile();
+    edit(a, Action::UpdateProfile { profile, patch });
+    settle(&[a, b, c]);
+    settle(&[a, b, c]);
+    let shares = |m: &Mac| m.store.snapshot().profiles[&default_profile()].sync_tabs;
+    assert!(macs.iter().all(shares), "open tabs aren't synced");
+    (macs, folder)
+}
+
+fn pages_of(m: &Mac) -> Vec<String> {
+    let s = m.store.snapshot();
+    let members = pinned_group_members(&s.groups);
+    let pages = s.tabs.values().filter(|t| t.url != OTHER && t.url != DOCS);
+    let pages = pages.map(|t| {
+        let is_pin = t.pin.is_some() || members.contains(&t.id);
+        format!("{}{}", if is_pin { "pin " } else { "" }, t.url)
+    });
+    let mut pages: Vec<String> = pages.collect();
+    pages.sort();
+    pages
+}
+
+fn go_on(m: &Mac, tab: &TabId, url: &str, is_loaded: bool) {
+    edit(m, Action::ActivateTab { tab: tab.clone() });
+    let update = PageUpdate {
+        url: Some(url.into()),
+        ..PageUpdate::default()
+    };
+    let tab = tab.clone();
+    edit(
+        m,
+        Action::UpdatePage {
+            tab: tab.clone(),
+            update,
+        },
+    );
+    if !is_loaded {
+        let window = m.store.snapshot().tabs[&tab].window_id.clone();
+        open(m, &window, OTHER);
+        edit(m, Action::SleepTabs { tabs: vec![tab] });
+    }
+}
+
+fn remove_and_bring_back(macs: &[Mac; 3], path: &str, name: &str, in_between: impl Fn(TabId)) {
+    let [a, b, c] = macs;
+    let left = pinned_tab(b, MAIL);
+    edit(b, Action::ActivateTab { tab: left.clone() });
+    a.engine.stop(false);
+    let tab = pinned_tab(c, MAIL);
+    edit(c, Action::SetPin { tab, pin: None });
+    settle(&[c, b]);
+    in_between(left);
+    settle(&[b, c]);
+    while a.engine.edit_clock.lock().last() <= c.engine.edit_clock.lock().last() {
+        a.engine.edit_clock.lock().tick();
+    }
+    let tabs = vec![pinned_tab(a, MAIL)];
+    let (name, pinned) = (name.into(), true);
+    edit(a, Action::GroupTabs { tabs, name, pinned });
+    a.engine.enter_phrase(path, &c.words()).unwrap();
+    settle(&[a, b, c]);
+    settle(&[a, b, c]);
+}
+
 #[test]
-fn a_tab_that_all_computers_share_stays_one_tab_when_it_is_pinned_on_another_page() {
-    for both_had_it in [false, true] {
-        let folder = tmp();
-        let macs = [mac("pc-a"), mac("pc-b"), mac("pc-c")];
-        let [a, b, c] = &macs;
-        pin_and_folder(a);
-        if both_had_it {
-            pin_and_folder(b);
-        } else {
-            open_win(&b.store, &default_profile(), Some(OTHER));
-        }
-        open_win(&c.store, &default_profile(), Some(OTHER));
+fn a_tab_that_all_computers_share_keeps_its_page_when_a_removed_pin_comes_back() {
+    for case in 0..4 {
+        let [is_loaded, both_had_it] = [1, 2].map(|bit| case & bit != 0);
+        let case = format!("loaded {is_loaded}, both had it {both_had_it}");
+        let (macs, folder) = three_that_share_tabs(both_had_it);
         let path = pstr(folder.path());
-        a.engine.turn_on(&path).unwrap();
-        a.cycles(2);
-        for m in [b, c] {
-            m.engine.enter_phrase(&path, &a.words()).unwrap();
-            settle(&[m, a]);
+        remove_and_bring_back(&macs, &path, "New", |left| {
+            go_on(&macs[1], &left, CHANGED, is_loaded);
+        });
+        for m in &macs {
+            let want = [CHANGED.to_owned(), format!("pin {MAIL}")];
+            assert_eq!(pages_of(m), want, "{case}: {}", m.name);
         }
-        let patch = ProfilePatch {
-            sync_tabs: Some(true),
-            ..ProfilePatch::default()
-        };
-        let profile = default_profile();
-        edit(a, Action::UpdateProfile { profile, patch });
-        settle(&[a, b, c]);
-        settle(&[a, b, c]);
-        let shares = |m: &Mac| m.store.snapshot().profiles[&default_profile()].sync_tabs;
-        assert!(macs.iter().all(shares), "open tabs aren't synced");
-        let left = pinned_tab(b, MAIL);
-        let tab = pinned_tab(c, MAIL);
+        remove_and_bring_back(&macs, &path, "Newer", |left| {
+            go_on(&macs[1], &left, NEWS, is_loaded);
+        });
+        for m in &macs {
+            let want = [CHANGED.to_owned(), NEWS.to_owned(), format!("pin {MAIL}")];
+            assert_eq!(pages_of(m), want, "{case}, twice: {}", m.name);
+        }
+    }
+}
+
+#[test]
+fn a_tab_that_all_computers_share_can_be_pinned_on_another_page() {
+    for case in 0..4 {
+        let [is_loaded, both_had_it] = [1, 2].map(|bit| case & bit != 0);
+        let case = format!("loaded {is_loaded}, both had it {both_had_it}");
+        let (macs, _folder) = three_that_share_tabs(both_had_it);
+        let [a, b, c] = &macs;
+        let left = [a, b, c].map(|m| pinned_tab(m, MAIL));
+        for (m, tab) in macs.iter().zip(&left) {
+            edit(m, Action::ActivateTab { tab: tab.clone() });
+        }
+        let [_, on_b, tab] = left;
         edit(c, Action::SetPin { tab, pin: None });
         settle(&[c, b, a]);
-        let count = |m: &Mac, urls: &[&str]| {
-            let s = m.store.snapshot();
-            let is_one = |t: &&Arc<Tab>| urls.contains(&t.url.as_str());
-            s.tabs.values().filter(is_one).count()
-        };
-        let before = [a, b, c].map(|m| count(m, &[MAIL, CHANGED]));
-        let update = PageUpdate {
-            url: Some(CHANGED.into()),
-            ..PageUpdate::default()
-        };
-        let tab = left.clone();
-        edit(b, Action::UpdatePage { tab, update });
+        let mut want = pages_of(b);
+        assert!(want.iter().all(|page| page == MAIL), "{case}: {want:?}");
+        go_on(b, &on_b, CHANGED, is_loaded);
         let pin = Some(TabPin::Row);
-        edit(b, Action::SetPin { tab: left, pin });
+        edit(b, Action::SetPin { tab: on_b, pin });
         settle(&[b, a, c]);
         settle(&[b, a, c]);
-        let after = [a, b, c].map(|m| count(m, &[MAIL, CHANGED]));
-        println!("SHARED both {both_had_it}: before {before:?} after {after:?}");
-        assert_eq!(after, before, "both had it {both_had_it}");
+        want.push(format!("pin {CHANGED}"));
+        for m in &macs {
+            assert_eq!(pages_of(m), want, "{case}: {}", m.name);
+        }
     }
 }
 
@@ -1123,10 +1205,6 @@ fn a_tab_shared_by_two_windows_stays_one_tab_in_each_when_its_pin_comes_back() {
             };
             windows.each_ref().map(in_window)
         };
-        println!(
-            "WINDOWS loaded {is_loaded}: after the removal {:?}",
-            copies(MAIL)
-        );
         let left = copies(MAIL)
             .into_iter()
             .flatten()
@@ -1167,9 +1245,11 @@ fn a_tab_shared_by_two_windows_stays_one_tab_in_each_when_its_pin_comes_back() {
             .values()
             .filter(|t| t.url == CHANGED)
             .map(|t| t.pin_key().to_owned());
-        println!(
-            "WINDOWS   before {before:?} after {after:?} keys {:?}",
-            keys.collect::<BTreeSet<_>>()
+        let keys: BTreeSet<String> = keys.collect();
+        assert_eq!(
+            keys.len(),
+            1,
+            "loaded {is_loaded}: the windows are parted: {keys:?}"
         );
         assert_eq!(
             before,

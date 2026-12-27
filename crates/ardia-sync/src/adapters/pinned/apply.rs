@@ -343,7 +343,7 @@ pub fn pinned_state(
                 ids.tab_of_key
                     .entry(t.pin_key().to_owned())
                     .or_insert_with(|| id.to_string());
-            } else if !shares_tabs && ids.shows_another_page(t.pin_key(), &t.url) {
+            } else if ids.shows_another_page(t.pin_key(), &t.url) {
                 let copies = moved_on.entry(t.pin_key().to_owned()).or_default();
                 copies.push(id.clone());
             } else if let Some(key) = &t.pin_key {
@@ -356,8 +356,12 @@ pub fn pinned_state(
             }
         }
     }
-    for copies in moved_on.values() {
-        let key = new_tab_id().to_string();
+    for (was, copies) in &moved_on {
+        let key = if shares_tabs {
+            ids.key_all_agree_on(was)
+        } else {
+            new_tab_id().to_string()
+        };
         for id in copies {
             if let Some(tab) = tab_mut(&mut s, id.as_str()) {
                 tab.pin_key = Some(key.clone());
