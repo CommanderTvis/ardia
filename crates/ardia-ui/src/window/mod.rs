@@ -34,6 +34,7 @@ pub mod lost_screen;
 pub mod motion;
 pub mod native_views;
 pub mod new_tab_linger;
+mod new_windows;
 pub mod ntp_reveal;
 pub mod opening_display;
 pub mod overlay_layers;
