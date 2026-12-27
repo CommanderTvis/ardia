@@ -28,6 +28,7 @@ struct StartAppIcon: View {
         IncognitoEyes(isOpen: false, size: StartIconMetrics.side * 0.82)
           .foregroundStyle(SemanticColor.text.scheme.style)
           .frame(width: StartIconMetrics.side, height: StartIconMetrics.side)
+          .environment(\.colorScheme, .dark)
       } else {
         artwork
           .frame(width: StartIconMetrics.side, height: StartIconMetrics.side)
