@@ -23,7 +23,7 @@ Scroll gaps use animation callbacks at the page's measured cadence. Command bar 
 
 ### Paired performance ratchet
 
-Run two builds on the same quiet 120 Hz host. The first browser is the control. The gate writes its verdict to `vitals.json` under `ratchet`. The second command replays the raw samples against the current policy.
+Run two builds on the same quiet 120 Hz host. The first browser is the control. The gate writes its verdict to `vitals.json` under `ratchet`. If the policy cannot score a valid capture, the gate records `ratchetError`, preserves `valid` and exits 2. The second command replays the raw samples against the current policy.
 
 ```sh
 node scripts/benchmarks/desktop/vitals.mjs --ratchet --rounds 6 --suite /path/to/Speedometer --browser ardia-control=/path/to/Control.app --browser ardia-next=/path/to/Candidate.app
@@ -53,7 +53,7 @@ scripts/agent/locked perflab --wait 600 -- node scripts/benchmarks/desktop/cpu-p
 
 Each arm uses two hidden scratch sessions. The first measures sidebar hover and scroll, tab selection, ⌘L, typing and window resize. The second distributes the tabs across five profiles with cached Live Folder items and no connected accounts. It swipes to four unvisited profiles, returns to the first, opens New Tab with ⌘T and toggles the sidebar twice. The runner verifies each landing and reads the eight local `profile_switched.switch_ms` values with sharing off. These time the switch from application to the second frame. The pages are blank, so use `native-bench.mjs --only coldprofiles` to measure page paint.
 
-The final JSON line compares median and maximum switch time, per-phase p95 draw and submission times, missed 8.33 ms submission slots and p95 keyboard input to submission. Submission slots estimate work against a 120 Hz budget. Actual display timing and memory compression are outside this test. The same paired 95% rule applies with zero allowed loss. An incomplete run exits 2. Each scratch directory holds its own `pressure.json`.
+The final JSON line compares median and maximum switch time, per-phase p95 draw and submission times, missed 8.33 ms submission slots and p95 keyboard input to submission. The trace omits inputs over 250 ms, so the gate requires 20 samples for typing and one for each shortcut. Missing or extra samples make the run incomplete. Submission slots estimate work against a 120 Hz budget. Actual display timing and memory compression are outside this test. The same paired 95% rule applies with zero allowed loss. An incomplete run exits 2. Each scratch directory holds its own `pressure.json`.
 
 ## Files
 

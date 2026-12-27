@@ -8,7 +8,7 @@ import { parseArgs, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { launch, session, sleep } from "../../lib/instance.mjs";
 import { GpuiControl, writeGpuiAccess } from "./gpui-driver.mjs";
-import { pressureVerdict, swipeLaps, swipeSeed, switchTimes } from "./pressure-ratchet.mjs";
+import { pressureVerdict, swipeLaps, swipeSeed, switchTimes, typingText } from "./pressure-ratchet.mjs";
 
 const budget = 1000 / 120;
 
@@ -121,7 +121,7 @@ async function measure(ctl, window, mode) {
     await key("cmd-l");
     await sleep(300);
   }
-  await phase("typing", 20, 75, i => input({ type: "text", text: "abcdefghijklmnopqrst"[i] }));
+  await phase("typing", typingText.length, 75, i => input({ type: "text", text: typingText[i] }));
   await key("escape");
   await sleep(350);
   await phase("resize", 30, 35, i => ctl.must("windows.setFrame", { window: window.id, frame: [80, 80, 1280 - i * 4, 800] }));

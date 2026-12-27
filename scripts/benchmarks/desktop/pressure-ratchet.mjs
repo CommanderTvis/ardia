@@ -7,8 +7,9 @@ import { gpuiOps } from "./gpui-driver.mjs";
 import { median } from "./median.mjs";
 
 const count = 5;
-const keys = ["commandBar", "typing", "newTab", "collapse", "expand"];
-const phases = ["hover", "sidebar", "switch", "resize", "coldSwipe", "warmSwipe", ...keys];
+export const typingText = "abcdefghijklmnopqrst";
+const keyCounts = { commandBar: 1, typing: typingText.length, newTab: 1, collapse: 1, expand: 1 };
+const phases = ["hover", "sidebar", "switch", "resize", "coldSwipe", "warmSwipe", ...Object.keys(keyCounts)];
 
 export function swipeSeed(tabCount) {
   const profiles = Array.from({ length: count }, (_, i) => ({ id: coldProfileId(i), name: `Profile ${i + 1}` }));
@@ -45,8 +46,9 @@ export function switchTimes(data) {
   for (const file of readdirSync(dir).filter(f => f.endsWith(".jsonl"))) {
     for (const line of readFileSync(join(dir, file), "utf8").split("\n")) {
       if (!line.includes('"profile_switched"')) continue;
-      const { event, properties } = JSON.parse(line);
-      if (event === "profile_switched" && properties.profiles === count) values.push(properties.switch_ms);
+      const { kind, sent, event, properties: local } = JSON.parse(line);
+      if (kind !== "event" || sent !== false || event !== "profile_switched") continue;
+      if (local.profiles === count) values.push(local.switch_ms);
     }
   }
   return values;
@@ -62,9 +64,9 @@ function measurements({ phases: results, switches }) {
     if (!Number.isSafeInteger(drawMs?.n) || drawMs.n < 1 || drawMs.n !== submitMs?.n ||
         ![drawMs.p95, submitMs.p95].every(x => Number.isFinite(x) && x >= 0) ||
         !Number.isSafeInteger(missed120HzSlots) || missed120HzSlots < 0) throw Error(`incomplete ${name} trace`);
-    if (keys.includes(name)) {
-      if (!(inputToSubmitMs?.n > 0) || !Number.isFinite(inputToSubmitMs.p95) || inputToSubmitMs.p95 < 0) {
-        throw Error(`missing ${name} input latency`);
+    if (Object.hasOwn(keyCounts, name)) {
+      if (inputToSubmitMs?.n !== keyCounts[name] || !Number.isFinite(inputToSubmitMs.p95) || inputToSubmitMs.p95 < 0) {
+        throw Error(`incomplete ${name} input latency: expected ${keyCounts[name]} samples, got ${inputToSubmitMs?.n ?? 0}`);
       }
       values[name + ".inputP95Ms"] = inputToSubmitMs.p95;
     }

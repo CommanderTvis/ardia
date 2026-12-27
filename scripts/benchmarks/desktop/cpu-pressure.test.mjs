@@ -44,10 +44,14 @@ test("ordinary page trials launch no workers and a mismatched pressure host skip
   assert.equal(attempts, 1);
 });
 
-const framePhase = () => ({ drawMs: stats([4, 5]), submitMs: stats([9, 10]), inputToSubmitMs: stats([12, 13]), missed120HzSlots: 2 });
+function framePhase(name) {
+  const inputs = Array(name === "typing" ? 20 : 1).fill(13);
+  const frames = Array(Math.max(2, inputs.length)).fill(5);
+  return { drawMs: stats(frames), submitMs: stats(frames.map(x => x + 5)), inputToSubmitMs: stats(inputs), missed120HzSlots: 2 };
+}
 
 function trialResult(app) {
-  const phases = Object.fromEntries(["hover", "sidebar", "switch", "typing", "resize", "coldSwipe", "warmSwipe", "newTab", "commandBar", "collapse", "expand"].map(name => [name, framePhase()]));
+  const phases = Object.fromEntries(["hover", "sidebar", "switch", "typing", "resize", "coldSwipe", "warmSwipe", "newTab", "commandBar", "collapse", "expand"].map(name => [name, framePhase(name)]));
   return { app, phases, switches: Array(8).fill(12) };
 }
 
@@ -68,6 +72,12 @@ test("pressure pairs alternate order and judge swipe latency, draw work and typi
   assert.equal(verdict.rows.find(r => r.metric === "warmSwipe.drawP95Ms").n, 4);
 });
 
+test("fast surviving inputs cannot hide a typing stall omitted by the trace cap", () => {
+  const rounds = [[trialResult("old"), trialResult("new")], [trialResult("new"), trialResult("old")]];
+  rounds[0][1].phases.typing.inputToSubmitMs = stats(Array(19).fill(1));
+  assert.throws(() => pressureVerdict(["old", "new"], rounds), /incomplete typing input/);
+});
+
 test("pressure comparisons reject incomplete arms, missing draws, missed switches and bad counters", () => {
   const valid = [[trialResult("old"), trialResult("new")], [trialResult("new"), trialResult("old")]];
   const verdict = rounds => pressureVerdict(["old", "new"], rounds);
@@ -77,6 +87,7 @@ test("pressure comparisons reject incomplete arms, missing draws, missed switche
     r => r[0][0].switches[0] = null, r => delete r[0][0].phases.hover,
     r => r[0][0].phases.sidebar.drawMs = stats([]), r => r[0][0].phases.resize.submitMs.p95 = NaN,
     r => r[0][0].phases.commandBar.inputToSubmitMs = stats([]),
+    r => r[0][0].phases.expand.inputToSubmitMs = stats([1, 2]),
     r => r[0][0].phases.typing.missed120HzSlots = -1, r => r[0][0].phases.coldSwipe.drawMs.n--,
   ]) {
     const rounds = structuredClone(valid);
@@ -119,8 +130,10 @@ test("switch times come from the five-profile scratch session across log rotatio
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const dir = join(root, "Telemetry", "local");
   mkdirSync(dir, { recursive: true });
-  const line = (profiles, ms) => JSON.stringify({ event: "profile_switched", properties: { profiles, switch_ms: ms, via: "other" } });
-  writeFileSync(join(dir, "one.jsonl"), [line(5, 14), line(2, 99), "{}"].join("\n"));
+  const line = (profiles, ms, sent = false) => JSON.stringify({
+    kind: "event", sent, event: "profile_switched", properties: { profiles, switch_ms: ms, via: "other" },
+  });
+  writeFileSync(join(dir, "one.jsonl"), [line(5, 14), line(2, 99), line(5, 80, true), "{}"].join("\n"));
   writeFileSync(join(dir, "two.jsonl"), line(5, 12));
   assert.deepEqual(switchTimes(root).sort(), [12, 14]);
 });

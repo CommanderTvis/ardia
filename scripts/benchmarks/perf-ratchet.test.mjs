@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkPolicy, evaluate } from "./perf-ratchet.mjs";
+import { checkPolicy, evaluate, scoreCapture } from "./perf-ratchet.mjs";
 import { browserRssMb } from "./desktop/vitals/session.mjs";
 import { report } from "./desktop/vitals/report.mjs";
 
@@ -169,6 +169,20 @@ test("Linux footprint fallback uses the same counter for every arm and round at 
   assert.equal(evaluate(input).pass, true);
   delete input.samples[1].memory.twentyTabs.rss;
   assert.throws(() => evaluate(input), /twentyTabsMiB/);
+});
+
+test("a scoring error leaves a valid capture replayable without the unavailable power metric", () => {
+  const input = run();
+  input.options.power = true;
+  const saved = JSON.parse(JSON.stringify(scoreCapture(input)));
+  assert.equal(saved.valid, true);
+  assert.equal(saved.ratchet, undefined);
+  assert.match(saved.ratchetError, /powerMw/);
+  assert.ok(saved.warnings.includes(saved.ratchetError));
+  assert.throws(() => evaluate(saved), /powerMw/);
+  saved.options.power = false;
+  assert.equal(evaluate(saved).pass, true);
+  assert.equal(scoreCapture(run()).ratchet.pass, true);
 });
 
 test("power is judged when requested, and missing billed energy cannot pass", () => {

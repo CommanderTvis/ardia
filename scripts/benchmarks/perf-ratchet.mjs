@@ -104,6 +104,14 @@ export function evaluate(run, policy = read(policyFile)) {
   return pairedVerdict(names, control, candidate, policy.ceilings);
 }
 
+export function scoreCapture(capture) {
+  try {
+    return { ...capture, ratchet: evaluate(capture) };
+  } catch (error) {
+    return { ...capture, ratchetError: error.message, warnings: [...capture.warnings, error.message] };
+  }
+}
+
 export function pairedVerdict(names, control, candidate, ceilings) {
   const rows = Object.keys(control[0]).map((metric) => {
     const lowerIsBetter = metric !== "speedometer31";
