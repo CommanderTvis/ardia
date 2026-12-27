@@ -2638,6 +2638,9 @@ open Settings → General.
 Use absolute paths for the XDG data directories. Avoid wildcards and remove leading or doubled
 colons in `XDG_DATA_DIRS`. An empty component can make GNOME or XFCE open links with a copy
 from the calling app's working directory. Leave `XDG_DATA_HOME` unset to use `~/.local/share`.
+In `PATH`, keep the directories up to and including `xdg-settings` and any bare launcher name
+absolute. An empty component or `.` lets the calling app's directory change which program runs.
+
 Save the file with Unix line endings and no spaces around group headers. Start the command line
 with `Exec=` exactly as shown and end it with a newline. Use plain spaces between arguments.
 Otherwise `xdg-open` can misread the command or launch a different copy.

@@ -12,12 +12,14 @@ pub(super) fn installed() -> bool {
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     ) else {
+        warn_about_search_paths();
         return false;
     };
     let dirs = std::env::var_os("XDG_DATA_DIRS")
         .filter(|dirs| !dirs.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
     let Some(path) = std::env::var_os("PATH") else {
+        warn_about_search_paths();
         return false;
     };
     let Some(exe) = crate::control_peer::own_executable().map(PathBuf::from) else {
@@ -43,6 +45,15 @@ fn data_home(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     dir.is_absolute().then_some(dir)
 }
 
+fn warn_about_search_paths() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        log::warn!(
+            "[system] Default browser unavailable. Use absolute directories in PATH, XDG_DATA_HOME and XDG_DATA_DIRS. Remove empty components and XDG wildcards."
+        );
+    });
+}
+
 fn program(name: &str, path: &OsStr) -> Option<PathBuf> {
     let file = Path::new(name);
     if file.is_absolute() {
@@ -51,10 +62,17 @@ fn program(name: &str, path: &OsStr) -> Option<PathBuf> {
     if name.is_empty() || name.contains('/') {
         return None;
     }
-    std::env::split_paths(path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| is_executable_file(candidate))
-        .filter(|candidate| candidate.is_absolute())
+    for dir in std::env::split_paths(path) {
+        if !dir.is_absolute() {
+            warn_about_search_paths();
+            return None;
+        }
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn unshadowed(dir: &Path, id: &str, depth: usize, remaining: &mut usize) -> bool {
@@ -115,6 +133,7 @@ fn matches_installation(
                 .iter()
                 .any(|byte| b":*?[".contains(byte))
         {
+            warn_about_search_paths();
             return false;
         }
         let applications = dir.join("applications");
@@ -328,6 +347,28 @@ mod tests {
                 "{ambiguous:?}"
             );
             assert!(eligible(&[base.clone(), ambiguous]));
+        }
+    }
+
+    #[test]
+    fn executable_lookup_never_skips_a_caller_dependent_path() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let missing = dir.join("missing");
+        for name in ["ardia", "xdg-settings"] {
+            let exe = dir.join(name);
+            executable(&exe, "");
+            for component in ["", ".", "relative"] {
+                let ambiguous = Path::new(component);
+                let before = std::env::join_paths([&missing, ambiguous, dir]).unwrap();
+                let after = std::env::join_paths([&missing, dir, ambiguous]).unwrap();
+                assert_eq!(program(name, &before), None);
+                assert_eq!(program(name, &after).as_deref(), Some(exe.as_path()));
+                assert_eq!(
+                    program(exe.to_str().unwrap(), &before).as_deref(),
+                    Some(exe.as_path())
+                );
+            }
         }
     }
 
