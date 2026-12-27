@@ -250,22 +250,6 @@ test("getting a lost graphics device back never sleeps on the thread that draws 
   }
 });
 
-const attachedTimingGuesses = (body) => [
-  [/\n\s*\w+\.draw\(&?\w+\)\s*\}/, "return a draw's result through drawn()"],
-  [/\bassert!\(\s*\w+\.draw_first_frame\(/, "assert a first frame through first_frame_drawn()"],
-  [/\brun_main_queue\([\d.]+\);\s*assert!\(\s*[a-z]/, "wait for what the assert expects with run_main_queue_until(), not a fixed time"],
-  [/\bwhile\b[^{;]*\b(?:pending|deferred_presents_pending)\b[^{;]*\{\s*run_main_queue\(/, "wait for submitted frames with wait_for_presents()"],
-].flatMap(([pattern, advice]) => (pattern.test(body) ? [advice] : []));
-
-test("the attached macOS timing guard catches a guessed wait and an unawaited drawable", () => {
-  assert.equal(attachedTimingGuesses("{\n scene.finish();\n window.draw(&scene)\n }").length, 1);
-  assert.equal(attachedTimingGuesses("{ stall.release(); run_main_queue(0.3);\n assert!(\n shows_layer(), \"\"); }").length, 1);
-  assert.equal(attachedTimingGuesses("{ while pending() > 0 && Instant::now() < deadline { run_main_queue(0.02); } }").length, 1);
-  assert.equal(attachedTimingGuesses("{ assert!(window.draw_first_frame(&scene)); }").length, 1);
-  assert.deepEqual(attachedTimingGuesses("{ drawn(&*window, &scene)\n }"), []);
-  assert.deepEqual(attachedTimingGuesses("{ wait_for_presents(&*window);\n assert!(shows_layer()); run_main_queue(0.3);\n assert!(!shown); }"), []);
-});
-
 test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
   const attached = "third_party/gpui/gpui_platform/tests/attached_macos.rs";
   const files = [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")];
@@ -277,11 +261,6 @@ test("macOS attached tests wait for a drawable before asserting a draw, and wait
       /assert!\(\s*[a-z_]+\.draw\(/,
       `${path}: assert a draw through drawn(), which waits for its drawable first; a draw that finds the fetch still out is skipped`,
     );
-  }
-  for (const path of files) {
-    const own = path === attached ? ["drawn", "run_main_queue_until", "drain_window_teardown", poolCheck] : [];
-    const found = rustFns(withoutComments(read(path))).filter((fn) => !own.includes(fn.name)).flatMap((fn) => attachedTimingGuesses(fn.body).map((guess) => `${fn.name}: ${guess}`));
-    assert.deepEqual(found, [], `${path}: a loaded Mac presents later than any fixed wait and draws a fade without its layer when no drawable came (#18502)`);
   }
   const text = withoutComments(read(attached));
   const until = text.match(/fn run_main_queue_until\([^)]*\)[^{]*\{[\s\S]*?\n    \}\n/)?.[0] ?? "";

@@ -3183,7 +3183,7 @@ mod macos {
                 let mut scene = Scene::default();
                 scene.insert_primitive(solid_quad(scaled(0., 0., 200., 200.), gpui::red()));
                 scene.finish();
-                let drew = window.draw(&scene);
+                let drew = drawn(&*window, &scene);
                 let (presents_after, transactional) = presents();
                 seen.set(Some((
                     options.target_presented_at.is_none(),
@@ -5129,7 +5129,7 @@ mod macos {
                 .collect::<Vec<_>>()
         };
         let draw = || {
-            window.draw(&scene);
+            assert!(drawn(&*window, &scene));
             wait_for_presents(&*window);
             if window.liquid_glass_available() {
                 let _: () = unsafe { msg_send![ns_window, layoutIfNeeded] };
