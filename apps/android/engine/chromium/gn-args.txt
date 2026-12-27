@@ -33,7 +33,6 @@ enable_vr=false
 enable_arcore=false
 enable_cardboard=false
 enable_openxr=false
-enable_supervised_users=false
 enable_offline_pages=false
 use_official_google_api_keys=false
 google_api_key=""

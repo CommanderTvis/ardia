@@ -13,7 +13,7 @@ no Content Shell UI or test services, and real Chromium mobile User-Agent and Cl
 `embedder_support::GetUserAgent()`. `apps/android/engine/chromium/gn-args.txt` builds with
 `is_official_build=true`, stripped debug/Blink/V8 symbols and unwind tables, and disables
 unused Chromium features (Safe Browsing, reporting, PDF, printing, remoting, extensions,
-VR/AR/Cardboard/OpenXR, supervised users, offline pages, updater and RLZ).
+VR/AR/Cardboard/OpenXR, offline pages, updater and RLZ).
 
 The build turns the embedder outputs into `ArdiaChromium.aar`. Its manifest includes only the
 child process services, without any launcher activity or intent filters. Gradle assigns final

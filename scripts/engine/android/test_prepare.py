@@ -40,6 +40,7 @@ class AndroidPatchesTest(unittest.TestCase):
                 "enable_remoting=false",
             ):
                 self.assertIn(required, args)
+            self.assertNotIn("enable_supervised_users=false", args)
         with self.assertRaises(SystemExit):
             gn_args("mips")
         build_gn = (ANDROID / "src/BUILD.gn").read_text()
