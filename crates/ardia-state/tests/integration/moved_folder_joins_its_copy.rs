@@ -386,3 +386,58 @@ fn a_tab_leaves_its_split_for_the_folder_another_window_still_has() {
         }
     }
 }
+
+#[test]
+fn a_page_that_left_before_its_folder_was_joined_still_finds_the_other_copy() {
+    for in_split in [false, true] {
+        let mut scene = Scene::new(false, None);
+        let two = page(&scene, "two", 0);
+        if in_split {
+            scene.w.act(Action::ActivateTab { tab: two });
+            let (tab, anchor) = (page(&scene, "two", 0), page(&scene, "last", 0));
+            scene.w.act(Action::DropIntoSplit {
+                tab,
+                anchor,
+                side: SplitSide::Left,
+            });
+        } else {
+            scene.w.act(Action::CloseTabs {
+                tabs: vec![two],
+                last_closes_window: false,
+            });
+        }
+        let left = scene.named(OUTER, 0);
+        scene.move_folder(Case {
+            nested: false,
+            moved: OUTER,
+            from: 1,
+            how: How::Menu,
+        });
+        assert!(!scene.w.state.groups.contains_key(&left), "the copy joined");
+        scene.keep_a_new_tab_page_in(OUTER, 1);
+        let one = page(&scene, "one", 0);
+        scene.w.act(Action::CloseTabs {
+            tabs: vec![one],
+            last_closes_window: false,
+        });
+        let action = if in_split {
+            let mut splits = scene.w.state.splits.keys();
+            let split = splits.next().expect("a split").clone();
+            Action::Unsplit { split }
+        } else {
+            let mut closed = scene.w.state.closed.tabs.iter();
+            let entry = closed.find(|c| c.tab.url == "https://two.example/");
+            Action::RestoreClosed {
+                id: entry.expect("the closed page").id.clone(),
+                window: Some(scene.windows[0].clone()),
+            }
+        };
+        scene.w.act(action);
+        check_invariants(&scene.w.state);
+        let twice = scene.folders_listed_twice();
+        assert!(twice.is_empty(), "split {in_split}: {twice:?} twice");
+        let two = page(&scene, "two", 0);
+        let folder = scene.w.state.group_of(two.as_str());
+        assert_eq!(folder.map(|g| g.name.as_str()), Some(OUTER));
+    }
+}

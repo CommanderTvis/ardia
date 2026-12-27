@@ -73,6 +73,12 @@ impl ClosedGroupInfo {
         let saved = self.extra.get(CLOSED_KEY).and_then(|key| key.as_str());
         rejoin(group, saved.unwrap_or(self.id.as_str()), &open_keys(groups));
     }
+
+    pub(in crate::actions) fn was_joined_with(&mut self, kept: &GroupId) {
+        let was = std::mem::replace(&mut self.id, kept.clone());
+        let key = self.extra.entry(CLOSED_KEY);
+        key.or_insert_with(|| was.to_string().into());
+    }
 }
 
 impl OriginGroup {
@@ -83,6 +89,11 @@ impl OriginGroup {
             let key = self.pin_key.as_deref().unwrap_or(self.id.as_str());
             rejoin(group, key, &open_keys(groups));
         }
+    }
+
+    pub(in crate::actions) fn was_joined_with(&mut self, kept: &GroupId) {
+        let was = std::mem::replace(&mut self.id, kept.clone());
+        self.pin_key.get_or_insert_with(|| was.to_string());
     }
 }
 
