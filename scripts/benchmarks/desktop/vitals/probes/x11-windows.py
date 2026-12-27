@@ -1,13 +1,17 @@
 """usage: x11-windows.py WINDOW...
 
 Prints JSON for each X11 window id that still exists on DISPLAY: the windows it lies in, up to the root, and whether
-no window manager looks after it (override-redirect). Core Browser Vitals uses it to count browser windows, because
+no window manager looks after it (override-redirect). A window that is there but can't be followed up to the root, not
+even on a second look, is null. Core Browser Vitals uses it to count browser windows, because
 xdotool can't tell a window from the page inside it."""
 
 import ctypes
 import ctypes.util
 import json
 import sys
+
+
+GONE = 'gone'
 
 
 class Attributes(ctypes.Structure):
@@ -47,18 +51,18 @@ def main(windows):
             x.XFree(children)
         return above.value
 
-    found = {}
-    for window in windows:
+    def look(window):
         attributes = Attributes()
         if not x.XGetWindowAttributes(display, window, ctypes.byref(attributes)):
-            continue
+            return GONE
         inside, above = [], parent(window)
         while above:
             inside.append(str(above))
             above = parent(above)
-        if above is not None:
-            found[str(window)] = {'inside': inside, 'unmanaged': bool(attributes.override_redirect)}
-    print(json.dumps(found))
+        return None if above is None else {'inside': inside, 'unmanaged': bool(attributes.override_redirect)}
+
+    seen = {str(window): look(window) or look(window) for window in windows}
+    print(json.dumps({window: said for window, said in seen.items() if said != GONE}))
 
 
 if __name__ == '__main__':

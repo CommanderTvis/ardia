@@ -15,6 +15,7 @@ test("a script never counts what xdotool finds for a process as browser windows 
   const found = files.filter((path) => !/\.test\.mjs$|\/test_[^/]+$|\.md$|^scripts\/gpui-invariants\//.test(path) && SEARCH.test(read(path)));
   assert.deepEqual(found.sort(), Object.keys(known).sort(), "on X11 a page is a window inside its browser window: ask x11-windows.py which matches lie in another");
   const counter = read("scripts/benchmarks/desktop/vitals/instance.mjs");
-  assert.match(counter, /return browserWindows\(matched, JSON\.parse\(r\.stdout\)\)\.length;/);
+  assert.match(counter, /browserWindows\(matched, JSON\.parse\(r\.stdout\)\) : null;/);
+  assert.match(counter, /return windows && windows\.length;/);
   assert.doesNotMatch(counter, /xWindows\([^)]*\)\s*(?:\?\.)?\.?length\s*;/);
 });

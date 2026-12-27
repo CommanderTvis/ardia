@@ -63,6 +63,7 @@ function xWindows(pid, run = spawnSync) {
 }
 
 export function browserWindows(matched, tree) {
+  if (matched.some((id) => tree[id] === null)) return null;
   return matched.filter((id) => tree[id] && !tree[id].unmanaged && !tree[id].inside.some((outer) => matched.includes(outer)));
 }
 
@@ -70,9 +71,9 @@ export async function linuxWindowCount(pid, targets, windowId, { display = proce
   const matched = display ? xWindows(pid, run) : null;
   if (matched?.length) {
     const r = run("python3", ["-I", "-B", X11_WINDOWS, ...matched], { encoding: "utf8", timeout: 5000 });
-    if (!r.error && r.status === 0) return browserWindows(matched, JSON.parse(r.stdout)).length;
-    console.error(`X11 windows can't be told apart, so their number is unknown · ${r.error?.message ?? r.stderr.trim()}`);
-    return null;
+    const windows = !r.error && r.status === 0 ? browserWindows(matched, JSON.parse(r.stdout)) : null;
+    if (!windows) console.error(`X11 windows can't be told apart, so their number is unknown · ${r.error?.message ?? r.stderr.trim()}`);
+    return windows && windows.length;
   }
   const ids = await Promise.all(targets.map((p) => windowId(p.id)));
   return ids.every(Number.isFinite) ? new Set(ids).size : null;
