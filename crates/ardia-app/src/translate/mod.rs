@@ -1028,7 +1028,11 @@ impl AppCoordinator {
             book.waiting.insert(tab.clone(), book.generations);
             book.generations
         };
-        let outcome = match self.languages_ready(&source, &target).await {
+        let ready = self.languages_ready(&source, &target).await;
+        if !self.waits_for_languages(tab, asked) {
+            return;
+        }
+        let outcome = match ready {
             Ok(true) => {
                 self.run_translation(tab, &source, &target, &mut token, watch.clone())
                     .await
@@ -1132,9 +1136,6 @@ impl AppCoordinator {
         target: String,
         origin: TranslateOrigin,
     ) {
-        if !self.waits_for_languages(tab, asked) {
-            return;
-        }
         self.translate_toast(
             tab,
             &format!("Translating to {}…", self.language_name(&target)),
@@ -1171,7 +1172,6 @@ impl AppCoordinator {
 
     fn waits_for_languages(&self, tab: &TabId, asked: u64) -> bool {
         self.bridge.lock().translate.waiting.get(tab) == Some(&asked)
-            && !self.tab_never_translated(tab)
     }
 
     async fn run_translation(
@@ -1364,10 +1364,10 @@ impl AppCoordinator {
             }
             return;
         }
-        for other in others {
-            self.forget_detected_language(&other.id);
+        for affected in others.map(|other| &other.id).chain([tab]) {
+            self.forget_detected_language(affected);
+            self.bridge.lock().translate.waiting.remove(affected);
         }
-        self.forget_detected_language(tab);
         if !self.translate_state(tab).is_idle() {
             let me = Arc::clone(self);
             let tab = tab.clone();

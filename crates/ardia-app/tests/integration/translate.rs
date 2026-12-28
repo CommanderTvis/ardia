@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 
 use crate::common::fresh_store;
 
+#[path = "translate_waits.rs"]
+mod waits;
+
 #[derive(Default)]
 struct Model {
     opened: Mutex<Vec<String>>,
@@ -28,6 +31,8 @@ struct Model {
     prepared: AtomicU64,
     problem: Mutex<Option<Problem>>,
     asking: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    holds_answers: AtomicBool,
+    held: Mutex<Vec<waits::Held>>,
 }
 
 struct FakeTranslator(Arc<Model>);
@@ -85,9 +90,18 @@ impl Translator for FakeTranslator {
         })
     }
 
-    fn ready(&self, _source: &str, _target: &str) -> Answer<bool> {
-        let ready = !self.0.downloading.load(Ordering::SeqCst);
-        Box::pin(async move { Ok(ready) })
+    fn ready(&self, _source: &str, target: &str) -> Answer<bool> {
+        let model = Arc::clone(&self.0);
+        let released = model
+            .holds_answers
+            .load(Ordering::SeqCst)
+            .then(|| waits::hold(&model, target));
+        Box::pin(async move {
+            if let Some(released) = released {
+                let _ = released.await;
+            }
+            Ok(!model.downloading.load(Ordering::SeqCst))
+        })
     }
 
     fn translate_blocks(
@@ -572,6 +586,33 @@ fn a_reload_keeps_the_wait_because_it_is_still_the_page_that_was_asked_for() {
     h.model.downloading.store(false, Ordering::SeqCst);
     pass(GAP);
     assert!(h.app.translate_view(&waiting.tab).translated);
+}
+
+#[test]
+fn a_site_that_is_never_translated_still_waits_when_asked_and_a_switch_back_revives_nothing() {
+    let h = Harness::new(false);
+    let pass = h.hold_clock();
+    let waiting = waiting_for_languages(&h);
+    let never = |on| {
+        let answer = SiteAnswer::NeverTranslate(on);
+        h.app
+            .send(HostCommand::SiteAnswer(waiting.tab.clone(), answer));
+        h.pump();
+    };
+    never(true);
+    never(false);
+    h.model.downloading.store(false, Ordering::SeqCst);
+    pass(GAP);
+    waiting.untouched("the switch ended the wait");
+    never(true);
+    h.model.downloading.store(true, Ordering::SeqCst);
+    waiting.ask();
+    h.model.downloading.store(false, Ordering::SeqCst);
+    pass(GAP);
+    assert!(
+        h.app.translate_view(&waiting.tab).translated,
+        "asked for on purpose"
+    );
 }
 
 #[test]

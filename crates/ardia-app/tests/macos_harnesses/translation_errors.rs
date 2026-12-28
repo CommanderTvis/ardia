@@ -63,17 +63,23 @@ pub(crate) fn run() {
         answered(model.status(source, "en")) == Ok(LanguageStatus::Supported)
             && answered(model.ready(source, "en")) == Ok(false)
     });
-    eprintln!("not downloaded here: {missing:?}");
-    run.check(
-        "a language that isn't downloaded is told apart",
-        missing.is_some_and(|source| {
+    match missing {
+        Some(source) => run.check(
+            "a language that isn't downloaded is told apart",
             translated(model.as_ref(), source)
                 == Ok(Answered {
                     blocks: vec![None, None],
                     problem: Some(Problem::NotInstalled),
-                })
-        }),
-    );
+                }),
+        ),
+        None => {
+            eprintln!("every common language is downloaded here, so none can be told apart");
+            run.check(
+                "CI's Macs have a language that isn't downloaded",
+                std::env::var_os("CI").is_none(),
+            );
+        }
+    }
     eprintln!("{} passed, {} failed", run.passed, run.failures.len());
     std::process::exit(i32::from(!run.failures.is_empty()));
 }
