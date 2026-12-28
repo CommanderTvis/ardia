@@ -31,7 +31,7 @@ test("a race lab wait only gives up when the test is stuck, never because the ma
 });
 
 test("a held read in any app test lasts until its test lets go of it (#18550, #18676)", () => {
-  const sources = readdirSync(join(root, crate), { recursive: true }).filter((name) => name.endsWith(".rs")).map((name) => `${crate}/${name}`).sort();
+  const sources = readdirSync(join(root, crate), { recursive: true }).filter((name) => name.endsWith(".rs")).map((name) => `${crate}/${name.replaceAll("\\", "/")}`).sort();
   for (const folder of ["src/race_lab", "src/import/tests", "tests/integration"]) assert.ok(sources.some((path) => path.startsWith(`${crate}/${folder}/`)), `${folder} moved: this check must still read every folder of ${crate}`);
   const held = sources.filter((path) => /\/(?:integration\/(?:sync_init\w*|held_file)|shared_folders\/guard_tests)\.rs$/.test(path));
   assert.ok(held.length >= 4, "the tests that hold a file moved: point this check at them");
