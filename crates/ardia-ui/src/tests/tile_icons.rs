@@ -16,6 +16,7 @@ fn letter_tile(cx: &mut TestAppContext) -> (Browser, TabId) {
     let browser = Browser::open(cx);
     let tile = browser.new_tab(cx, SITE);
     browser.set_pin(cx, &tile, Some(TabPin::TILE));
+    browser.new_tab(cx, "https://news.example/");
     browser.patch(
         cx,
         SettingsPatch::new()

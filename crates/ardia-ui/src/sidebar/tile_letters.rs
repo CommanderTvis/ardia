@@ -354,8 +354,11 @@ impl RenderOnce for LettersSlot {
             let key = key.clone();
             move |window, cx| {
                 let input = cx.new(|cx| {
-                    let fallback = Some(site_letter.clone()).filter(|_| !picked_icon);
-                    let mut input = TextInput::new(fallback.unwrap_or_default(), cx);
+                    let placeholder = match picked_icon {
+                        true => String::new(),
+                        false => site_letter.clone(),
+                    };
+                    let mut input = TextInput::new(placeholder, cx);
                     input.set_style(
                         InputStyle {
                             caret: p.text,
