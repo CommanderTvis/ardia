@@ -1,5 +1,6 @@
 use std::cell::Cell;
 
+use gpui::AppContext as _;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
@@ -10,7 +11,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
 
-use super::{KEYBOARD, PAGE_KEYS, Route, hosted_page_owner};
+use super::{KEYBOARD, Route, hosted_page_owner, watched_by};
 
 thread_local! {
     pub(super) static WINDOW_MENU_OPEN: Cell<bool> = const { Cell::new(false) };
@@ -68,23 +69,21 @@ pub(super) fn window_menu_key(
         return None;
     }
     let owner = hosted_page_owner(target)?;
-    let cx = PAGE_KEYS.with_borrow(|keys| {
-        let watched = keys.watched.iter().find(|watched| watched.owner == owner)?;
-        Some(watched.cx.clone())
-    })?;
+    let (window, mut cx) = watched_by(owner)?;
     let repeat = lparam & (1 << 30) != 0;
     if !repeat {
-        let carried = crate::counted::carried();
-        cx.spawn(async move |_| {
-            let _counting = carried.enter();
-            let keyboard = KEYBOARD.get();
-            let page_has_keyboard = hosted_page_owner((keyboard.holder)()) == Some(owner);
-            if page_has_keyboard && !WINDOW_MENU_OPEN.replace(true) {
-                (keyboard.window_menu)(owner as HWND);
-                WINDOW_MENU_OPEN.set(false);
-            }
+        cx.update_window(window, |_, _, cx| {
+            crate::counted::spawn_in_app(cx, async move |_| {
+                let keyboard = KEYBOARD.get();
+                let page_has_keyboard = hosted_page_owner((keyboard.holder)()) == Some(owner);
+                if page_has_keyboard && !WINDOW_MENU_OPEN.replace(true) {
+                    (keyboard.window_menu)(owner as HWND);
+                    WINDOW_MENU_OPEN.set(false);
+                }
+            })
+            .detach();
         })
-        .detach();
+        .ok()?;
     }
     Some(Route::Drop)
 }
