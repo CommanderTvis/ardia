@@ -1173,6 +1173,30 @@ mod tests {
     }
 
     #[test]
+    fn a_visit_that_the_engine_lists_again_is_cleared_once() {
+        let url = "https://often.example/";
+        let mut history = History::default();
+        for at in 1..=100 {
+            history.record_visit(url, "", None, at);
+        }
+        history.remove_between(75, 101);
+        let visit_times: Vec<i64> = std::iter::once(1).chain(51..=74).collect();
+        let read = HistoryEntry {
+            visits: 25,
+            visit_times,
+            earlier_visit: None,
+            ..history.get(url).unwrap().clone()
+        };
+        let merged = merged_history(vec![read], history.entries());
+        let mut history = History::from_entries(merged);
+        let entry = history.get(url).unwrap();
+        assert_eq!((entry.visits, entry.earlier_visit), (74, Some(1)));
+        assert_eq!(entry.visit_times.first(), Some(&1));
+        history.remove_between(1, 2);
+        assert_eq!(history.get(url).unwrap().visits, 73);
+    }
+
+    #[test]
     fn newer_app_visits_win_the_merge() {
         let engine = vec![HistoryEntry {
             url: "https://a.example/".into(),
