@@ -54,7 +54,7 @@ use crate::sidebar::model::{
 };
 use crate::sidebar::tab_row::{row_id, row_key, split_row, tab_row};
 use crate::sidebar::{list_motion, row_look};
-use crate::window::chrome::{Chrome, TabDrag};
+use crate::window::chrome::{Chrome, OutsideDrop as _, TabDrag};
 use meeting_label::MeetingLabel;
 use motion::group_ui;
 
@@ -638,7 +638,7 @@ fn header(c: &Chrome, group: &Arc<TabGroup>, state: HeaderState) -> AnyElement {
             }
         })
         .on_drag_move(crate::sidebar::drag::link_left_rows(c))
-        .on_drop(crate::sidebar::drag::folder_link_drop(c, &group.id))
+        .on_dropped_links(crate::sidebar::drag::folder_link_drop(c, &group.id))
         .when(into_now, |this| this.bg(p.tab_pressed))
         .child(if row_look::quiet(c) {
             branches::marker(c, group, !collapsed || into_now)
