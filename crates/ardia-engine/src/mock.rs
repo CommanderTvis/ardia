@@ -151,6 +151,7 @@ struct MockState {
     tabs_without_side_panels: HashSet<EngineTabId>,
     leave_prompts: BTreeMap<EngineTabId, LeaveAsker>,
     chosen_files: Vec<PathBuf>,
+    held_files: Option<Reply<Vec<PathBuf>>>,
     refuses_popup_windows: bool,
     refused_captures: HashSet<EngineTabId>,
     gone_frames: HashSet<String>,
@@ -885,6 +886,12 @@ impl MockBrowserEngine {
 
     pub fn refuse_download_answers(&self, refuse: bool) {
         self.state.lock().refuses_download_answers = refuse;
+    }
+
+    pub fn hold_chosen_files(&self) -> crate::Responder<Vec<PathBuf>> {
+        let (answer, reply) = Reply::channel();
+        self.state.lock().held_files = Some(reply);
+        answer
     }
 
     pub fn set_chosen_files(&self, paths: impl IntoIterator<Item = PathBuf>) {
@@ -2470,6 +2477,9 @@ impl BrowserEngine for MockBrowserEngine {
             return Reply::err(error);
         }
         state.calls.push(MockCall::ChooseFilesToOpen(window));
+        if let Some(held) = state.held_files.take() {
+            return held;
+        }
         Reply::ok(std::mem::take(&mut state.chosen_files))
     }
 

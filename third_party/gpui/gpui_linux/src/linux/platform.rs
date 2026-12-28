@@ -61,6 +61,49 @@ pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
 const FILE_PICKER_PORTAL_MISSING: &str = "Your system has no file picker for apps. Install xdg-desktop-portal and the version for your desktop, then try again.";
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
+const FILE_PICKER_STOPPED: &str =
+    "The desktop service that shows it stopped before you chose. Try again.";
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+async fn unless_the_portal_stops<T>(
+    request: impl Future<Output = Result<T, ashpd::Error>>,
+) -> Result<T> {
+    let stops = async {
+        if let Err(problem) = portal_stopped().await {
+            log::warn!("can't tell when the file dialog's service stops: {problem}");
+            std::future::pending::<()>().await;
+        }
+    };
+    unless(request, stops).await
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+async fn unless<T>(
+    request: impl Future<Output = Result<T, ashpd::Error>>,
+    stops: impl Future<Output = ()>,
+) -> Result<T> {
+    use futures::future::{Either, select};
+
+    match select(std::pin::pin!(request), std::pin::pin!(stops)).await {
+        Either::Left((answer, _)) => answer.map_err(file_picker_problem),
+        Either::Right(_) => Err(anyhow!(FILE_PICKER_STOPPED)),
+    }
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+async fn portal_stopped() -> ashpd::zbus::Result<()> {
+    use futures::StreamExt as _;
+
+    let bus = ashpd::zbus::Connection::session().await?;
+    let mut leaves = ashpd::zbus::fdo::DBusProxy::new(&bus)
+        .await?
+        .receive_name_owner_changed_with_args(&[(0, "org.freedesktop.portal.Desktop"), (2, "")])
+        .await?;
+    leaves.next().await;
+    Ok(())
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
 fn file_picker_problem(error: ashpd::Error) -> anyhow::Error {
     use ashpd::zbus;
 
@@ -1246,7 +1289,12 @@ impl Platform for LinuxPlatform {
         #[cfg(any(feature = "wayland", feature = "x11"))]
         let (identifier, picker) = {
             let connection = self.connection.borrow();
-            (connection.window_identifier(), connection.picker_opened())
+            let Ok(picker) = connection.open_picker() else {
+                log::info!("this window's file dialog is already open");
+                let _ = done_tx.send(Ok(None));
+                return done_rx;
+            };
+            (connection.window_identifier(), picker)
         };
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1259,19 +1307,18 @@ impl Platform for LinuxPlatform {
                     "Open File"
                 };
 
-                let request = match ashpd::desktop::file_chooser::OpenFileRequest::default()
+                let request = ashpd::desktop::file_chooser::OpenFileRequest::default()
                     .identifier(identifier.await)
                     .modal(true)
                     .title(title)
                     .accept_label(options.prompt.as_ref().map(gpui::SharedString::as_str))
                     .multiple(options.multiple)
                     .directory(options.directories)
-                    .send()
-                    .await
-                {
+                    .send();
+                let request = match unless_the_portal_stops(request).await {
                     Ok(request) => request,
                     Err(err) => {
-                        let _ = done_tx.send(Err(file_picker_problem(err)));
+                        let _ = done_tx.send(Err(err));
                         return;
                     }
                 };
@@ -1307,7 +1354,12 @@ impl Platform for LinuxPlatform {
         #[cfg(any(feature = "wayland", feature = "x11"))]
         let (identifier, picker) = {
             let connection = self.connection.borrow();
-            (connection.window_identifier(), connection.picker_opened())
+            let Ok(picker) = connection.open_picker() else {
+                log::info!("this window's file dialog is already open");
+                let _ = done_tx.send(Ok(None));
+                return done_rx;
+            };
+            (connection.window_identifier(), picker)
         };
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1330,10 +1382,10 @@ impl Platform for LinuxPlatform {
                         request_builder = request_builder.current_name(suggested_name.as_str());
                     }
 
-                    let request = match request_builder.send().await {
+                    let request = match unless_the_portal_stops(request_builder.send()).await {
                         Ok(request) => request,
                         Err(err) => {
-                            let _ = done_tx.send(Err(file_picker_problem(err)));
+                            let _ = done_tx.send(Err(err));
                             return;
                         }
                     };
@@ -2174,6 +2226,34 @@ async fn await_idle_sleep_prevention(
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_file_dialog_whose_service_stops_ends_and_any_other_waits_for_its_answer() {
+        use futures::{FutureExt as _, channel::oneshot};
+
+        let (answer, answered) = oneshot::channel::<u8>();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let asked = |answered: oneshot::Receiver<u8>, stopped: oneshot::Receiver<()>| {
+            Box::pin(unless(
+                answered.map(|answer| Ok(answer.unwrap())),
+                stopped.map(|_| ()),
+            ))
+        };
+        let mut dialog = asked(answered, stopped);
+        assert!(dialog.as_mut().now_or_never().is_none(), "it is open");
+        answer.send(7).unwrap();
+        stop.send(()).unwrap();
+        assert_eq!(dialog.now_or_never().unwrap().unwrap(), 7);
+
+        let (_unanswered, answered) = oneshot::channel::<u8>();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let mut dialog = asked(answered, stopped);
+        assert!(dialog.as_mut().now_or_never().is_none());
+        stop.send(()).unwrap();
+        let problem = dialog.now_or_never().unwrap().unwrap_err();
+        assert_eq!(problem.to_string(), FILE_PICKER_STOPPED);
+    }
 
     #[cfg(any(feature = "wayland", feature = "x11"))]
     #[test]
