@@ -66,7 +66,8 @@ class DesktopCoreTests(unittest.TestCase):
         self.assertNotIn('getenv', (LINUX / 'ac_linux_desktop_core.cc').read_text())
 
     def test_only_the_app_reads_or_changes_the_default_browser_on_linux(self):
-        sources = {path.name: path.read_text() for path in LINUX.iterdir() if path.suffix in ('.cc', '.h')}
+        sources = {str(path.relative_to(SOURCE)): path.read_text() for path in SOURCE.rglob('*') if path.suffix in ('.cc', '.h')}
+        self.assertTrue({'ardia/core/ac_launch_switches_linux.cc', 'ardia/linux/ac_linux_system.cc'} <= set(sources))
         for word in ('xdg-settings', 'default-web-browser', 'isDefaultBrowser', 'setAsDefaultBrowser'):
             self.assertEqual([name for name, text in sources.items() if word in text], [], word)
         self.assertIn('xdg-settings', (REPO / 'crates/ardia-app/src/system_setup/linux.rs').read_text())
