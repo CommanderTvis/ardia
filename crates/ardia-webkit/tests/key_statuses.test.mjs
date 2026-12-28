@@ -34,7 +34,7 @@ const setup = `
 
 function page(hostname, protocol = "https:") {
   const context = { location: { hostname, protocol } };
-  return runInNewContext(`${setup}\n${source}\n;({ told, keys: () => new MediaKeys(), MediaKeys, MediaKeyStatusMap, MediaKeySession, Event })`, context);
+  return runInNewContext(`${setup}\n${source}\n;({ told, keys: () => new MediaKeys(), MediaKeys, MediaKeyStatusMap, MediaKeySession, Event, builtIns: { Object, Reflect, EventTarget, CustomEvent, Array, Function } })`, context);
 }
 
 const change = ({ Event }, session, now) => {
@@ -74,6 +74,9 @@ test("other sites and plain http keep their own createSession", () => {
 test("the page sees its own errors, and changing the built-ins later can't stop or read the report", () => {
   const at = page("primevideo.com");
   assert.throws(() => at.keys().createSession("bad"), /bad type/);
+  const { Object: PageObject, Reflect: PageReflect, EventTarget, Function: PageFunction } = at.builtIns;
+  const broken = () => { throw new Error("the page's own"); };
+  for (const [owner, name] of [[PageObject, "create"], [PageReflect, "apply"], [EventTarget.prototype, "addEventListener"], [PageFunction.prototype, "apply"], [PageFunction.prototype, "call"]]) owner[name] = broken;
   const session = at.keys().createSession();
   at.MediaKeyStatusMap.prototype.forEach = () => { throw new Error("the page's own"); };
   Object.defineProperty(at.MediaKeySession.prototype, "keyStatuses", { get() { return new at.MediaKeyStatusMap([["key", "usable"]]); } });

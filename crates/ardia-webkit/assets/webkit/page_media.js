@@ -18,6 +18,7 @@
   const detailOf = Object.getOwnPropertyDescriptor(CustomEvent.prototype, "detail").get;
   const connected = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected").get;
   const { stringify, parse } = JSON;
+  const { create: newObject } = Object;
   const Custom = CustomEvent;
   const Mouse = MouseEvent;
   const now = Date.now;
@@ -166,7 +167,7 @@
     MediaKeys.prototype.createSession = asNative(createKeySession, (create, self, args) => {
       const session = apply(create, self, args);
       try {
-        const seen = Object.create(null);
+        const seen = newObject(null);
         const note = (status) => {
           const reason = keyStatus(status);
           if (!reason || seen[reason]) return;
