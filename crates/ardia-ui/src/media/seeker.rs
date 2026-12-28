@@ -26,17 +26,19 @@ impl Seeker {
         }
     }
 
-    fn to(&self, seconds: f64, window: &mut Window) {
+    fn to(&self, seconds: f64, duration: f64, window: &mut Window) {
         self.host.send(HostCommand::Media(
             self.tab.clone(),
-            MediaAction::SeekTo(seconds.clamp(0.0, self.duration)),
+            MediaAction::SeekTo(seconds.min(duration).max(0.0)),
         ));
         window.refresh();
     }
 
     fn by(&self, seconds: f64, window: &mut Window) {
         if let Some(session) = self.host.media_session(&self.tab) {
-            self.to(session.now.position_at(now_ms()) + seconds, window);
+            let now = session.now;
+            let duration = now.duration.unwrap_or(f64::INFINITY);
+            self.to(now.position_at(now_ms()) + seconds, duration, window);
         }
     }
 
@@ -54,7 +56,7 @@ impl Seeker {
             position,
             0.0..=ahead.duration,
             Some(move |seconds: f64, window: &mut Window, _: &mut App| {
-                numbers.to(seconds, window);
+                numbers.to(seconds, numbers.duration, window);
             }),
         )
         .aria_numeric_value_step(SKIP_SECONDS)
@@ -62,7 +64,7 @@ impl Seeker {
             if let Some(ActionData::Value(text)) = data
                 && let Some(seconds) = seconds_in(text)
             {
-                times.to(seconds, window);
+                times.to(seconds, times.duration, window);
             }
         })
         .on_a11y_action(Action::Increment, move |_, window, _| {

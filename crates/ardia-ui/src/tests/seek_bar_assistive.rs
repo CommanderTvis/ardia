@@ -7,7 +7,7 @@ use super::mini_player_controls::{open_hover_player, pinned_playing, rest};
 use super::support::{AnyWindow, Browser, SteppedClock};
 use crate::UiHost;
 use crate::media::mini_player::now_ms;
-use crate::media::session::MediaAction;
+use crate::media::session::{MediaAction, NowPlaying};
 use crate::mock::HostCall;
 
 fn seek_bar(browser: &Browser, cx: &mut TestAppContext) -> (NodeId, Node) {
@@ -109,6 +109,38 @@ fn the_seek_bar_steps_as_far_as_the_skip_buttons(cx: &mut TestAppContext) {
     );
     ask(&browser, cx, (0..5).map(|_| (A11yAction::Decrement, None)));
     assert_eq!(sought(&browser, &tab)[2..], [45.0, 30.0, 15.0, 0.0, 0.0]);
+}
+
+#[gpui::test]
+fn a_step_right_after_a_new_report_goes_by_that_report_alone(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    let tab = playing_in_background(cx, &browser, 1, |_| None).remove(0);
+    let (bar, node) = seek_bar(&browser, cx);
+    assert_eq!(node.max_numeric_value(), Some(240.0));
+    let window: gpui::AnyWindowHandle = browser.handle.into();
+    window.with_view(cx, |_, window, cx| {
+        for duration in [Some(600.0), None, Some(100.0)] {
+            for action in [A11yAction::Increment, A11yAction::Decrement] {
+                let report = NowPlaying::sanitized(&serde_json::json!({
+                    "title": "Next Song",
+                    "playbackState": "playing",
+                    "position": 300.0,
+                    "duration": duration,
+                    "playbackRate": 1.0,
+                    "timestamp": now_ms(),
+                    "actions": ["play", "pause"],
+                    "controllable": true,
+                }));
+                browser.host.set_now_playing(&tab, report, now_ms());
+                window.perform_a11y_action_with_data_for_tests(bar, action, None, cx);
+            }
+        }
+    });
+    assert_eq!(
+        sought(&browser, &tab),
+        [315.0, 285.0, 315.0, 285.0, 100.0, 85.0]
+    );
 }
 
 #[gpui::test]
