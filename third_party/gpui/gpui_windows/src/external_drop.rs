@@ -48,7 +48,9 @@ impl Medium {
 
     fn text(data: &IDataObject, format: u16, decode: fn(&[u8]) -> String) -> Option<String> {
         let medium = Self::read(data, format)?;
-        Some(decode(LockedGlobal::lock(medium.global())?.as_bytes()))
+        let locked = LockedGlobal::lock(medium.global())?;
+        let bytes = locked.as_bytes();
+        ExternalItems::fits(bytes.len()).then(|| decode(bytes))
     }
 }
 
