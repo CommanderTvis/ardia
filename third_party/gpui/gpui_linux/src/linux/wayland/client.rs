@@ -24,7 +24,6 @@ use filedescriptor::Pipe;
 use futures::channel::oneshot;
 use gpui_util::ResultExt as _;
 use http_client::Url;
-use smallvec::SmallVec;
 use wayland_backend::client::ObjectId;
 use wayland_backend::protocol::WEnum;
 use wayland_client::event_created_child;
@@ -92,6 +91,7 @@ use super::{
 
 use crate::fast::click_count::ClickCount;
 use crate::fast::held_pointer::{Enter, Entered, HeldPointer};
+use crate::linux::external_drop::{DroppedPayload, TEXT_MIME_TYPES, URI_LIST};
 use crate::linux::{
     LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES, capslock_from_xkb,
     compose::Compose,
@@ -99,7 +99,7 @@ use crate::linux::{
     modifiers_from_xkb, new_xkb_context, open_uri_internal, read_fd_with_timeout,
     reveal_path_internal,
     wayland::{
-        clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
+        clipboard::{Clipboard, DataOffer},
         cursor::Cursor,
         seats::{CurrentSeat, SeatChange, SeatDevices, Seats},
         serial::{ActivationContext, Serial, SerialKind, SerialTracker},
@@ -747,7 +747,7 @@ where
         generation: u64,
         data_offer: DataOffer,
         window: Window,
-        paths: gpui::ExternalPaths,
+        payload: DroppedPayload,
     ) -> Option<(Window, PlatformInput)> {
         if !self.is_uri_read_current(generation) {
             data_offer.destroy();
@@ -758,10 +758,7 @@ where
         self.window = Some(window.clone());
         Some((
             window,
-            PlatformInput::FileDrop(FileDropEvent::Entered {
-                position: self.position,
-                paths,
-            }),
+            PlatformInput::FileDrop(payload.entered_at(self.position)),
         ))
     }
 }
@@ -1390,7 +1387,7 @@ impl WaylandClientStatePtr {
         let serial = state.serial_tracker.get(SerialKind::MousePress);
         let source =
             data_device_manager.create_data_source(&state.globals.qh, DataSourceKind::Drag);
-        source.offer(FILE_LIST_MIME_TYPE.to_string());
+        source.offer(URI_LIST.to_string());
         source.set_actions(DndAction::Copy | DndAction::Move);
         data_device.start_drag(Some(&source), surface, None, serial.as_raw());
 
@@ -4535,13 +4532,26 @@ impl Dispatch<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1, ObjectId>
     }
 }
 
+fn receive_drop(
+    data_offer: &wl_data_offer::WlDataOffer,
+    kind: &str,
+    connection: &Connection,
+) -> anyhow::Result<filedescriptor::FileDescriptor> {
+    let pipe = Pipe::new()?;
+    data_offer.receive(kind.to_owned(), unsafe {
+        BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
+    });
+    connection.flush()?;
+    Ok(pipe.read)
+}
+
 impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
     fn event(
         this: &mut Self,
         _: &wl_data_device::WlDataDevice,
         event: wl_data_device::Event,
         _: &(),
-        _: &Connection,
+        connection: &Connection,
         _: &QueueHandle<Self>,
     ) {
         let client = this.get_client();
@@ -4591,52 +4601,39 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     const ACTIONS: DndAction = DndAction::Copy;
                     data_offer.set_actions(ACTIONS, ACTIONS);
 
-                    let pipe = Pipe::new().unwrap();
-                    data_offer.receive(FILE_LIST_MIME_TYPE.to_string(), unsafe {
-                        BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
-                    });
-                    let fd = pipe.read;
-                    drop(pipe.write);
-
-                    let read_task = state.common.borrow().background_executor.spawn(async {
-                        let buffer = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;
-                        let text = String::from_utf8(buffer)?;
-                        anyhow::Ok(text)
-                    });
+                    let mut reader = state
+                        .data_offers
+                        .iter()
+                        .find(|offer| offer.inner.id() == data_offer.id())
+                        .map(DataOffer::drop_reader)
+                        .unwrap_or_default();
+                    data_offer.accept(serial, reader.wanted().map(str::to_owned));
 
                     let this = this.clone();
-                    state
-                        .common
-                        .borrow()
+                    let connection = connection.clone();
+                    let common = state.common.borrow();
+                    let background = common.background_executor.clone();
+                    common
                         .foreground_executor
                         .clone()
                         .spawn(async move {
-                            let file_list = match read_task.await {
-                                Ok(list) => list,
-                                Err(err) => {
-                                    log::error!("error reading drag and drop pipe: {err:?}");
-                                    return;
-                                }
-                            };
-
-                            let paths: SmallVec<[_; 2]> = file_list
-                                .lines()
-                                .filter_map(|path| Url::parse(path).log_err())
-                                .filter_map(|url| match url.to_file_path() {
-                                    Ok(url) => Some(url),
-                                    Err(()) => {
-                                        log::error!("Failed turn {url:?} into a file path");
-                                        None
+                            while let Some(kind) = reader.start_next() {
+                                let bytes = match receive_drop(&data_offer, kind, &connection) {
+                                    Ok(fd) => {
+                                        background
+                                            .spawn(async move {
+                                                read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)
+                                            })
+                                            .await
                                     }
-                                })
-                                .collect();
-
-                            // Prevent dropping text from other programs.
-                            if paths.is_empty() {
-                                data_offer.destroy();
-                                return;
+                                    Err(problem) => Err(problem),
+                                };
+                                reader.received(bytes.log_err().as_deref());
                             }
-                            let Some(client) = this.0.upgrade() else {
+                            let (Some(payload), Some(client)) =
+                                (reader.payload(), this.0.upgrade())
+                            else {
+                                data_offer.accept(serial, None);
                                 data_offer.destroy();
                                 return;
                             };
@@ -4645,7 +4642,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 uri_read_generation,
                                 data_offer,
                                 drag_window,
-                                gpui::ExternalPaths(paths),
+                                payload,
                             );
 
                             drop(state);
@@ -4701,14 +4698,6 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
         let mut state = client.borrow_mut();
 
         if let wl_data_offer::Event::Offer { mime_type } = event {
-            // Drag and drop
-            if mime_type == FILE_LIST_MIME_TYPE {
-                let serial = state.serial_tracker.get(SerialKind::DataDevice);
-                let mime_type = mime_type.clone();
-                data_offer.accept(serial.as_raw(), Some(mime_type));
-            }
-
-            // Clipboard
             if let Some(offer) = state
                 .data_offers
                 .iter_mut()
@@ -4900,6 +4889,7 @@ mod tests {
     }
 
     use super::*;
+    use smallvec::SmallVec;
 
     struct SeatProbe;
 
@@ -5660,6 +5650,10 @@ mod tests {
         }
     }
 
+    impl crate::linux::wayland::clipboard::ReceiveData for FakeDataOffer {
+        fn receive_data(&self, _: String, _: BorrowedFd<'_>) {}
+    }
+
     fn drag_state() -> DragState<FakeDataOffer, &'static str> {
         DragState {
             data_offer: None,
@@ -5679,7 +5673,9 @@ mod tests {
             generation,
             data_offer,
             window,
-            gpui::ExternalPaths(SmallVec::from_vec(vec![PathBuf::from("/tmp/file")])),
+            DroppedPayload::Paths(gpui::ExternalPaths(SmallVec::from_vec(vec![
+                PathBuf::from("/tmp/file"),
+            ]))),
         )
     }
 
@@ -5712,6 +5708,36 @@ mod tests {
             panic!("expected a drop");
         };
         assert_eq!(position, latest);
+    }
+
+    #[test]
+    fn a_dragged_link_enters_as_items_and_a_file_as_a_path() {
+        let mut offer = DataOffer::new(FakeDataOffer::new("A"));
+        for kind in ["text/html", "UTF8_STRING", "text/x-moz-url"] {
+            offer.add_mime_type(kind.to_owned());
+        }
+        assert_eq!(offer.drop_reader().wanted(), Some("text/x-moz-url"));
+        let entered = |payload| {
+            let mut drag = drag_state();
+            let generation = drag.begin_uri_read(Point::default());
+            let offer = FakeDataOffer::new("A");
+            match drag.complete_uri_read(generation, offer, "window A", payload) {
+                Some((_, PlatformInput::FileDrop(event))) => event,
+                _ => panic!("the drag didn't enter"),
+            }
+        };
+        let link = gpui::ExternalItems {
+            urls: vec!["https://a.test/".to_owned()],
+            ..Default::default()
+        };
+        assert!(matches!(
+            entered(DroppedPayload::Items(link.clone())),
+            FileDropEvent::ItemsEntered { items, .. } if items == link
+        ));
+        assert!(matches!(
+            entered(DroppedPayload::Paths(gpui::ExternalPaths(SmallVec::new()))),
+            FileDropEvent::Entered { .. }
+        ));
     }
 
     #[test]

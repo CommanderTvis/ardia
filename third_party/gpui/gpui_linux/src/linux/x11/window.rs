@@ -49,6 +49,8 @@ x11rb::atom_manager! {
         XdndTypeList,
         XdndActionCopy,
         TextUriList: b"text/uri-list",
+        MozUrl: b"text/x-moz-url",
+        INCR,
         UTF8_STRING,
         TEXT,
         STRING,
