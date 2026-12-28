@@ -2,6 +2,8 @@ pub mod apply;
 pub mod area;
 pub mod claims;
 pub mod extract;
+#[cfg(test)]
+mod folded_folder_tests;
 mod homes;
 mod ids;
 #[cfg(test)]
@@ -37,7 +39,8 @@ pub(super) fn local_group_depths(
     profile: &ProfileId,
     pinned: bool,
 ) -> HashMap<String, usize> {
-    s.groups
+    let mut depths: HashMap<String, usize> = s
+        .groups
         .values()
         .filter(|g| g.profile_id == *profile && g.pinned == pinned)
         .map(|g| {
@@ -46,6 +49,30 @@ pub(super) fn local_group_depths(
                 ardia_state::groups::depth(&s.groups, g.id.as_str()),
             )
         })
+        .collect();
+    if pinned && let Some(park) = s.persisted.parked_pins.get(profile) {
+        let parked: HashMap<&str, Option<&str>> = park
+            .groups
+            .iter()
+            .map(|g| (g.id.as_str(), g.parent_id.as_deref()))
+            .collect();
+        let parent_of = |g: &str| {
+            let parent = parked.get(g).copied().flatten();
+            parent.filter(|p| parked.contains_key(p))
+        };
+        for g in parked.keys() {
+            depths
+                .entry((*g).to_owned())
+                .or_insert_with(|| ancestors_of(g, parent_of).len());
+        }
+    }
+    depths
+}
+
+fn ancestors_of<'a>(start: &'a str, parent_of: impl Fn(&str) -> Option<&'a str>) -> Vec<&'a str> {
+    let mut seen = HashSet::from([start]);
+    std::iter::successors(parent_of(start), |at| parent_of(at))
+        .take_while(|at| seen.insert(at))
         .collect()
 }
 
@@ -522,7 +549,37 @@ fn until_joined(
     })
 }
 
+fn note_folds_in_applied(cx: &CycleContext, profile: &ProfileId, state: &ScopeState) {
+    let Some(s) = cx.view.profile_view(profile) else {
+        return;
+    };
+    let mut folds: Vec<(String, Option<String>)> = Vec::new();
+    for (pinned, prefix) in [(true, PIN_NEST_GROUP), (false, open_tabs::OPEN_GROUP)] {
+        let local = local_group_depths(&s, profile, pinned);
+        let applied: HashMap<&str, Value> = state
+            .base
+            .iter()
+            .filter_map(|(key, text)| {
+                Some((key.strip_prefix(prefix)?, serde_json::from_str(text).ok()?))
+            })
+            .collect();
+        let parents: HashMap<&str, Option<&str>> = applied
+            .iter()
+            .map(|(group, value)| (*group, value.get("p").and_then(Value::as_str)))
+            .collect();
+        for &group in parents.keys().filter(|g| !local.contains_key(**g)) {
+            let above = ancestors_of(group, |g| parents.get(g).copied().flatten());
+            let keeper = above.iter().rev().nth(ardia_state::groups::MAX_GROUP_DEPTH);
+            if let Some(keeper) = keeper.filter(|k| local.contains_key(**k)) {
+                folds.push((format!("{prefix}{group}"), Some((*keeper).to_owned())));
+            }
+        }
+    }
+    note_folds(cx, profile, folds);
+}
+
 pub fn prepare_scope(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
     open_tabs::prepare(cx, profile, state);
+    note_folds_in_applied(cx, profile, state);
     keep_folds(cx, profile, state);
 }
