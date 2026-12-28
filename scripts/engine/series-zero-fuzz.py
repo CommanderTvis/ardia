@@ -438,7 +438,10 @@ def tarball_for(tarballs, platform):
 
 def directory_blobs(listing, url):
     try:
-        entries = json.loads(listing.removeprefix(b")]}'\n"))["entries"]
+        document = json.loads(listing.removeprefix(b")]}'\n"))
+        if "entries" not in document and document["path"] and ("id" in document or "url" in document):
+            return {}
+        entries = document["entries"]
         return {entry["name"]: (entry["mode"], entry["id"]) for entry in entries if entry["type"] in ("blob", "commit")}
     except (ValueError, TypeError, KeyError) as error:
         raise series_base.Problem(f"invalid Chromium directory at {url}: {error}") from error
@@ -464,9 +467,9 @@ def listed_directory(repository, revision, directory, asset, cache):
     try:
         download(url, directory, data, series_base.MAX_MANIFEST_BYTES)
     except series_base.Problem as problem:
-        if getattr(problem.__cause__, "code", None) != 404:
-            raise
-        data = io.BytesIO(b'{"entries": []}')
+        if getattr(problem.__cause__, "code", None) == 404:
+            return {}
+        raise
     blobs = directory_blobs(data.getvalue(), url)
     store(kept, data.getvalue())
     return blobs
@@ -505,19 +508,21 @@ def checkout_blob(repository, revision, path, blob, cache):
     return kept
 
 
-def tagged_source(version, path, cache):
-    directory, name = os.path.split(path)
-    entry = tag_directory(version, directory, cache).get(name)
-    if entry:
-        return TaggedSource(*entry, None, None, path) if entry[0] in REGULAR else None
+def tag_checkouts(version, cache):
     root = tag_directory(version, "", cache)
     if ".gitmodules" not in root:
-        return None
+        return {}
     listed = checkout_blob(packer.CHROMIUM_REMOTE, f"refs/tags/{version}", ".gitmodules", root[".gitmodules"][1], cache)
-    checkouts = packer.dep_checkouts(listed.read_text())
+    return packer.dep_checkouts(listed.read_text())
+
+
+def tagged_source(version, path, cache):
+    checkouts = tag_checkouts(version, cache)
     checkout = packer.checkout_holding(path, checkouts)
     if checkout is None:
-        return None
+        directory, name = os.path.split(path)
+        entry = tag_directory(version, directory, cache).get(name)
+        return TaggedSource(*entry, None, None, path) if entry and entry[0] in REGULAR else None
     parent, link = os.path.split(checkout)
     mode, revision = tag_directory(version, parent, cache).get(link, (None, None))
     if mode != int(packer.GITLINK, 8):

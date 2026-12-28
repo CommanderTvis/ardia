@@ -1208,9 +1208,13 @@ class Extend(unittest.TestCase):
             raise AssertionError(f"asked for {url}")
         path = where[len(at):].rstrip("/")
         held = self.src if repository == packer.CHROMIUM_REMOTE else self.checkout
-        shown = subprocess.run(["git", "-C", held, "ls-tree" if form == "JSON" else "show", f"HEAD:{path}"], capture_output=True)
-        if shown.returncode:
+        found = subprocess.run(["git", "-C", held, "ls-tree", "HEAD", "--", path], capture_output=True, text=True).stdout.split()
+        if path and not found:
             raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO())
+        if form == "JSON" and path and found[1] != "tree":
+            about = {"url": DEP_REPOSITORY, "revision": found[2]} if found[1] == "commit" else {"id": found[2]}
+            return io.BytesIO(b")]}'\n" + json.dumps(dict(about, repo="chromium/src", path=path)).encode())
+        shown = subprocess.run(["git", "-C", held, "ls-tree" if form == "JSON" else "show", f"HEAD:{path}"], capture_output=True)
         if form == "TEXT":
             return io.BytesIO(base64.b64encode(self.served.get(path, shown.stdout)))
         entries = [dict(zip(("mode", "type", "id"), line.split("\t")[0].split()), name=line.split("\t")[1])
@@ -1244,7 +1248,7 @@ class Extend(unittest.TestCase):
         os.chmod(os.path.join(self.src, "chrome/f.cc"), 0o755)
         self.checkout = os.path.join(self.src, "third_party/dep/src")
         os.makedirs(os.path.join(self.checkout, "ui"))
-        for path, text in {"ui/view.ts": "view\n", "ui/run.sh": "run\n", "ui/patched.ts": "patched\n", "top.ts": "top\n",
+        for path, text in {"ui/view.ts": "view\n", "ui/run.sh": "run\n", "ui/patched.ts": "patched\n", "top.ts": "top\n", "BUILD.gn": "group\n",
                            "ui/link_text.ts": "google.com\n"}.items():
             pathlib.Path(self.checkout, path).write_text(text)
         os.chmod(os.path.join(self.checkout, "ui/run.sh"), 0o755)
@@ -1256,6 +1260,9 @@ class Extend(unittest.TestCase):
                 ("internal", "https://chrome-internal.googlesource.com/secret"))))
         git = ["git", "-C", self.src, "-c", "user.email=t@t", "-c", "user.name=t"]
         self.commit_all(self.src)
+        for command in (["update-index", "--add", "--cacheinfo", f"160000,{self.revision},internal"],
+                        ["commit", "-q", "--amend", "--no-edit"]):
+            subprocess.run(git + command, check=True)
         pathlib.Path(self.src, "components/store/edited.cc").write_text("changed by step 3\n")
         pathlib.Path(self.src, "components/store/untracked.cc").write_text("new\n")
         for path in ("components/store/domsub.cc", "third_party/dep/src/ui/link_text.ts"):
@@ -1387,7 +1394,7 @@ class Extend(unittest.TestCase):
         for path, taken in {
                 "components/store/new.cc": True, "chrome/f.cc": True, ".gitmodules": True,
                 "third_party/dep/src/ui/view.ts": True, "third_party/dep/src/ui/run.sh": True,
-                "third_party/dep/src/top.ts": True,
+                "third_party/dep/src/top.ts": True, "third_party/dep/src/BUILD.gn": True, "chrome/f.cc/part.cc": False,
                 "third_party/dep/src/ui/patched.ts": False, "third_party/dep/src/ui/link.ts": False,
                 "third_party/dep/src/ui/none.ts": False, "third_party/dep/src/none/view.ts": False,
                 "third_party/dep/src/ui": False, "third_party/dep/src": False, "third_party/dep/srcs/top.ts": False,
@@ -1405,7 +1412,7 @@ class Extend(unittest.TestCase):
                 self.assertEqual((extend_takes, code), (taken, 0 if taken else 3), text)
 
     def test_a_pinned_dep_file_is_staged_as_extend_packs_it(self):
-        for name, held in (("ui/view.ts", b"view\n"), ("ui/link_text.ts", b"9oo91e.qjz9zk\n")):
+        for name, held in (("ui/view.ts", b"view\n"), ("BUILD.gn", b"group\n"), ("ui/link_text.ts", b"9oo91e.qjz9zk\n")):
             with self.subTest(name=name):
                 self.check_dep_round_trip(name, held)
 
@@ -1430,20 +1437,28 @@ class Extend(unittest.TestCase):
             return manifest, scratch
 
         for again in (False, True):
-            manifest, scratch = stage(f"cache-{len(held)}")
+            manifest, scratch = stage(f"cache-{held}")
             self.assertEqual((manifest["files"], manifest["extensions"]), (extended["files"], extended["extensions"]))
             self.assertEqual((scratch / path).read_bytes(), held)
             self.assertEqual(self.asked == [], again)
         for changed in (name, ".gitmodules"):
             with self.subTest(changed=changed), self.assertRaisesRegex(series_base.Problem, "isn't the file"):
-                stage(f"cache-{len(held)}-{len(changed)}", {changed: b"changed\n"})
+                stage(f"cache-{held}-{len(changed)}", {changed: b"changed\n"})
         good = pins.read_text()
         for old, new, reason in ((hashlib.sha256(pristine).hexdigest(), "0" * 64, "doesn't have the sha256"),
                                  ("\t644\t", "\t755\t", "mode 755"), (commit, "0" * 40, "not pinned"),
                                  (name, "ui/patched.ts", "patches/core/p.patch")):
             pins.write_text(good.replace(old, new))
             with self.subTest(reason=reason), self.assertRaisesRegex(series_base.Problem, reason):
-                stage(f"cache-{len(held)}")
+                stage(f"cache-{held}")
+
+    def test_a_missing_folder_is_asked_for_again_and_its_absence_is_never_kept(self):
+        cache = os.path.join(self.dir, "cache")
+        for _ in range(2):
+            with self.googlesource():
+                self.assertIsNone(checker.tagged_source("1.2.3.4", "components/none/new.cc", cache))
+                self.assertEqual([url for url in self.asked if "components/none" in url][1:], [])
+                self.assertIn("components/none", self.asked[-1])
 
     def test_check_only_stops_when_a_server_gives_no_answer(self):
         with self.googlesource(), mock.patch("urllib.request.urlopen", side_effect=urllib.error.HTTPError(
@@ -1539,6 +1554,7 @@ class Extend(unittest.TestCase):
         sources = [io.BytesIO(b")]}'\n" + json.dumps(listing).encode()), io.BytesIO(data)]
         with mock.patch.object(checker.packer, "helium_pin", return_value=packer.git_head(self.src)), \
                 mock.patch.object(checker.packer, "helium_for_check", return_value=self.checkouts), \
+                mock.patch.object(checker, "tag_checkouts", return_value={}), \
                 mock.patch("urllib.request.urlopen", side_effect=sources) as download:
             yield download
 
@@ -1601,6 +1617,7 @@ class Extend(unittest.TestCase):
             self.assertEqual(download.call_count, 2)
         with mock.patch.object(checker.packer, "helium_pin", return_value=packer.git_head(self.src)), \
                 mock.patch.object(checker.packer, "helium_for_check", return_value=self.checkouts), \
+                mock.patch.object(checker, "tag_checkouts", return_value={}), \
                 mock.patch("urllib.request.urlopen", side_effect=AssertionError("it asked a server")):
             self.assertEqual(self.staged_again(cache, archive, pins), b"store\n")
         listing, = pathlib.Path(cache).glob("*.json")
