@@ -3688,6 +3688,12 @@ mod little_frame_tests {
         }
         assert_eq!(asked(), before + 1);
         *now.lock() += ardia_ui::window::switch_hold::SWITCH_HOLD_TIMEOUT;
+        assert_eq!(
+            reads_undrawn(&app, &tab),
+            Some(true),
+            "the hold ends at its own limit, so a page that never paints counts as timed out"
+        );
+        *now.lock() += ardia_ui::window::switch_hold::SWITCH_HOLD_TIMEOUT;
         assert_eq!(reads_undrawn(&app, &tab), Some(false));
         assert_eq!(asked(), before + 1);
     }

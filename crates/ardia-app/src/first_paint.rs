@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ardia_engine::{EngineBackend, PageFrame};
 use ardia_state::TabId;
@@ -6,6 +6,8 @@ use ardia_ui::window::switch_hold::SWITCH_HOLD_TIMEOUT;
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
+
+const FIRST_PAINT_LIMIT: Duration = SWITCH_HOLD_TIMEOUT.saturating_mul(2);
 
 const PAGE_PAINTED_SCRIPT: &str = r#"const painted = performance.getEntriesByName("first-contentful-paint").length > 0; const waits = location.href === "about:blank" || (/^(https?|file):$/.test(location.protocol) && document.readyState !== "complete"); if (!painted && waits) return post("result", "false"); requestAnimationFrame(() => requestAnimationFrame(() => post("result", "true")));"#;
 
@@ -16,7 +18,7 @@ pub(crate) struct FirstPaintWait {
 
 impl FirstPaintWait {
     fn lasts_at(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.since) < SWITCH_HOLD_TIMEOUT
+        now.saturating_duration_since(self.since) < FIRST_PAINT_LIMIT
     }
 }
 
