@@ -4,7 +4,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { editsEngine, REPO, scope, suiteFiles, triggered, triggerGlobs } from "./linux-fixture-scope.mjs";
+import "../lib/scratch-git.mjs";
+import { changedPaths, editsEngine, REPO, scope, suiteFiles, triggered, triggerGlobs } from "./linux-fixture-scope.mjs";
 
 const fake = new Map([
   ["engine/ardiacore-linux/tests/test_keys.py", "(REPO / 'crates/ardia-ui/src/keybindings.rs').read_text()"],
@@ -521,6 +522,24 @@ test("only a change to the Linux or shared desktop engine sources runs every fix
     assert.equal(editsEngine([path], globs), false, path);
   }
   assert.equal(editsEngine([], globs), false, "an unknown diff waits for land");
+});
+
+test("an engine file whose name git would quote still counts", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "linux-fixture-names-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => assert.equal(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: root }).status, 0, args.join(" "));
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "base");
+  const names = ["engine/ardiacore-linux/src/caf\u00e9 one.cc", "engine/ardiacore-linux/src/plain.cc"];
+  for (const name of names) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), "");
+  }
+  git("add", "-A");
+  git("commit", "-q", "-m", "change");
+  const paths = changedPaths("HEAD^1", root);
+  assert.deepEqual(paths.map((path) => path.normalize("NFC")).sort(), names);
+  assert.equal(editsEngine([paths.find((path) => path.includes("one"))], triggerGlobs()), true);
 });
 
 test("patch docs are checked in Conventions on every pull request, whatever the fixtures run", () => {
