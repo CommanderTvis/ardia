@@ -390,28 +390,63 @@ mod tests {
         }
     }
 
+    fn duplicate(world: &World, tab: &TabId) -> (String, crate::coordinator::PageOrigin) {
+        let made = world.app.dispatch_action(Action::DuplicateTab {
+            tab: tab.clone(),
+            background: false,
+        });
+        world.pump();
+        let copy = made.expect("duplicated").tab.expect("a copy");
+        let page = world.app.engine_tab(&copy).expect("the copy has a page");
+        let origin = world.app.bridge.lock().runtime(&copy).page_origin;
+        (world.engine.tab_info(page).unwrap().committed_url, origin)
+    }
+
     #[test]
-    fn duplicating_a_tab_still_loading_its_first_page_loads_it_and_a_blank_tab_is_copied() {
+    fn duplicating_a_tab_still_loading_its_first_page_loads_the_address_it_was_last_sent_to() {
         let world = World::new(1);
-        let duplicate = |tab: &TabId| {
-            let made = world.app.dispatch_action(Action::DuplicateTab {
-                tab: tab.clone(),
-                background: false,
-            });
-            world.pump();
-            let copy = made.expect("duplicated").tab.expect("a copy");
-            let page = world.app.engine_tab(&copy).expect("the copy has a page");
-            let origin = world.app.bridge.lock().runtime(&copy).page_origin;
-            (world.engine.tab_info(page).unwrap().committed_url, origin)
-        };
         let page = world.engine_tab(&world.front);
         world.engine.start_over_unloaded(page, "");
-        let (address, origin) = duplicate(&world.front);
+        let (address, origin) = duplicate(&world, &world.front);
         assert_eq!(address, "https://front.example/");
-        assert!(origin != crate::coordinator::PageOrigin::EngineCopy);
-        let (address, origin) = duplicate(&world.hidden[0]);
-        assert_eq!(address, "https://hidden-0.example/");
-        assert!(origin == crate::coordinator::PageOrigin::EngineCopy);
+        assert_eq!(origin, crate::coordinator::PageOrigin::OwnLoad);
+
+        world.app.dispatch_quietly(Action::Navigate {
+            tab: world.front.clone(),
+            input: "https://second.example/".into(),
+        });
+        world.engine.start_over_unloaded(page, "");
+        let state = world.app.store().snapshot();
+        assert_eq!(state.tabs[&world.front].url, "https://front.example/");
+        let (address, _) = duplicate(&world, &world.front);
+        assert_eq!(address, "https://second.example/", "not the first address");
+    }
+
+    #[test]
+    fn a_loaded_tab_and_a_blank_tab_are_copied_by_the_engine() {
+        let world = World::new(1);
+        let copied = crate::coordinator::PageOrigin::EngineCopy;
+        assert_eq!(
+            duplicate(&world, &world.hidden[0]),
+            ("https://hidden-0.example/".to_owned(), copied)
+        );
+        let blank = world
+            .app
+            .dispatch_action(Action::NewTab {
+                window: world.app.store().snapshot().window_order[0].clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some(ardia_state::tabs::BLANK_ADDRESS.into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .expect("opened")
+            .tab
+            .expect("a blank tab");
+        world.pump();
+        assert_eq!(
+            duplicate(&world, &blank),
+            (ardia_state::tabs::BLANK_ADDRESS.to_owned(), copied)
+        );
     }
 
     #[test]
