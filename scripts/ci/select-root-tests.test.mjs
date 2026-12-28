@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -485,6 +485,16 @@ test("a pull request runs the scans that list folders or search text, and leaves
   for (const file of ["crates/ardia-ui/src/lib.rs", "crates/ardia-app/Cargo.toml", "third_party/gpui/gpui/src/window.rs", "apps/iphone/App/New.swift", "apps/android/app/src/main/New.kt"]) {
     assert.deepEqual(scans.filter(picksFor(file, () => "")), [], file);
   }
+  const sparkle = "scripts/release/sparkle-key.test.mjs";
+  const tool = ["sign", "update"].join("_");
+  const [, spec] = readFileSync(sparkle, "utf8").match(/"--", "\.", ([^\]]+)\]/);
+  const leftOut = [...spec.matchAll(/":!\*(\.\w+)"/g)].map(([, extension]) => extension);
+  assert.ok(leftOut.includes(".md") && leftOut.includes(".mp4"));
+  const files = (extensions) => extensions.map((extension) => `apps/dashboard/src/new${extension}`);
+  assert.deepEqual(files([...leftOut, ".pdf", ".zip", ".jpeg", ".woff2", ".ts"]).filter((file) => picksFor(file, () => tool)(sparkle)), files([".pdf", ".zip", ".jpeg", ".woff2", ".ts"]), "the selector leaves out only the kinds of file the Sparkle scan does");
+  for (const [text, picked] of [[`${"x".repeat(7999)}\0${tool}`, false], [`${"x".repeat(8000)}\0${tool}`, true]]) {
+    assert.equal(picksFor("apps/dashboard/src/new.pdf", () => text)(sparkle), picked, "git grep -I calls a file binary when its first 8000 bytes hold a NUL");
+  }
   const python = "scripts/engine/fetch-ci-engine.test.mjs";
   assert.ok(!picksFor("scripts/agent/new", () => "#!/usr/bin/env node\n")(python) && !picksFor("scripts/linux/new.mjs", () => "")(python) && !picksFor("third_party/gpui/new.py")(python));
   assert.ok(picksFor("scripts/agent/new", () => "#!/usr/bin/env python3\n")(python) && picksFor("scripts/agent/new", () => null)(python));
@@ -513,6 +523,7 @@ test("the plan counts the tests picked by a changed file's text though its check
     git(full, "checkout", "-q", "-B", "topic", "base");
     for (const [path, text] of Object.entries(changed)) {
       if (text === null) rmSync(join(full, path));
+      else if (text.target) symlinkSync(text.target, join(full, path));
       else write(path, text);
     }
     git(full, "add", "-A");
@@ -550,6 +561,8 @@ test("the plan counts the tests picked by a changed file's text though its check
   assert.deepEqual([plain.plan, plain.planInFull, plain.ran], [planned(0, [1]), planned(0, [1]), []]);
   const deleted = plans({ "infra/docs/gone": null, "infra/docs/new": "#!/bin/sh\n" });
   assert.deepEqual([deleted.plan, deleted.planInFull, deleted.ran], [planned(1, [1]), planned(1, [1]), [python]]);
+  const linked = plans({ "infra/docs/new": { target: "gone" } });
+  assert.deepEqual([linked.plan, linked.planInFull, linked.ran], [planned(3, [1, 2]), planned(1, [1]), [python]], "a link counts as unreadable, never as the path it holds");
   const offline = plans({ "scripts/windows/new.ps1": "Get-Date\n" }, { offline: true });
   assert.deepEqual([offline.plan, offline.planInFull], [planned(3, [1]), planned(0, [1])], "a file that can't be read counts as one its scans may fail on");
 });

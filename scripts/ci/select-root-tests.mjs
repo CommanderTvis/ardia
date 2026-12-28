@@ -189,7 +189,7 @@ const SCANNED_TEXT = new Map([
   ["scripts/agent/run.test.mjs", [/^(?:scripts|infra|engine|packages|\.agents\/skills)\//, /gh auth (?:status)/]],
   ["scripts/ci/metal-toolchain.test.mjs", [/^(?:\.github|scripts)\//, /-downloadComponent (?:MetalToolchain)/]],
   ["scripts/lib/cargo-path.test.mjs", [/^(?:scripts|(?:apps|packages)\/[^/]+\/scripts)\/(?!.*\.test\.(?:[cm]?[jt]s|ps1)$)/s, /\.cargo\}?[\\/]bin|rustup(?:\.sh)?"?\s+target\s+add\b/i]],
-  ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.(?:md|mp4|mov|wav|mp3|m4a|png|jpe?g|webp|avif|gif|icns|ico|pdf|zip|woff2?|ttf|otf)$)/s, /generate_(?:keys|appcast)|sign_(?:update)/]],
+  ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.(?:md|mp4|wav|png|jpg)$)/s, /generate_(?:keys|appcast)|sign_(?:update)/, { skipsBinary: true }]],
 ]);
 const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|packages|scripts\/windows\/engine)\/|^spec\/privacy\.md$|^apps\/browser\/official-plugins\.json$/;
 const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/linux/runtime_files.py", "scripts/linux/elf_fixture.py"]);
@@ -232,28 +232,31 @@ const mayRunPython = (file) => !file.startsWith("third_party/") && PYTHON_SCRIPT
 const runsPython = (file, textOf) => mayRunPython(file) && (file.endsWith(".py") || /^#!.*python/.test(textOf(file) ?? "#!python"));
 const pickedByText = (file) => (mayRunPython(file) && !file.endsWith(".py")) || [...SCANNED_TEXT.values()].some(([paths]) => paths.test(file));
 
+const isBinary = (text) => Buffer.from(text).subarray(0, 8000).includes(0);
+
 export function changedTexts(changedFiles) {
-  const git = (args, options = {}) => spawnSync("git", args, {
-    encoding: "utf8", maxBuffer: 1 << 28, ...options, env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
-  });
-  const absent = new Set((changedFiles ?? []).filter((file) => pickedByText(file) && textOnDisk(file) === null));
-  if (!absent.size) return textOnDisk;
-  const tree = git(["ls-tree", "-r", "-z", "--full-tree", "HEAD"]);
-  const blobs = new Map((tree.stdout ?? "").split("\0").flatMap((entry) => {
-    const [, blob, file] = entry.match(/^\d+ blob ([0-9a-f]+)\t(.*)$/s) ?? [];
-    return absent.has(file) ? [[file, blob]] : [];
-  }));
-  const known = git(["cat-file", "--batch-check"], { input: [...blobs.values(), ""].join("\n") }).stdout ?? "";
-  const missing = [...known.matchAll(/^([0-9a-f]+) missing$/gm)].map(([, blob]) => blob);
-  if (missing.length) {
-    git(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin"], { input: `${missing.join("\n")}\n`, timeout: 45_000 });
+  const texts = new Map((changedFiles ?? []).filter(pickedByText).map((file) => [file, textOnDisk(file)]));
+  const absent = [...texts.keys()].filter((file) => texts.get(file) === null);
+  if (absent.length) {
+    const git = (args, options = {}) => spawnSync("git", args, {
+      encoding: "utf8", maxBuffer: 1 << 28, ...options, env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+    });
+    const tree = git(["ls-tree", "-r", "-z", "--full-tree", "HEAD"]);
+    const listed = new Map([...(tree.stdout ?? "").matchAll(/(\d+) blob ([0-9a-f]+)\t([^\0]+)\0/g)].map(([, mode, blob, file]) => [file, { mode, blob }]));
+    const inHead = absent.filter((file) => tree.status !== 0 || listed.has(file));
+    for (const file of inHead) texts.set(file, undefined);
+    const readable = inHead.filter((file) => listed.has(file) && listed.get(file).mode !== "120000").map((file) => [file, listed.get(file).blob]);
+    const known = git(["cat-file", "--batch-check"], { input: readable.map(([, blob]) => `${blob}\n`).join("") }).stdout ?? "";
+    const missing = [...known.matchAll(/^([0-9a-f]+) missing$/gm)].map(([, blob]) => blob);
+    if (missing.length) {
+      git(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-filter", "--stdin", "origin"], { input: `${missing.join("\n")}\n`, timeout: 45_000 });
+    }
+    for (const [file, blob] of readable) {
+      const { status, stdout } = git(["cat-file", "blob", blob]);
+      if (status === 0) texts.set(file, stdout);
+    }
   }
-  return (file) => {
-    const text = textOnDisk(file);
-    if (text !== null || (tree.status === 0 && !blobs.has(file))) return text;
-    const { status, stdout } = git(["cat-file", "blob", blobs.get(file) ?? `HEAD:${file}`]);
-    return status === 0 ? stdout : undefined;
-  };
+  return (file) => (texts.has(file) ? texts.get(file) : textOnDisk(file));
 }
 
 export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles, textOf = textOnDisk }) {
@@ -282,10 +285,10 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles, textOf 
     if (END_GROUP_SCAN_PATTERN.test(file)) selected.add("scripts/lib/end-group.test.mjs");
     if (runsPython(file, textOf)) selected.add("scripts/engine/fetch-ci-engine.test.mjs");
     for (const [testFile, paths] of SCANNED_PATHS) if (paths.test(file)) selected.add(testFile);
-    for (const [testFile, [paths, text]] of SCANNED_TEXT) {
+    for (const [testFile, [paths, text, { skipsBinary = false } = {}]] of SCANNED_TEXT) {
       if (!paths.test(file)) continue;
       const found = textOf(file);
-      if (found === undefined || text.test(found ?? "")) selected.add(testFile);
+      if (found === undefined || (text.test(found ?? "") && !(skipsBinary && isBinary(found)))) selected.add(testFile);
     }
     if (TEST_FILE_PATTERN.test(file)) {
       selected.add("scripts/ci/parity-tests.test.mjs");
