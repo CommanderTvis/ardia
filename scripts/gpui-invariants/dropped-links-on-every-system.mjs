@@ -26,3 +26,28 @@ test("X11 never deletes the marker of a drag that comes in pieces, because that 
     assert.ok(wakesASender(code.slice(0, at) + code.slice(at).replace(from, to)), String(from));
   }
 });
+
+const linux = "third_party/gpui/gpui_linux/src/linux";
+
+const matchesItsDrag = (code) => {
+  const answers = ["XdndLeave", "XdndPosition", "XdndDrop"].map((kind) => code.split(`event.type_ == state.atoms.${kind} {`)[1]?.split("} else if ")[0].split("Event::SelectionNotify")[0] ?? "");
+  return answers.every((body) => /Xdnd::of\(&mut state\.xdnd_state, atom, event\.window\)\?/.test(body) && !/xdnd_state\s*\.\s*(?:as_mut|take)\(/.test(body));
+};
+
+test("X11 moves, drops and leaves count only for the drag that sent them (#18950)", () => {
+  const code = production(read(`${linux}/x11/client.rs`));
+  assert.equal(matchesItsDrag(code), true);
+  const [from, at] = ["Xdnd::of(&mut state.xdnd_state, atom, event.window)?.drop_here(", code.indexOf("state.atoms.XdndDrop {")];
+  assert.ok(at > 0 && code.includes(from));
+  assert.equal(matchesItsDrag(code.replace(from, "state.xdnd_state.as_mut()?.drop_here(")), false);
+});
+
+test("each kind of data has an X11 property of its own, and a Wayland drag has one deadline for all of them (#18950)", () => {
+  const code = production(read(`${linux}/x11/client.rs`));
+  const properties = [...(code.match(/fn xdnd_property\([\s\S]*?\n\}/)?.[0] ?? "").matchAll(/=> atoms\.(\w+)/g)].map(([, name]) => name);
+  assert.equal(properties.length, 3);
+  assert.equal(new Set(properties).size, properties.length, "a sender that was refused can't write into the next request");
+  const drag = production(read(`${linux}/wayland/client.rs`));
+  assert.match(drag, /let until = Instant::now\(\) \+ PIPE_READ_TIMEOUT;\s*while still_here\(\)/);
+  assert.match(drag, /read_fd_up_to\(\s*fd,\s*gpui::ExternalItems::MAX_BYTES,\s*until,?\s*\)/);
+});

@@ -45,6 +45,12 @@ impl Xdnd {
         }
     }
 
+    pub(super) fn of(state: &mut Option<Self>, source: u32, window: u32) -> Option<&mut Self> {
+        state
+            .as_mut()
+            .filter(|drag| drag.source == source && drag.window == window)
+    }
+
     pub(super) fn moved(&mut self, time: u32) {
         self.time = time;
     }
@@ -105,17 +111,19 @@ mod tests {
         Moves,
         Replies,
         RepliesToAnEarlierDrag,
+        AnEarlierDragMovesDropsAndLeaves,
         CantAskNext,
         Drops,
         Leaves,
     }
 
-    const STEPS: [Step; 8] = [
+    const STEPS: [Step; 9] = [
         Step::Enters,
         Step::EntersAnotherWindowWithNothing,
         Step::Moves,
         Step::Replies,
         Step::RepliesToAnEarlierDrag,
+        Step::AnEarlierDragMovesDropsAndLeaves,
         Step::CantAskNext,
         Step::Drops,
         Step::Leaves,
@@ -204,9 +212,29 @@ mod tests {
             }
         }
 
-        fn take(&mut self, step: Step, order: &[Step]) {
+        fn message(&mut self, drag: usize, step: Step, order: &[Step]) {
             self.clock += 1;
-            let time = self.clock;
+            let (source, window) = (drag as u32 + 1, self.drags[drag].window);
+            let Some(xdnd) = Xdnd::of(&mut self.xdnd, source, window) else {
+                return;
+            };
+            assert_eq!(xdnd.source, source, "{order:?}: a message of another drag");
+            match step {
+                Step::Moves => xdnd.moved(self.clock),
+                Step::Drops if xdnd.dropped => return,
+                Step::Drops => {
+                    xdnd.drop_here(self.clock);
+                    self.drags[drag].dropped = true;
+                }
+                _ => {
+                    self.xdnd = None;
+                    return;
+                }
+            }
+            self.go_on(order);
+        }
+
+        fn take(&mut self, step: Step, order: &[Step]) {
             match step {
                 Step::Enters => self.enter(1, true),
                 Step::EntersAnotherWindowWithNothing => self.enter(2, false),
@@ -223,24 +251,17 @@ mod tests {
                         self.reply(at, order);
                     }
                 }
-                Step::Moves => {
-                    if let Some(xdnd) = &mut self.xdnd {
-                        xdnd.moved(time);
-                        self.go_on(order);
+                Step::AnEarlierDragMovesDropsAndLeaves => {
+                    if self.drags.len() > 1 {
+                        for step in [Step::Moves, Step::Drops, Step::Leaves] {
+                            self.message(self.now() - 1, step, order);
+                        }
                     }
                 }
-                Step::Drops => {
-                    if let Some(xdnd) = &mut self.xdnd
-                        && !xdnd.dropped
-                    {
-                        xdnd.drop_here(time);
-                        let current = self.now();
-                        self.drags[current].dropped = true;
-                        self.go_on(order);
+                Step::Moves | Step::Drops | Step::Leaves => {
+                    if !self.drags.is_empty() {
+                        self.message(self.now(), step, order);
                     }
-                }
-                Step::Leaves => {
-                    self.xdnd = None;
                 }
             }
         }
@@ -290,6 +311,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_message_counts_only_for_the_drag_of_its_source_and_window() {
+        let mut state = Some(Xdnd::new(9, 1, &["text/uri-list"]));
+        assert!(Xdnd::of(&mut state, 8, 1).is_none());
+        assert!(Xdnd::of(&mut state, 9, 2).is_none());
+        assert!(Xdnd::of(&mut state, 9, 1).is_some());
+        assert!(Xdnd::of(&mut None, 9, 1).is_none());
     }
 
     #[test]

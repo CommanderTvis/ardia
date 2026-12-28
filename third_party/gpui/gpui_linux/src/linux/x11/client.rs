@@ -1345,7 +1345,8 @@ impl X11Client {
                         .collect();
                     state.xdnd_state = Some(Xdnd::new(atom, event.window, &offered));
                 } else if event.type_ == state.atoms.XdndLeave {
-                    let position = state.xdnd_state.take()?.position;
+                    let position = Xdnd::of(&mut state.xdnd_state, atom, event.window)?.position;
+                    state.xdnd_state = None;
                     drop(state);
                     window
                         .handle_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
@@ -1363,7 +1364,7 @@ impl X11Client {
                         ),
                     );
                     let scale = state.scale_factor;
-                    let xdnd = state.xdnd_state.as_mut()?;
+                    let xdnd = Xdnd::of(&mut state.xdnd_state, atom, event.window)?;
                     xdnd.moved(arg3);
                     if let Ok(pos) = translated
                         && pos.same_screen
@@ -1379,7 +1380,7 @@ impl X11Client {
                     let taken = window.takes_file_drop(FileDropEvent::Pending { position });
                     self.answer_xdnd(taken, true);
                 } else if event.type_ == state.atoms.XdndDrop {
-                    state.xdnd_state.as_mut()?.drop_here(arg2);
+                    Xdnd::of(&mut state.xdnd_state, atom, event.window)?.drop_here(arg2);
                     let settled = xdnd_go_on(&mut state);
                     drop(state);
                     self.settle_xdnd(&window, settled);
@@ -3092,10 +3093,10 @@ fn xdnd_go_on(state: &mut X11ClientState) -> Option<Settled> {
 }
 
 fn xdnd_property(kind: &str, atoms: &XcbAtoms) -> u32 {
-    if external_drop::LINK_TYPES.contains(&kind) {
-        atoms.XDND_DATA
-    } else {
-        atoms.XDND_TEXT
+    match kind {
+        external_drop::URI_LIST => atoms.XDND_DATA,
+        external_drop::MOZ_URL => atoms.XDND_LINK,
+        _ => atoms.XDND_TEXT,
     }
 }
 
