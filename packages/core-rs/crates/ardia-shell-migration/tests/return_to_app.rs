@@ -54,7 +54,6 @@ struct Case {
     _scratch: Scratch,
     sealer: FakeDpapi,
     layout: Layout,
-    source: PathBuf,
     target: PathBuf,
     key: String,
 }
@@ -86,7 +85,6 @@ fn case(name: &str, older: bool) -> Case {
         _scratch: scratch,
         sealer,
         layout,
-        source,
         target,
         key,
     }
@@ -165,6 +163,10 @@ fn a_stop_at_any_step_loses_nothing_and_the_next_start_finishes() {
                 "stop {at}"
             );
             assert_eq!(key_of(&case.target), json!(case.key), "stop {at}");
+            assert_eq!(
+                finished.counts.key_shared, 0,
+                "stop {at} was taken for the app's own data"
+            );
             if older {
                 let has = |folder, text| {
                     kept(&case)
