@@ -52,6 +52,7 @@ public struct BrowserKeyCommands {
 
   public func perform(_ command: BrowserKeyCommand) {
     guard isEnabled(command) else { return }
+    app.personActed()
     switch command {
     case .newTab: openSearch(incognito: false)
     case .newIncognitoTab: openSearch(incognito: true)
@@ -93,7 +94,7 @@ public struct BrowserKeyCommands {
       return
     }
     let anchor: SearchAnchorID? = app.searchAnchors[.address] == nil ? nil : .address
-    app.send(.openSearch(SearchSession(anchor: anchor, query: tab.url, incognito: tab.isPrivate)))
+    app.editAddress(tab.url, from: anchor, incognito: tab.isPrivate)
   }
 
   private func reopen() {
