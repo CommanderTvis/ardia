@@ -256,6 +256,7 @@ pub(super) fn decide_navigation(
             web: Weak::from_retained(&web.retain()),
             preferences: preferences.retain(),
             profile,
+            loads: !steps && !moves_within_page(&url, current.as_deref()),
             url,
             current,
             owner,
@@ -277,6 +278,7 @@ struct PageDecision {
     url: String,
     current: Option<String>,
     owner: Option<crate::site_gate::Owner>,
+    loads: bool,
     step: Option<Retained<WKNavigation>>,
 }
 
@@ -296,6 +298,7 @@ fn settle_page_decision(
             url,
             current,
             owner,
+            loads,
             step,
             ..
         } = decision;
@@ -305,6 +308,9 @@ fn settle_page_decision(
         let shown = web.clone();
         let decided: Box<dyn FnOnce()> = Box::new(move || {
             let proceed: crate::site_gate::Proceed = Box::new(move || {
+                if loads && let Some(delegate) = page_delegate(&shown) {
+                    delegate.track_stop(StoppedLoad::allowed);
+                }
                 answer.give(WKNavigationActionPolicy::Allow);
                 note_allowed(&shown, step.as_deref());
             });

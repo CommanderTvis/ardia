@@ -44,6 +44,8 @@ pub(super) fn note_allowed(web: &WKWebView, asked: Option<&WKNavigation>) {
 }
 
 pub(super) fn note_started(delegate: &PageDelegate, navigation: Option<&WKNavigation>) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    test_waits::note_event("started".to_owned());
     let mut lost_step = delegate.ivars().lost_step.borrow_mut();
     lost_step.started(|asked| is(asked, navigation));
 }
@@ -104,6 +106,7 @@ pub mod test_waits {
     #[derive(Default)]
     struct Waits {
         seen: Vec<f64>,
+        events: Vec<String>,
         held: Option<Vec<crate::counted::Counted<Look>>>,
     }
 
@@ -122,6 +125,18 @@ pub mod test_waits {
                 None => Some(look),
             }
         })
+    }
+
+    pub(in super::super) fn note_event(event: String) {
+        WAITS.with_borrow_mut(|waits| waits.events.push(event));
+    }
+
+    pub fn take_load_events_for_test() -> Vec<String> {
+        WAITS.with_borrow_mut(|waits| std::mem::take(&mut waits.events))
+    }
+
+    pub fn load_started_for_test() -> bool {
+        WAITS.with_borrow(|waits| waits.events.iter().any(|event| event == "started"))
     }
 
     pub fn forget_lost_step_waits_for_test() {
