@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import { STUCK } from "../lib/stuck.mjs";
 import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
@@ -91,7 +92,7 @@ function run({ env = {}, toml = PINNED_TOML, withRustup = true, installed = fals
     const result = spawnSync("bash", [SCRIPT], {
       cwd: work,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: STUCK,
       env: {
         PATH: `${bin}:/usr/bin:/bin`,
         HOME: home,
@@ -285,7 +286,7 @@ test("the toolchain cache key names the runner, the pinned channel and the targe
 
 test("GPUI Windows starts retried rustup alongside Cargo without a serial toolchain cache", () => {
   const workflow = readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8");
-  assert.match(workflow, /cache_prefix: gpui-windows-v4\s+cache_toolchain: "false"/);
+  assert.match(workflow, /cache_prefix: gpui-windows-v5\s+cache_toolchain: "false"/);
   const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/windows.yml"), "utf8"));
   for (const cpu of ["x64", "arm64"]) {
     const rust = jobs[`gpui-${cpu}-build`].steps.find((step) => step.uses === "./.github/actions/rust-env");
@@ -325,14 +326,14 @@ test("the Windows launch step releases its pipes before rustup can finish and pu
   writeFileSync(status, "stale");
   writeExecutable(join(dir, "rustup"), `#!/bin/bash
 until [ -f release ]; do
-  (( SECONDS < 10 )) || exit 99
+  [ -d "$RUNNER_TEMP" ] || exit 99
   sleep 0.05
 done
 echo "worker released" >&2
 exit 42
 `);
   const options = {
-    cwd: dir, encoding: "utf8", timeout: 5000,
+    cwd: dir, encoding: "utf8", timeout: STUCK,
     env: {
       PATH: `${dir}:/usr/bin:/bin`, HOME: dir, RUNNER_OS: "Windows", RUNNER_TEMP: dir,
       GITHUB_ACTION_PATH: join(REPO, ".github/actions/rust-env"), RUST_TOOLCHAIN_RETRY_DELAYS: "",
@@ -360,7 +361,7 @@ test("rust-env skips waiting on a background worker when rustup-key already veri
   const wait = spawnSync("bash", ["--norc", "-c", runBlock(step(/name: Rust toolchain\n/).text)], {
     cwd: dir,
     encoding: "utf8",
-    timeout: 5000,
+    timeout: STUCK,
     env: {
       PATH: `${bin}:/usr/bin:/bin`,
       HOME: dir,
@@ -502,7 +503,7 @@ function runHelper(args, { withRustup = true, env = {}, fails = {} } = {}) {
     writeFileSync(githubPath, "");
     const result = spawnSync("bash", [HELPER, ...args], {
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: STUCK,
       env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, RUNNER_TEMP: dir, FAKE_STATE: state, GITHUB_PATH: githubPath, ...env },
     });
     const calls = existsSync(join(state, "calls")) ? readFileSync(join(state, "calls"), "utf8").trim().split("\n").filter(Boolean) : [];
@@ -567,8 +568,6 @@ test("GitHub-hosted main keys rotate at UTC window boundaries and default to dai
     const action = YAML.parse(ACTION);
     assert.equal(action.inputs.cache_window_hours.default, "");
     assert.equal(action.runs.steps.find((step) => step.id === "key").env.CACHE_WINDOW_HOURS, "${{ inputs.cache_window_hours }}");
-    const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8"));
-    const lint = jobs["macos-lint"].steps.find((step) => step.id === "env").with;
     writeFileSync(join(dir, "date"), `#!/bin/bash
 [ "$*" = "-u +%Y%m%d%H" ] || exit 2
 echo "$STAMP"
@@ -579,7 +578,7 @@ echo "$STAMP"
     for (const [stamp, bucket] of [["2026121908", "08"], ["2026121909", "08"], ["2026121910", "10"], ["2026121923", "22"], ["2026122000", "00"]]) {
       const daily = "main-deadbeef-" + stamp.slice(0, 8);
       assert.equal(scope(stamp), daily);
-      assert.equal(scope(stamp, lint.cache_window_hours, "github-hosted", lint.components), daily + "-" + bucket);
+      assert.equal(scope(stamp, "2", "github-hosted", "clippy"), daily + "-" + bucket);
       assert.equal(scope(stamp, "2", "self-hosted"), daily + "-" + bucket);
     }
     for (const environment of ["github-hosted", "self-hosted"]) {
@@ -592,7 +591,7 @@ echo "$STAMP"
   }
 });
 
-test("rust-env rotates Blacksmith and GitHub-hosted Clippy main keys with the Rust workspace", () => {
+test("rust-env rotates default Blacksmith main keys with the Rust workspace and honors UTC windows for hosted Clippy", () => {
   const dir = mkdtempSync(join(tmpdir(), "rust-env-scope-"));
   try {
     const git = (...args) => {
@@ -618,9 +617,12 @@ test("rust-env rotates Blacksmith and GitHub-hosted Clippy main keys with the Ru
     git("add", "rust-toolchain.toml", "Cargo.toml", "crates/demo/lib.rs", "apps/site/index.html");
     git("commit", "-qm", "initial");
 
-    const clippyScopes = () => ["clippy", "clippy rustfmt"].map((COMPONENTS) => mainScopeOutputs(dir, {
+    const clippyWindowed = ["clippy", "clippy rustfmt"].map((COMPONENTS) => mainScopeOutputs(dir, {
       RUNNER_ENVIRONMENT: "github-hosted", COMPONENTS, CACHE_WINDOW_HOURS: "2",
     }).main_scope);
+    for (const scope of clippyWindowed) assert.match(scope, /^main-deadbeef-\d{8}-\d{2}$/, "explicit cache_window_hours wins over clippy inside a git repo");
+    const clippyDaily = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "github-hosted", COMPONENTS: "rustfmt clippy" });
+    assert.match(clippyDaily.main_scope, /^main-deadbeef-\d{8}$/, "github-hosted clippy defaults to daily UTC window");
     const windowedSelfHosted = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted", CACHE_WINDOW_HOURS: "2" });
     assert.match(windowedSelfHosted.main_scope, /^main-deadbeef-\d{8}-\d{2}$/, "explicit cache_window_hours throttles Blacksmith inside a git repo");
     const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8"));
@@ -630,7 +632,6 @@ test("rust-env rotates Blacksmith and GitHub-hosted Clippy main keys with the Ru
       CACHE_WINDOW_HOURS: native.cache_window_hours ?? YAML.parse(ACTION).inputs.cache_window_hours.default,
     });
     const first = nativeScope();
-    assert.deepEqual(clippyScopes(), [first.main_scope, first.main_scope]);
     assert.match(first.main_scope, /^main-deadbeef-[0-9a-f]{12}$/, "Blacksmith hashes git tree/blob OIDs into a 12-char hex suffix");
     const ghInRepo = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "github-hosted" });
     assert.match(ghInRepo.main_scope, /^main-deadbeef-\d{8}$/, "github-hosted still uses daily scope in a git repo");
@@ -644,7 +645,6 @@ test("rust-env rotates Blacksmith and GitHub-hosted Clippy main keys with the Ru
     git("sparse-checkout", "init", "--cone");
     git("sparse-checkout", "set", "crates");
     const sparse = nativeScope();
-    assert.deepEqual(clippyScopes(), [first.main_scope, first.main_scope]);
     assert.equal(sparse.main_scope, first.main_scope, "sparse checkouts resolve the same HEAD:<path> OIDs");
 
     writeFileSync(join(dir, "crates/demo/lib.rs"), "pub fn b() {}\n");
@@ -652,8 +652,6 @@ test("rust-env rotates Blacksmith and GitHub-hosted Clippy main keys with the Ru
     git("commit", "-qm", "crate change");
     const afterCrate = nativeScope();
     assert.match(afterCrate.main_scope, /^main-deadbeef-[0-9a-f]{12}$/);
-    assert.deepEqual(clippyScopes(), [afterCrate.main_scope, afterCrate.main_scope]);
-    assert.equal(YAML.parse(ACTION).runs.steps.find((step) => step.id === "key").env.COMPONENTS, "${{ inputs.components }}");
     assert.notEqual(afterCrate.main_scope, first.main_scope, "a crate change immediately rotates Blacksmith main_scope");
   } finally {
     rmSync(dir, { recursive: true, force: true });

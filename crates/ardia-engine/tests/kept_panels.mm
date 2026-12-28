@@ -32,11 +32,21 @@ static bool Until(bool (^ready)()) {
   return ready();
 }
 
-static NSWindow *Window(NSString *title) {
-  NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(120, 160, 700, 500)
-                                                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
-                                                   backing:NSBackingStoreBuffered
-                                                     defer:NO];
+@interface KeptPanelsWindow : NSWindow
+@property(nonatomic) BOOL elsewhere;
+@end
+
+@implementation KeptPanelsWindow
+- (BOOL)isOnActiveSpace {
+  return !self.elsewhere;
+}
+@end
+
+static KeptPanelsWindow *Window(NSString *title) {
+  KeptPanelsWindow *window = [[KeptPanelsWindow alloc] initWithContentRect:NSMakeRect(120, 160, 700, 500)
+                                                                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                                                   backing:NSBackingStoreBuffered
+                                                                     defer:NO];
   window.releasedWhenClosed = NO;
   window.title = title;
   [window orderFront:nil];
@@ -214,6 +224,19 @@ static void ASavePanelStandsAloneWithoutAWindow() {
   CHECK([asked.answers isEqual:@[ @(NSModalResponseCancel) ]]);
 }
 
+static void ASavePanelStandsAloneWhileItsOtherWindowIsOnAnotherSpace() {
+  KeptPanelsWindow *home = Window(@"home"), *popup = Window(@"popup");
+  home.elsewhere = YES;
+  Asked asked = Ask([NSSavePanel savePanel], popup);
+  [popup close];
+  CHECK(Until(^{ return Alone(asked.panel) != nil; }));
+  CHECK(!home.attachedSheet);
+  [Alone(asked.panel) cancel:nil];
+  CHECK(Until(^{ return asked.answers.count == 1; }));
+  CHECK([asked.answers isEqual:@[ @(NSModalResponseCancel) ]]);
+  [home close];
+}
+
 static NSWindow *PrivateWindow(NSString *title, int session) {
   NSWindow *window = Window(title);
   [gPrivate setObject:@(session) forKey:window];
@@ -367,36 +390,65 @@ static void NothingAsksAgainWhileQuitting() {
 }
 
 int main(int argc, char **argv) {
+  struct Case {
+    const char *name;
+    void (*run)();
+  };
+  const Case cases[] = {
+      {"answered-once", AnAnswerPassesThroughOnce},
+      {"window-closes", ASavePanelAsksAgainWhenItsWindowCloses},
+      {"window-ordered-out", ASavePanelAsksAgainWhenItsWindowIsOrderedOut},
+      {"late-answer", ALateAnswerFromTheLostPanelWins},
+      {"behind-other-sheets", ASavePanelBehindOtherSheetsShowsInItsTurn},
+      {"minimised", AMinimisedWindowKeepsItsSavePanel},
+      {"alone", ASavePanelStandsAloneWithoutAWindow},
+      {"other-space", ASavePanelStandsAloneWhileItsOtherWindowIsOnAnotherSpace},
+      {"private-same-session", APrivatePanelReopensInItsOwnSession},
+      {"private-last-window", APrivatePanelEndsWithItsLastWindow},
+      {"private-alone", APrivatePanelStandsAloneOnlyWhileItsSessionHasAWindow},
+      {"private-alone-ends", ALonePrivatePanelLeavesWithItsSession},
+      {"normal-not-on-private", ANormalPanelNeverReopensOnAPrivateWindow},
+      {"unknown-session", APanelOfAnUnknownSessionDoesNotReopen},
+      {"open-panel", AnOpenPanelIsCancelledWithItsPage},
+      {"format-menu", TheFormatMenuStillWorksAfterThePanelMoves},
+      {"quitting", NothingAsksAgainWhileQuitting},
+  };
+  if (argc == 2 && !strcmp(argv[1], "--list")) {
+    for (const Case &one : cases) printf("%s\n", one.name);
+    return 0;
+  }
+  if (argc > 1) {
+    for (int i = 1; i < argc; ++i) {
+      bool known = false;
+      for (const Case &one : cases) {
+        if (!strcmp(argv[i], one.name)) {
+          known = true;
+          break;
+        }
+      }
+      if (!known) {
+        fprintf(stderr, "unknown kept_panels case: %s\n", argv[i]);
+        return 2;
+      }
+    }
+  }
   @autoreleasepool {
     gFolder = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     CHECK([NSFileManager.defaultManager createDirectoryAtPath:gFolder withIntermediateDirectories:YES attributes:nil error:nil]);
     gPrivate = [NSMapTable strongToStrongObjectsMapTable];
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-    struct Case {
-      const char *name;
-      void (*run)();
-    };
-    const Case cases[] = {
-        {"answered-once", AnAnswerPassesThroughOnce},
-        {"window-closes", ASavePanelAsksAgainWhenItsWindowCloses},
-        {"window-ordered-out", ASavePanelAsksAgainWhenItsWindowIsOrderedOut},
-        {"late-answer", ALateAnswerFromTheLostPanelWins},
-        {"behind-other-sheets", ASavePanelBehindOtherSheetsShowsInItsTurn},
-        {"minimised", AMinimisedWindowKeepsItsSavePanel},
-        {"alone", ASavePanelStandsAloneWithoutAWindow},
-        {"private-same-session", APrivatePanelReopensInItsOwnSession},
-        {"private-last-window", APrivatePanelEndsWithItsLastWindow},
-        {"private-alone", APrivatePanelStandsAloneOnlyWhileItsSessionHasAWindow},
-        {"private-alone-ends", ALonePrivatePanelLeavesWithItsSession},
-        {"normal-not-on-private", ANormalPanelNeverReopensOnAPrivateWindow},
-        {"unknown-session", APanelOfAnUnknownSessionDoesNotReopen},
-        {"open-panel", AnOpenPanelIsCancelledWithItsPage},
-        {"format-menu", TheFormatMenuStillWorksAfterThePanelMoves},
-        {"quitting", NothingAsksAgainWhileQuitting},
-    };
     for (const Case &one : cases) {
-      if (argc > 1 && strcmp(argv[1], one.name)) continue;
+      if (argc > 1) {
+        bool selected = false;
+        for (int i = 1; i < argc; ++i) {
+          if (!strcmp(argv[i], one.name)) {
+            selected = true;
+            break;
+          }
+        }
+        if (!selected) continue;
+      }
       one.run();
       for (NSWindow *window in NSApp.windows) [window orderOut:nil];
       fprintf(stderr, "ok %s\n", one.name);

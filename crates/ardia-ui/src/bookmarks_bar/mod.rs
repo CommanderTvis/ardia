@@ -31,7 +31,7 @@ use gpui::{
 use self::drag_aim::{clear_covered_spot, track_bar};
 pub use self::fit::bar_height;
 use self::fit::{Spot, ZoneItem};
-use crate::content::toolbar::{ToolbarInk, ink};
+use crate::content::toolbar::{ToolbarInk, ink, top_band};
 use crate::host::{HostCommand, NativeMenuItem, UiHost, UtilityWindowKind};
 use crate::look::Palette;
 use crate::msg::{Emit, Msg};
@@ -44,6 +44,7 @@ use crate::primitives::presence::Presences;
 use crate::primitives::tokens::space;
 use crate::window::chrome::{Chrome, TabDrag};
 use crate::window::layout::{ChromeLayout, Rect};
+use crate::window::outside_drop::{OutsideDrop, has_web_link, web_links};
 
 pub const MANY_LINKS: usize = 15;
 pub const FOLDER_MANY: &str = "This folder has a lot of bookmarks.";
@@ -335,6 +336,15 @@ pub fn holds_keyboard(window: &WindowId, cx: &App) -> bool {
         .is_some_and(|ui| ui.read(cx).holds_keyboard())
 }
 
+pub fn menu_open_over(window: &WindowId, active: Option<&TabId>, cx: &App) -> bool {
+    cx.try_global::<BarWindows>()
+        .and_then(|all| all.0.get(window))
+        .is_some_and(|ui| {
+            let ui = ui.read(cx);
+            ui.menu_open() && ui.active_tab.as_ref() == active
+        })
+}
+
 pub fn ui_for(window: &WindowId, cx: &mut App) -> Entity<BarUi> {
     if let Some(found) = cx
         .try_global::<BarWindows>()
@@ -469,7 +479,7 @@ pub fn open_links_checked(
 ) {
     let urls: Vec<String> = urls
         .into_iter()
-        .filter(|url| !is_bookmarklet(url))
+        .filter(|url| !crate::omnibox::is_bookmarklet(url))
         .collect();
     if urls.is_empty() {
         return;
@@ -495,14 +505,8 @@ pub fn open_links_checked(
     .detach();
 }
 
-pub fn is_bookmarklet(url: &str) -> bool {
-    url.trim_start()
-        .get(..11)
-        .is_some_and(|head| head.eq_ignore_ascii_case("javascript:"))
-}
-
 pub fn open_bookmark_url(host: &Arc<dyn UiHost>, window: &WindowId, url: &str, mode: OpenMode) {
-    if is_bookmarklet(url) {
+    if crate::omnibox::is_bookmarklet(url) {
         let active = host
             .store()
             .snapshot()
@@ -1004,7 +1008,8 @@ impl RenderOnce for BarView {
         let bar_root = tree.bar();
         let other_root = tree.other();
         let has_other = !tree.children(other_root.as_str()).is_empty();
-        if !cx.has_active_drag() && ctx.ui.read(cx).dragging.is_some() {
+        let ui = ctx.ui.read(cx);
+        if !cx.has_active_drag() && (ui.dragging.is_some() || ui.spot.is_some()) {
             finish_stray_drag(&ctx, &tree, cx);
         }
         let ui = ctx.ui.read(cx);
@@ -1325,8 +1330,9 @@ impl RenderOnce for BarView {
             .relative()
             .w_full()
             .h(px(fit::HEIGHT))
-            .rounded_t(px(self.top_radius))
-            .when_some(ink.fill, |this, fill| this.bg(fill))
+            .when_some(ink.fill, |this, fill| {
+                top_band(this, fit::HEIGHT, self.top_radius, fill)
+            })
             .flex()
             .items_center()
             .px(px(fit::PADDING))
@@ -1358,7 +1364,7 @@ impl RenderOnce for BarView {
                     && link_probe.uncovered_at(event.event.position, window);
                 track_bar(&link_mover, inside, event.event.position, None, cx);
             })
-            .on_drop::<gpui::ExternalItems>(move |items, _, cx| {
+            .on_dropped_items(has_web_link, move |items, _, cx| {
                 drop_links(&link_dropper, items, cx)
             })
             .on_drop::<BarDrag>(move |drag, _, cx| drop_bookmark(&dropper, &drag.id, cx))
@@ -1850,14 +1856,7 @@ pub fn drop_links(ctx: &BarCtx, items: &gpui::ExternalItems, cx: &mut App) {
     let Some(spot) = end_drag(ctx, cx) else {
         return;
     };
-    let usable: Vec<&String> = items
-        .urls()
-        .iter()
-        .filter(|url| {
-            let lower = url.to_ascii_lowercase();
-            lower.starts_with("https://") || lower.starts_with("http://")
-        })
-        .collect();
+    let usable = web_links(items);
     let text = items.text().filter(|_| usable.len() == 1);
     let links: Vec<(String, String)> = usable
         .into_iter()
@@ -2077,7 +2076,7 @@ pub fn run_command(
             });
             let active = state.active_tab(ctx.window.as_str()).map(|t| t.id.clone());
             if let (Some(url), Some(tab)) = (url, active) {
-                if is_bookmarklet(&url) {
+                if crate::omnibox::is_bookmarklet(&url) {
                     ctx.host.send(HostCommand::RunBookmarklet(tab, url));
                 } else if keeps_pinned_page(&state, &ctx.window, OpenMode::Current) {
                     open_beside_pinned_tab(&ctx.host, &ctx.window, &url);

@@ -234,10 +234,9 @@ pub fn freeze_context(fields: &mut Map<String, Value>) {
     }
     fields.insert("memory_pressure".into(), json!(memory_pressure()));
     fields.insert("thermal".into(), json!(platform::thermal_state()));
-    fields.insert(
-        "on_battery".into(),
-        json!(crate::system_state::read().on_battery),
-    );
+    if let Some(on_battery) = crate::system_state::current_for(false).on_battery_if_read() {
+        fields.insert("on_battery".into(), json!(on_battery));
+    }
     fields
         .entry("signature")
         .or_insert_with(|| json!("none_main"));
@@ -506,6 +505,7 @@ pub fn start(coordinator: &Arc<AppCoordinator>, unclean: bool) {
         return;
     };
     note_when_dumps_can_be_trusted();
+    crate::launch_guard::report_start_failure(&client);
     let first_crash_read = Duration::from_millis(if unclean { 1_000 } else { 5_000 });
     client.every(first_crash_read, None, report_native_crashes);
     client.every(
