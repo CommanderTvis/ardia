@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashSet;
 
 use ardia_telemetry::wire::Level;
 use serde_json::{Map, Value};
@@ -17,11 +18,11 @@ pub(crate) struct KeyBehindQuestion {
 }
 
 #[derive(Default)]
-pub(crate) struct Reported(Cell<Option<isize>>);
+pub(crate) struct Reported(RefCell<HashSet<isize>>);
 
 impl Reported {
     pub(crate) fn report(&self, press: KeyBehindQuestion) {
-        if self.0.replace(Some(press.question)) == Some(press.question) {
+        if !self.0.borrow_mut().insert(press.question) {
             return;
         }
         let Some(client) = ardia_telemetry::client() else {

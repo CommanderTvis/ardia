@@ -10,7 +10,7 @@ mod macos {
     use objc2::{MainThreadMarker, MainThreadOnly as _};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask,
-        NSEventModifierFlags, NSEventType, NSPanel, NSWindow, NSWindowStyleMask,
+        NSEventModifierFlags, NSEventType, NSModalSession, NSPanel, NSWindow, NSWindowStyleMask,
     };
     use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
     use serde_json::{Value, json};
@@ -48,7 +48,7 @@ mod macos {
         }
     }
 
-    fn press(app: &NSApplication, window: &NSWindow, key_code: u16) {
+    fn post(app: &NSApplication, window: &NSWindow, key_code: u16) {
         let characters = NSString::from_str(if key_code == ESCAPE { "\u{1b}" } else { "\r" });
         let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             NSEventType::KeyDown,
@@ -64,7 +64,13 @@ mod macos {
         )
         .expect("a key event");
         app.postEvent_atStart(&event, false);
-        pump(app);
+    }
+
+    fn run_the_question(app: &NSApplication, session: NSModalSession) {
+        for _ in 0..30 {
+            unsafe { app.runModalSession(session) };
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     pub(super) fn run() {
@@ -92,14 +98,20 @@ mod macos {
         allowed.setWorksWhenModal(true);
         behind.orderFront(None);
         allowed.orderFront(None);
-        press(&app, &behind, ESCAPE);
+        post(&app, &behind, ESCAPE);
+        pump(&app);
 
         let session = app.beginModalSessionForWindow(&question);
         assert!(app.modalWindow().is_some(), "the question blocks the app");
-        press(&app, &question, ESCAPE);
-        press(&app, &allowed, ESCAPE);
-        press(&app, &behind, RETURN);
-        press(&app, &behind, ESCAPE);
+        for (window, key_code) in [
+            (&*question, ESCAPE),
+            (&**allowed, ESCAPE),
+            (&*behind, RETURN),
+            (&*behind, ESCAPE),
+        ] {
+            post(&app, window, key_code);
+            run_the_question(&app, session);
+        }
         unsafe { app.endModalSession(session) };
         for window in [&*question, &**allowed, &*behind] {
             window.orderOut(None);

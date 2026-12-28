@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn a_key_press_behind_a_question_is_warned_about_once_per_question() {
-        let lines = warnings(&[press(7, 53), press(7, 36), press(7, 53), press(8, 36)]);
+        let lines = warnings(&[press(7, 53), press(7, 36), press(8, 36), press(7, 53)]);
 
         assert_eq!(lines.len(), 2, "{lines:?}");
         for line in &lines {
