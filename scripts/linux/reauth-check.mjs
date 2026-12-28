@@ -246,6 +246,9 @@ export async function runCheck(options, env = process.env) {
   delete process.env[LOGIN_PASSWORD_ENV];
   let shots = 0;
   let finished = null;
+  const launching = () => {
+    if (finished) throw new Error("stopped before the next launch");
+  };
   const activeStops = new Set();
   const stopAll = () => Promise.all([...activeStops].map((stop) => stop()));
   const finish = () => (finished ??= (async () => {
@@ -272,6 +275,7 @@ export async function runCheck(options, env = process.env) {
     const args = ["--no-onboarding", "--ozone-platform=x11", ...(options.noSandbox ? ["--no-sandbox"] : [])];
 
     const withLaunch = async (launchIndex, launchResults, onDisplayBound, step) => {
+      launching();
       let family = null;
       let client = null;
       let output = "";
@@ -320,6 +324,7 @@ export async function runCheck(options, env = process.env) {
         if (options.record) {
           const file = join(options.out, `reauth-${launchIndex}.mp4`);
           const recorderEnv = { ...process.env, DISPLAY: display.DISPLAY, ...(display.XAUTHORITY ? { XAUTHORITY: display.XAUTHORITY } : {}) };
+          launching();
           await startRecorder({ ...recorderCommand({ display: display.DISPLAY, size: XVFB_SCREEN, file }), env: recorderEnv, file, log: join(options.out, `recorder-${launchIndex}.log`), onSpawn: recording.hold })
             .catch((error) => launchResults.push(`INFO  ${error.message}`));
         }
