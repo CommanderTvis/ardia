@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ardia_state::history::{HistoryEntry, page_key};
 use ardia_state::{BrowserState, ProfileId};
@@ -35,16 +36,19 @@ struct Rows {
     reported: Mutex<Vec<String>>,
     fates: Mutex<VecDeque<Fate>>,
     host: Mutex<Option<SyncHost>>,
+    delete_calls: AtomicUsize,
 }
 
 impl Rows {
     fn close_a_tab_and_type_a_redirect_to(&self, url: &str) {
         let host = self.host.lock().clone().unwrap();
+        let call = self.delete_calls.fetch_add(1, Ordering::Relaxed);
+        let typed = format!("https://typed-{call}.example/");
         host.update_state(|state| {
             let mut next = state.clone();
             let closed = Arc::make_mut(&mut next.closed);
             closed.tabs.push(closed_tab(url));
-            type_redirect(&mut next, "https://typed.example/", url);
+            type_redirect(&mut next, &typed, url);
             (Some(next), ())
         });
     }
