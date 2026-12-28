@@ -1761,7 +1761,7 @@ pub(super) fn read_fd_up_to(
 #[cfg(any(feature = "wayland", feature = "x11"))]
 fn read_fd(
     mut fd: filedescriptor::FileDescriptor,
-    wait: impl Fn(usize) -> Result<Duration>,
+    mut wait: impl FnMut(usize) -> Result<Duration>,
 ) -> Result<Vec<u8>> {
     fd.set_non_blocking(true)?;
     let mut buffer = Vec::new();
@@ -2880,30 +2880,37 @@ mod tests {
         #[cfg(feature = "wayland")]
         #[test]
         fn a_bounded_read_stops_at_its_limit_and_when_a_writer_dribbles() {
-            use super::super::read_fd_up_to;
-            let read = |sent: usize| {
+            use super::super::{read_fd, read_fd_up_to};
+            let sent = |bytes: usize| {
                 let mut pipe = filedescriptor::Pipe::new().unwrap();
-                pipe.write.write_all(&vec![b'a'; sent]).unwrap();
-                (read_fd_up_to(pipe.read, 9_000, Duration::ZERO), pipe.write)
+                pipe.write.write_all(&vec![b'a'; bytes]).unwrap();
+                pipe
             };
-            let (late, _open) = read(10);
-            assert!(late.unwrap_err().to_string().contains("took longer"));
-
-            let mut pipe = filedescriptor::Pipe::new().unwrap();
-            pipe.write.write_all(&[b'a'; 9_000]).unwrap();
+            let pipe = sent(100);
             drop(pipe.write);
-            let whole = read_fd_up_to(pipe.read, 9_000, PIPE_READ_TIMEOUT).unwrap();
-            assert_eq!(whole.len(), 9_000);
+            let whole = read_fd_up_to(pipe.read, 100, PIPE_READ_TIMEOUT).unwrap();
+            assert_eq!(whole.len(), 100);
 
-            let mut pipe = filedescriptor::Pipe::new().unwrap();
-            pipe.write.write_all(&[b'a'; 9_001]).unwrap();
-            let _open = pipe.write;
-            let huge = read_fd_up_to(pipe.read, 9_000, PIPE_READ_TIMEOUT);
-            assert!(
-                huge.unwrap_err()
-                    .to_string()
-                    .contains("more than 9000 bytes")
-            );
+            let pipe = sent(101);
+            let huge = read_fd_up_to(pipe.read, 100, PIPE_READ_TIMEOUT).unwrap_err();
+            assert!(huge.to_string().contains("more than 100 bytes"));
+
+            let pipe = sent(10);
+            let late = read_fd_up_to(pipe.read, 100, Duration::ZERO).unwrap_err();
+            assert!(late.to_string().contains("took longer"));
+
+            let mut pipe = sent(1);
+            let mut waits = 0;
+            let dribbled = read_fd(pipe.read, |read| {
+                assert_eq!(read, waits);
+                anyhow::ensure!(waits < 5, "no time left");
+                waits += 1;
+                if waits > 1 {
+                    pipe.write.write_all(b"a")?;
+                }
+                Ok(PIPE_READ_TIMEOUT)
+            });
+            assert!(dribbled.unwrap_err().to_string().contains("no time left"));
         }
 
         #[test]

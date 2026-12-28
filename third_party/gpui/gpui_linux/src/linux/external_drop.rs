@@ -5,10 +5,16 @@ use http_client::Url;
 
 pub(crate) const URI_LIST: &str = "text/uri-list";
 pub(crate) const MOZ_URL: &str = "text/x-moz-url";
-pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const LINK_TYPES: [&str; 2] = [URI_LIST, MOZ_URL];
 pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
     ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+pub(crate) const DROP_TEXT_TYPES: [&str; 5] = [
+    TEXT_MIME_TYPES[0],
+    TEXT_MIME_TYPES[1],
+    TEXT_MIME_TYPES[2],
+    "TEXT",
+    "STRING",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DroppedPayload {
@@ -38,7 +44,7 @@ impl DropReader {
     pub(crate) fn new(offered: &[&str]) -> Self {
         let first = |types: &[&'static str]| types.iter().copied().find(|t| offered.contains(t));
         Self {
-            left: [first(&LINK_TYPES), first(&TEXT_MIME_TYPES)]
+            left: [first(&LINK_TYPES), first(&DROP_TEXT_TYPES)]
                 .into_iter()
                 .flatten()
                 .collect(),
@@ -63,10 +69,17 @@ impl DropReader {
             return;
         };
         let bytes = bytes.unwrap_or_default();
-        if bytes.len() > MAX_BYTES {
+        if !ExternalItems::fits(bytes.len()) {
             log::warn!("a drag's {kind} is too big to take");
             return;
         }
+        self.decode(kind, bytes);
+        if !self.paths.is_empty() {
+            self.left.clear();
+        }
+    }
+
+    fn decode(&mut self, kind: &str, bytes: &[u8]) {
         match kind {
             URI_LIST => self.add_links(&String::from_utf8_lossy(bytes)),
             MOZ_URL => {
@@ -77,13 +90,16 @@ impl DropReader {
                 self.add_links(&links.join("\n"));
             }
             _ => {
-                self.text = std::str::from_utf8(bytes)
-                    .ok()
-                    .map(|text| text.trim_end_matches('\0').to_owned());
+                let Ok(text) = std::str::from_utf8(bytes) else {
+                    return;
+                };
+                let text = text.trim_end_matches('\0');
+                if self.urls.is_empty() && names_only_files(text) {
+                    self.add_links(text);
+                } else {
+                    self.text = Some(text.to_owned());
+                }
             }
-        }
-        if !self.paths.is_empty() {
-            self.left.clear();
         }
     }
 
@@ -126,6 +142,12 @@ impl DropReader {
         }
         ExternalItems::from_drag(self.urls.clone(), self.text.clone()).map(DroppedPayload::Items)
     }
+}
+
+fn names_only_files(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    lines.next().is_some_and(|line| line.starts_with("file://"))
+        && lines.all(|line| line.starts_with("file://"))
 }
 
 #[cfg(test)]
@@ -176,6 +198,26 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_offers_a_file_only_as_text_still_drops_it() {
+        for kind in DROP_TEXT_TYPES {
+            let (_, reader) = read(&[(kind, b"file:///tmp/a%20b.txt\r\nfile:///tmp/c\r\n\0")]);
+            let paths = [PathBuf::from("/tmp/a b.txt"), PathBuf::from("/tmp/c")];
+            let paths = ExternalPaths(paths.into_iter().collect());
+            assert_eq!(reader.payload(), Some(DroppedPayload::Paths(paths)));
+        }
+        for text in ["see file:///tmp/a", "file:///tmp/a\nis the file"] {
+            let (_, reader) = read(&[(TEXT, text.as_bytes())]);
+            assert_eq!(reader.payload(), items(&[], Some(text)));
+        }
+        let link: (&str, &[u8]) = (URI_LIST, b"https://a.test/");
+        let (_, reader) = read(&[link, (TEXT, b"file:///tmp/a")]);
+        assert_eq!(
+            reader.payload(),
+            items(&["https://a.test/"], Some("file:///tmp/a"))
+        );
+    }
+
+    #[test]
     fn a_link_arrives_with_its_text_from_either_link_type() {
         let titled = moz("https://a.test/x?y=1\nA page\nhttps://b.test/\nAnother");
         let (asked, reader) = read(&[
@@ -206,6 +248,7 @@ mod tests {
             (["text/plain", "UTF8_STRING", TEXT], TEXT),
             (["text/plain", "STRING", "UTF8_STRING"], "UTF8_STRING"),
             (["STRING", "TEXT", "text/plain"], "text/plain"),
+            (["STRING", "TEXT", "text/html"], "TEXT"),
         ] {
             let (asked, reader) = read(&offered.map(|kind| (kind, text.as_bytes())));
             assert_eq!(asked, [best]);
@@ -216,11 +259,11 @@ mod tests {
     #[test]
     fn a_value_that_is_too_big_is_left_out_and_the_link_beside_it_stays() {
         let link: (&str, &[u8]) = (URI_LIST, b"https://a.test/");
-        let fits = vec![b'a'; MAX_BYTES];
+        let fits = vec![b'a'; ExternalItems::MAX_BYTES];
         let whole = std::str::from_utf8(&fits).ok();
         let (_, reader) = read(&[link, (TEXT, &fits)]);
         assert_eq!(reader.payload(), items(&["https://a.test/"], whole));
-        let too_big = vec![b'a'; MAX_BYTES + 1];
+        let too_big = vec![b'a'; ExternalItems::MAX_BYTES + 1];
         let (_, reader) = read(&[link, (TEXT, &too_big)]);
         assert_eq!(reader.payload(), items(&["https://a.test/"], None));
         assert!(read(&[(TEXT, &too_big)]).1.refuses());
@@ -230,7 +273,7 @@ mod tests {
     fn a_drag_with_nothing_to_drop_is_refused() {
         for data in [
             &[][..],
-            &[("image/png", &b"png"[..]), ("STRING", b"latin")],
+            &[("image/png", &b"png"[..]), ("STRING", b"\xe9")],
             &[(URI_LIST, b""), (TEXT, b"")],
             &[(URI_LIST, b"# only a note\r\nno link\r\n")],
             &[(TEXT, b"\xff\xfe")],

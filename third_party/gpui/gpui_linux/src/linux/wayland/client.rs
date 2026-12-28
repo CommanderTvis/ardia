@@ -91,7 +91,7 @@ use super::{
 
 use crate::fast::click_count::ClickCount;
 use crate::fast::held_pointer::{Enter, Entered, HeldPointer};
-use crate::linux::external_drop::{DroppedPayload, MAX_BYTES, TEXT_MIME_TYPES, URI_LIST};
+use crate::linux::external_drop::{DroppedPayload, TEXT_MIME_TYPES, URI_LIST};
 use crate::linux::{
     LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES, capslock_from_xkb,
     compose::Compose,
@@ -711,8 +711,14 @@ where
     DataOffer: FileDragDataOffer + Clone,
     Window: Clone,
 {
-    fn handle_enter(&mut self, position: Point<Pixels>) -> (u64, Option<(Window, PlatformInput)>) {
+    fn handle_enter(
+        &mut self,
+        position: Point<Pixels>,
+        data_offer: DataOffer,
+    ) -> (u64, Option<(Window, PlatformInput)>) {
+        self.dropped = false;
         let left = self.handle_leave();
+        self.data_offer = Some(data_offer);
         (self.begin_uri_read(position), left)
     }
 
@@ -730,11 +736,10 @@ where
             return None;
         }
         self.invalidate_uri_read();
-        let window = self.window.clone()?;
-        let data_offer = self.data_offer.clone()?;
-        data_offer.destroy();
-        self.data_offer = None;
-        self.window = None;
+        if let Some(data_offer) = self.data_offer.take() {
+            data_offer.destroy();
+        }
+        let window = self.window.take()?;
         Some((window, PlatformInput::FileDrop(FileDropEvent::Exited {})))
     }
 
@@ -761,22 +766,21 @@ where
     fn complete_uri_read(
         &mut self,
         generation: u64,
-        data_offer: DataOffer,
         window: Window,
         payload: Option<DroppedPayload>,
     ) -> Vec<(Window, PlatformInput)> {
         if !self.is_uri_read_current(generation) {
-            data_offer.destroy();
             return Vec::new();
         }
         self.reading = false;
         let dropped = std::mem::take(&mut self.dropped);
         let Some(payload) = payload else {
-            data_offer.destroy();
+            if let Some(data_offer) = self.data_offer.take() {
+                data_offer.destroy();
+            }
             return Vec::new();
         };
 
-        self.data_offer = Some(data_offer);
         self.window = Some(window.clone());
         let entered = PlatformInput::FileDrop(payload.entered_at(self.position));
         let submitted = if dropped { self.handle_drop() } else { None };
@@ -4621,8 +4625,9 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     ) else {
                         return;
                     };
+                    let position = Point::new(x.into(), y.into());
                     let (uri_read_generation, left) =
-                        state.drag.handle_enter(Point::new(x.into(), y.into()));
+                        state.drag.handle_enter(position, data_offer.clone());
 
                     const ACTIONS: DndAction = DndAction::Copy;
                     data_offer.set_actions(ACTIONS, ACTIONS);
@@ -4643,11 +4648,25 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                         .foreground_executor
                         .clone()
                         .spawn(async move {
-                            while let Some(kind) = reader.start_next() {
+                            let still_here = || {
+                                this.0.upgrade().is_some_and(|client| {
+                                    client
+                                        .borrow()
+                                        .drag
+                                        .is_uri_read_current(uri_read_generation)
+                                })
+                            };
+                            while still_here()
+                                && let Some(kind) = reader.start_next()
+                            {
                                 let bytes = match receive_drop(&data_offer, kind, &connection) {
                                     Ok(fd) => {
                                         let read = async move {
-                                            read_fd_up_to(fd, MAX_BYTES, PIPE_READ_TIMEOUT)
+                                            read_fd_up_to(
+                                                fd,
+                                                gpui::ExternalItems::MAX_BYTES,
+                                                PIPE_READ_TIMEOUT,
+                                            )
                                         };
                                         background.spawn(read).await
                                     }
@@ -4659,13 +4678,15 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 data_offer.destroy();
                                 return;
                             };
+                            if !still_here() {
+                                return;
+                            }
                             let payload = reader.payload();
                             if payload.is_none() {
                                 data_offer.accept(serial, None);
                             }
                             let inputs = client.borrow_mut().drag.complete_uri_read(
                                 uri_read_generation,
-                                data_offer,
                                 drag_window,
                                 payload,
                             );
@@ -5696,12 +5717,11 @@ mod tests {
     fn complete_drag_uri_read(
         drag: &mut DragState<FakeDataOffer, &'static str>,
         generation: u64,
-        data_offer: FakeDataOffer,
         window: &'static str,
     ) -> Vec<(&'static str, PlatformInput)> {
         let paths = SmallVec::from_vec(vec![PathBuf::from("/tmp/file")]);
         let payload = DroppedPayload::Paths(gpui::ExternalPaths(paths));
-        drag.complete_uri_read(generation, data_offer, window, Some(payload))
+        drag.complete_uri_read(generation, window, Some(payload))
     }
 
     fn record_entered(
@@ -5718,12 +5738,12 @@ mod tests {
     #[test]
     fn motion_during_uri_read_updates_enter_and_drop_positions() {
         let mut drag = drag_state();
-        let generation = drag.begin_uri_read(point(px(120.), px(180.)));
+        let start = point(px(120.), px(180.));
+        let (generation, _) = drag.handle_enter(start, FakeDataOffer::new("A"));
         let latest = point(px(460.), px(180.));
         assert!(drag.handle_motion(latest).is_none());
 
-        let entered =
-            complete_drag_uri_read(&mut drag, generation, FakeDataOffer::new("A"), "window A");
+        let entered = complete_drag_uri_read(&mut drag, generation, "window A");
         let [(_, PlatformInput::FileDrop(FileDropEvent::Entered { position, .. }))] = &entered[..]
         else {
             panic!("expected enter after the file list arrived");
@@ -5746,9 +5766,8 @@ mod tests {
         assert_eq!(offer.drop_reader().wanted(), Some("text/x-moz-url"));
         let entered = |payload| {
             let mut drag = drag_state();
-            let generation = drag.begin_uri_read(Point::default());
-            let offer = FakeDataOffer::new("A");
-            let inputs = drag.complete_uri_read(generation, offer, "window A", Some(payload));
+            let (generation, _) = drag.handle_enter(Point::default(), FakeDataOffer::new("A"));
+            let inputs = drag.complete_uri_read(generation, "window A", Some(payload));
             match inputs.into_iter().next() {
                 Some((_, PlatformInput::FileDrop(event))) => event,
                 _ => panic!("the drag didn't enter"),
@@ -5772,12 +5791,14 @@ mod tests {
     fn leave_discards_pending_drag_uri_read() {
         let mut drag = drag_state();
         let data_offer = FakeDataOffer::new("A");
-        let generation = drag.begin_uri_read(Point::default());
+        let (generation, _) = drag.handle_enter(Point::default(), data_offer.clone());
         let mut entered_windows = Vec::new();
 
         record_entered(drag.handle_leave(), &mut entered_windows);
+        assert!(!drag.is_uri_read_current(generation));
+        assert!(data_offer.destroyed.get(), "at once, not after the read");
         record_entered(
-            complete_drag_uri_read(&mut drag, generation, data_offer.clone(), "window A"),
+            complete_drag_uri_read(&mut drag, generation, "window A"),
             &mut entered_windows,
         );
 
@@ -5846,10 +5867,12 @@ mod tests {
                         if let Some(drag) = drags.last_mut() {
                             drag.over = true;
                         }
-                        let (generation, left) = state.handle_enter(Point::default());
+                        let offer = FakeDataOffer::new("A");
+                        let (generation, left) =
+                            state.handle_enter(Point::default(), offer.clone());
                         drags.push(Drag {
                             generation,
-                            offer: FakeDataOffer::new("A"),
+                            offer,
                             reads: true,
                             useful: false,
                             dropped: false,
@@ -5870,7 +5893,7 @@ mod tests {
                         drag.useful = useful && !drag.over;
                         let paths = gpui::ExternalPaths(SmallVec::new());
                         let payload = useful.then_some(DroppedPayload::Paths(paths));
-                        state.complete_uri_read(drag.generation, drag.offer.clone(), "A", payload)
+                        state.complete_uri_read(drag.generation, "A", payload)
                     }
                     (Step::Drops, _) => {
                         if let Some(drag) = drags.last_mut().filter(|drag| !drag.over) {
@@ -5905,8 +5928,12 @@ mod tests {
                 let lands = drag.useful && drag.dropped;
                 assert_eq!(drag.submitted, usize::from(lands), "{order:?}");
                 assert_eq!(drag.offer.finished.get(), lands, "{order:?}");
-                if drag.over && !drag.reads || lands {
+                if drag.over || drag.dropped && !drag.reads {
                     assert!(drag.offer.destroyed.get(), "{order:?}: the offer is let go");
+                }
+                if drag.over {
+                    let asks_on = state.is_uri_read_current(drag.generation);
+                    assert!(!asks_on, "{order:?}: nothing more is read");
                 }
             }
         }
@@ -5916,18 +5943,18 @@ mod tests {
     fn stale_completion_preserves_newer_drag_destination() {
         let mut drag = drag_state();
         let data_offer_a = FakeDataOffer::new("A");
-        let generation_a = drag.begin_uri_read(Point::default());
+        let (generation_a, _) = drag.handle_enter(Point::default(), data_offer_a.clone());
         let mut entered_windows = Vec::new();
         record_entered(drag.handle_leave(), &mut entered_windows);
 
         let data_offer_b = FakeDataOffer::new("B");
-        let generation_b = drag.begin_uri_read(Point::default());
+        let (generation_b, _) = drag.handle_enter(Point::default(), data_offer_b.clone());
         record_entered(
-            complete_drag_uri_read(&mut drag, generation_b, data_offer_b.clone(), "window B"),
+            complete_drag_uri_read(&mut drag, generation_b, "window B"),
             &mut entered_windows,
         );
         record_entered(
-            complete_drag_uri_read(&mut drag, generation_a, data_offer_a.clone(), "window A"),
+            complete_drag_uri_read(&mut drag, generation_a, "window A"),
             &mut entered_windows,
         );
 

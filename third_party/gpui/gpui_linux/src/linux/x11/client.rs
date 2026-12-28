@@ -47,7 +47,7 @@ use super::{
 };
 
 use crate::fast::click_count::ClickCount;
-use crate::linux::external_drop::{self, TEXT_MIME_TYPES};
+use crate::linux::external_drop::{self, DROP_TEXT_TYPES};
 use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
 use crate::linux::{
     capslock_from_xkb,
@@ -3022,12 +3022,14 @@ fn supported_window_manager_atoms(
 
 type XdndType = (&'static str, fn(&XcbAtoms) -> u32);
 
-const XDND_TYPES: [XdndType; 5] = [
+const XDND_TYPES: [XdndType; 7] = [
     (external_drop::URI_LIST, |atoms| atoms.TextUriList),
     (external_drop::MOZ_URL, |atoms| atoms.MozUrl),
-    (TEXT_MIME_TYPES[0], |atoms| atoms.TEXT_PLAIN_UTF8),
-    (TEXT_MIME_TYPES[1], |atoms| atoms.UTF8_STRING),
-    (TEXT_MIME_TYPES[2], |atoms| atoms.TEXT_PLAIN),
+    (DROP_TEXT_TYPES[0], |atoms| atoms.TEXT_PLAIN_UTF8),
+    (DROP_TEXT_TYPES[1], |atoms| atoms.UTF8_STRING),
+    (DROP_TEXT_TYPES[2], |atoms| atoms.TEXT_PLAIN),
+    (DROP_TEXT_TYPES[3], |atoms| atoms.TEXT),
+    (DROP_TEXT_TYPES[4], |atoms| atoms.STRING),
 ];
 
 fn xdnd_type_name(atom: u32, atoms: &XcbAtoms) -> Option<&'static str> {
@@ -3065,7 +3067,7 @@ fn xdnd_go_on(state: &mut X11ClientState) -> Option<Settled> {
                     request.window,
                     atoms.XdndSelection,
                     target(atoms),
-                    atoms.XDND_DATA,
+                    xdnd_property(request.kind, atoms),
                     request.time,
                 ),
             )
@@ -3075,18 +3077,27 @@ fn xdnd_go_on(state: &mut X11ClientState) -> Option<Settled> {
     })
 }
 
+fn xdnd_property(kind: &str, atoms: &XcbAtoms) -> u32 {
+    if external_drop::LINK_TYPES.contains(&kind) {
+        atoms.XDND_DATA
+    } else {
+        atoms.XDND_TEXT
+    }
+}
+
 fn xdnd_take_data(
     xcb_connection: &XCBConnection,
     atoms: &XcbAtoms,
     event: &xproto::SelectionNotifyEvent,
 ) -> Option<Vec<u8>> {
-    if event.property != atoms.XDND_DATA {
+    let kind = xdnd_type_name(event.target, atoms)?;
+    if event.property != xdnd_property(kind, atoms) {
         return None;
     }
     let reply = get_reply(
-        || "Failed to get XDND_DATA",
+        || "Failed to get the dragged data",
         xcb_connection.get_property(
-            true,
+            false,
             event.requestor,
             event.property,
             AtomEnum::ANY,
@@ -3095,14 +3106,23 @@ fn xdnd_take_data(
         ),
     )
     .log_err()?;
-    if reply.type_ == atoms.INCR || reply.bytes_after > 0 {
-        log::warn!("a drag carries more than Ardia takes in one piece");
+    if reply.type_ == atoms.INCR {
+        log::warn!("a drag sends its data in pieces, which Ardia doesn't take");
+        return None;
+    }
+    check_reply(
+        || "Failed to delete the dragged data",
+        xcb_connection.delete_property(event.requestor, event.property),
+    )
+    .log_err();
+    if reply.bytes_after > 0 {
+        log::warn!("a drag's {kind} is too big to take");
         return None;
     }
     Some(reply.value)
 }
 
-const XDND_DATA_WORDS: u32 = (external_drop::MAX_BYTES / 4) as u32;
+const XDND_DATA_WORDS: u32 = (gpui::ExternalItems::MAX_BYTES / 4) as u32;
 
 fn xdnd_send_finished(state: &X11ClientState, xdnd: &Xdnd, accepted: bool) {
     let action = if accepted {
@@ -3674,7 +3694,7 @@ mod tests {
     #[test]
     fn x11_can_ask_for_every_type_a_drop_is_read_from() {
         let known = XDND_TYPES.map(|(name, _)| name);
-        let read = [&external_drop::LINK_TYPES[..], &TEXT_MIME_TYPES[..]].concat();
+        let read = [&external_drop::LINK_TYPES[..], &DROP_TEXT_TYPES[..]].concat();
         assert_eq!(known.to_vec(), read);
     }
 
