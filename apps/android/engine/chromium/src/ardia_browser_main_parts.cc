@@ -1,6 +1,7 @@
 #include "ardia/android/ardia_browser_main_parts.h"
 
 #include "ardia/android/ardia_browser_context.h"
+#include "base/memory/ref_counted_memory.h"
 #include "content/public/browser/spare_render_process_host_manager.h"
 #include "net/android/network_change_notifier_factory_android.h"
 #include "net/base/net_module.h"

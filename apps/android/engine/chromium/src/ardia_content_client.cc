@@ -1,5 +1,6 @@
 #include "ardia/android/ardia_content_client.h"
 
+#include "base/memory/ref_counted_memory.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
 
