@@ -491,7 +491,12 @@ function houseRules(path, src, lang, parts, add, markers) {
       add("exit-output", path, jsOutputReadAtExit(part.code, part.codeAndStrings));
     }
   }
-  if (!TEST_FILE.test(path)) for (const part of parts) if (part.lang === "js") add("process-exit", path, [...blank(part.code, part.regexes).matchAll(/(?<![\w$.])process\s*\.\s*exit\s*\(/g)].length);
+  if (!TEST_FILE.test(path)) {
+    for (const part of parts) {
+      const js = part.lang === "js" ? blank(part.code, part.regexes) : part.lang === "shell" ? part.codeAndStrings : "";
+      add("process-exit", path, [...js.matchAll(/(?<![\w$.])process\s*\.\s*exit\s*\(/g)].length);
+    }
+  }
   for (const part of parts) {
     if (part.lang !== "shell") continue;
     add("mkdir-lock", path, countInShell(part, shellMkdirLocks));
@@ -925,6 +930,8 @@ if (ARGS.includes("--expired")) {
     assert.equal(exits("scripts/hello.mjs", 'process.exitCode = 1;\nprocess.on("exit", done);\nconst text = "process.exit(1)";\nconst matcher = /process.exit(1)/;\nmy.process.exit(1);\n'), 0);
     assert.equal(exits("scripts/hello.mjs", "if (/^a$/.test(b)) process.exit(1);\n"), 1);
     assert.equal(exits("scripts/hello.test.mjs", "process.exit(0);\n"), 0);
+    assert.equal(exits("scripts/hello.sh", "node -e 'if (bad) process.exit(1);' <in\n# process.exit(1)\n"), 1);
+    assert.equal(exits(".github/workflows/hello.yml", 'jobs:\n  a:\n    steps:\n      - run: node -e "process.exit(1)"\n'), 1);
   });
   test("a shell lock taken with a bare mkdir counts, since a SIGKILLed holder leaves it behind (#12194)", () => {
     const locks = (src) => violationsOf("scripts/hello.sh", `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;
