@@ -147,7 +147,8 @@ impl HistoryEntry {
         entry.visit_times.retain(|at| !cleared(at));
         entry.earlier_visit = self.earlier_visit.filter(|at| !cleared(at));
         let mut removed = self.visit_times.len() - entry.visit_times.len();
-        removed += usize::from(entry.earlier_visit != self.earlier_visit);
+        let dropped_one = self.earlier_visit.as_ref().filter(|at| cleared(at));
+        removed += usize::from(dropped_one.is_some_and(|at| !self.visit_times.contains(at)));
         if cleared(&self.last_visit) {
             if entry.visit_times.is_empty() {
                 entry.visit_times.extend(entry.earlier_visit.take());
@@ -644,6 +645,20 @@ mod tests {
             "{case:?}"
         );
         assert!(entry.visits as usize >= count.max(1), "{case:?}");
+    }
+
+    #[test]
+    fn a_remembered_visit_that_a_merge_lists_again_is_counted_once() {
+        let mut history = visited(&(1..=101).map(|at| (at, 1)).collect::<Vec<_>>());
+        history.remove_between(60, 102);
+        let mut merged = history.get(PAGE).unwrap().clone();
+        assert_eq!((merged.visits, merged.earlier_visit), (59, Some(1)));
+        merged.visit_times.insert(0, 1);
+        history.upsert(merged);
+        history.remove_between(1, 2);
+        let entry = history.get(PAGE).unwrap();
+        assert_eq!((entry.visits, entry.earlier_visit), (58, None));
+        assert_eq!(entry.visit_times, (52..60).collect::<Vec<_>>());
     }
 
     #[test]
