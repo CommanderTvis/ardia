@@ -428,7 +428,7 @@ impl AppCoordinator {
         ) {
             return false;
         }
-        let Some(command) = ardia_ui::keybindings::page_command_for_keys_on(
+        let Some(command) = ardia_ui::keybindings::page_keys::page_command_for_keys_on(
             platform,
             &state,
             &keys,

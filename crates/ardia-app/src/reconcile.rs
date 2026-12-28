@@ -8614,6 +8614,11 @@ mod tests {
             (0x54, "T", shift, Some("reopenClosedTab")),
             (0x4E, "N", shift, Some("newIncognitoWindow")),
             (0x09, "\t", ctrl, Some("tabSwitcher:forward")),
+            (0x73, "", ctrl, Some("closeTab")),
+            (0x73, "", Modifiers::OPTION, Some("closeTab")),
+            (0xEC, "", Modifiers::NONE, Some("closeTab")),
+            (0xEB, "", Modifiers::NONE, Some("newTab")),
+            (0x73, "", shift, None),
             (0x52, "r", ctrl, None),
             (0x44, "d", ctrl, None),
         ] {
@@ -8627,6 +8632,8 @@ mod tests {
         assert_eq!(runs(0x54, "t", ctrl), None, "nothing is bound to it now");
         bind("duplicateTab", Some("⌘T"));
         assert_eq!(runs(0x54, "t", ctrl).as_deref(), Some("duplicateTab"));
+        bind("toggleMute", Some("⌘F4"));
+        assert_eq!(runs(0x73, "", ctrl).as_deref(), Some("toggleMute"));
     }
 
     #[test]
