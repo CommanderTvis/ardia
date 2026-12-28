@@ -298,8 +298,8 @@ only the fields its `size` covers. The table itself starts with `version` and th
    | `Answered(a, quit)` | the app answered `a` | a yes stands: answer yes; a no: ask | `Idle`, and a yes leaves shutdown | for `a`, or one naming no attempt: same as a cancel |
    | `ShuttingDown(a?)` | `willShutDown` arrived, or the app committed its own quit | answer yes at once | `Idle`, leaves shutdown | stays |
 
-   - The app's answer carries the attempt its flow was asked for (`app_decided`), never the ledger's newest, and a
-     flow whose attempt was replaced or ended answers nothing. A numbered answer never resolves an unnumbered
+   - The app's answer goes to the newest request of the quit its flow was asked for. When that quit is over, or the app
+     has already asked again for a newer request, the flow answers nothing. A numbered answer never resolves an unnumbered
      quit, or the reverse: `DesktopEngine` sends an answer only when its `attempt` equals the open one, and
      otherwise sends nothing, counts it and returns an error, so the app runs its refusal path. An answer that names no attempt (`answer_terminate`) is refused with
      an error and counted, since every quit on Linux and Windows has one.
@@ -313,11 +313,13 @@ only the fields its `size` covers. The table itself starts with `version` and th
      whether the engine is shutting down now (`willShutDown` sets it, `quitCancelled` clears it,
      `EventBus::engine_shutting_down`): a cancel applied while a newer `willShutDown` is already published keeps the
      app in shutdown and leaves program control's deferred stop alone.
-   - A yes belongs to the quit it was given for and to the requests that replaced that quit while it was open. The ledger
-     gives such a series one number (`EventBus::open_quit_series`), however many requests it has, and the app notes it with
-     the yes. A quit that begins while none is open gets the next number. A finished save, a new request and a resync look
-     for the open quit with the noted number, also when its events are still queued or were lost, so a quit that begins
-     after the old one was cancelled or given up is always asked about.
+   - An answer, yes or no, belongs to the quit it was given for and to the requests that replaced that quit while it was
+     open. The ledger gives such a series one number (`EventBus::open_quit_series`), however many requests it has, and the
+     app notes it when it reads a request. So an answer also counts when the app hasn't read the newest request yet
+     (#18724). A yes that still waits for a rejected update to be cancelled counts for later requests, too. A quit that
+     begins while none is open gets the next number. A finished save, a new request and a resync look for the open quit
+     with the noted number, also when its events are still queued or were lost, so a quit that begins after the old one
+     was cancelled or given up is always asked about.
      When a notice says that a quit was given up and the ledger holds none, whatever the app was asking or saving for is over.
    - A request the app reaches after its quit already ended in the ledger is ignored. A `willShutDown` the app
      reaches after the engine has since cancelled that shutdown changes nothing. After applying a cancel, the app
@@ -539,7 +541,7 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | `extensionWindow`, the window's size | `window.op` | `widthDip?`, `heightDip?` in the same snapshot: the whole window's size in the display server's logical units, not the page area | `{ok}` | `window_command(ExtensionWindow)`; a changed size goes out with the next snapshot, and on Wayland a resize alone sends one after about 100 ms. The host uses it on Wayland, where it can't measure the app's window: it divides the size by the desktop text scale (or the forced device scale) where Chromium scales its own windows by it, and answers `chrome.windows` with the result at 0,0. On X11 it asks the X server, and on Windows the window itself |
 | `extensionRequestFailed` | `window.op` | `request, error` | `{ok}` | `window_command(ExtensionRequestFailed)`, on any live window: an `extension*` event the app couldn't apply (unknown tab or window, a closing window, a Little Ardia target, a window that closed before its snapshot) |
 | `pageInFront` | `window.op` | `key` (the page the person sees in that window: the open Peek, else the active tab) | `{ok}` | `window_command(ActivateTab)`, after the page is shown; sent only to a host whose `host.info` has `pageInFront: true`. The Windows host keeps every visible page in its own `Browser`; it marks this page's as the last active one, as `WindowHost::NoteHostActivated` does on Mac, so `tabs.query({active: true, lastFocusedWindow: true})` finds the page in front |
-| `openExtensionView` | `window.op` | `url, profile, kind, key` | `{tab}` | `open_extension_view` |
+| `openExtensionView` | `window.op` | `url, profile, kind, key`, and `request` from the `extensionActionPopup` event it answers (Windows and Linux; `{tab: null}` once that request is over, which is after ten seconds when the app opens nothing) | `{tab}` | `open_extension_view` |
 | `restoreTab` | `window.op` | `state, profile, foreground, key, container?` | `{tab}` | `restore_tab` |
 | `duplicateTab` | `window.op` | `source` (key), `profile, foreground, key, container?` | `{tab}` | `duplicate_tab` |
 | `chromeWindowId` | `window.op` | `profile` | `{id}` | none; no Rust caller |

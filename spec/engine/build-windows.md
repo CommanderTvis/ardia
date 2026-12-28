@@ -364,7 +364,7 @@ a Windows build needs.
 | `chromium-devtools-device-mode-first-fit.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-devtools-screenshot-encoded-on-worker.patch` | applies | OS-neutral | Shared: `page_handler.cc` encodes screenshots on the UI thread on Windows too |
 | `chromium-extension-install-prompt-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
-| `chromium-action-popup-hook.patch` | applies | OS-neutral | `g_ardia_open_action_popup` stays null on Windows, so `chrome.action.openPopup()` opens Chrome's own popup |
+| `chromium-action-popup-hook.patch` | applies | OS-neutral | The Windows host sets `g_ardia_open_action_popup` through `ac_desktop_extension_requests.cc`, so `chrome.action.openPopup()` opens the popup in Ardia's own panel |
 | `chromium-linux-settings-overrides.patch` | applies (`linux,win`) | OS-neutral | The manifest feature list gains `linux`; its `!IS_LINUX` blocks keep Windows exactly as stock |
 | `chromium-linux-native-messaging-hosts.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-extension-keybindings.patch` | applies (`linux,win`) | OS-neutral | Its keybinding changes sit behind `IS_LINUX`, so Windows compiles stock behavior: Chromium's own registry runs named commands, and `//ardia/win`'s `ExtensionActionShortcuts` runs "Activate the extension", which Chromium leaves to the toolbar a hosted window doesn't have (#16665) |
@@ -534,6 +534,7 @@ a Windows build needs.
 | `chromium-swipe-back-asks-app.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_swipe_back`, null until `Host::Start` installs the shared `ardia::desktop::InstallDesktopSwipeBack` hook (#17057) |
 | `chromium-new-tab-user-gesture.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_new_tab_navigation`, null until the shared `ardia::desktop::DesktopHostCore` installs it (#17859) |
 | `chromium-muted-tab-keeps-media-session.patch` | applies (`linux,win`) | OS-neutral | The Windows app reports media through the shared `ardia::desktop::DesktopTabObserver`, which reads the session this patch keeps (#18675) |
+| `chromium-media-volume-to-app.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_media_volume`, null until the shared `ardia::desktop::DesktopTabObserver` installs it (#18685) |
 | `chromium-hosted-omnibox-keyword-provider-only.patch` | applies (`linux,win`) | OS-neutral | Shared (`linux,win`); a hosted normal window (`g_ardia_win_hosts_normal_windows`) has a read-only popup-mode location bar whose `AutocompleteController` builds only the keyword provider, so no hosted tab keeps a `HistoryFuzzyProvider` trie of the profile's history |
 | `chromium-blink-memory-monitor-off.patch` | applies | OS-neutral | Shared; Windows renderers build `HighestPmfReporter` and `memory_usage_monitor_win.cc` like the Mac and Linux, so they stop the same 1 s ping |
 | `chromium-selector-token-collector-fast-path.patch` | applies | OS-neutral | Shared; fast-paths `HeliumSelectorTokenCollector` DOM mutation hooks in Blink on Windows as on macOS and Linux (#11415) |
