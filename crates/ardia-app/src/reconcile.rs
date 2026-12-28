@@ -6869,7 +6869,7 @@ mod tests {
             key_code,
             characters: String::new(),
             characters_ignoring_modifiers: char::from_u32(u32::from(key_code))
-                .filter(char::is_ascii_uppercase)
+                .filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
                 .map(String::from)
                 .unwrap_or_default(),
             modifiers,
@@ -6935,9 +6935,14 @@ mod tests {
                 (0x41, alt_shift, "a popup's focus"),
                 (0x42, alt_shift, "the bookmarks' focus"),
                 (0x54, alt_shift, "the toolbar's focus"),
-                (0x49, alt_shift, "the feedback dialog"),
                 (0x50, alt_shift, "the new tab group bubble"),
                 (0x4E, alt_shift, "a split view"),
+                (0x31, alt, "another tab"),
+                (0x39, alt, "another tab"),
+                (0x61, alt, "another tab"),
+                (0x69, alt, "another tab"),
+                (0x58, alt_shift, "another tab"),
+                (0x5A, alt_shift, "another tab"),
                 (0xAB, none, "the bookmarks bar"),
             ] {
                 let event = linux_press(key_code, modifiers);

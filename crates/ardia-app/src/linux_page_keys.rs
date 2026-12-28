@@ -269,7 +269,7 @@ impl crate::coordinator::AppCoordinator {
             && event.modifiers.chord() == Modifiers::CONTROL.union(Modifiers::SHIFT);
         self.backend() == ardia_engine::EngineBackend::Linux
             && reach == PageKeyReach::Unhandled
-            && chromium_would_open_hidden_ui(event)
+            && chromium_would_act_on_its_hidden_window(event)
             && !(toggles_devtools_dock && self.shows_devtools(engine_window))
     }
 
@@ -302,7 +302,7 @@ impl crate::coordinator::AppCoordinator {
     }
 }
 
-fn chromium_would_open_hidden_ui(event: &KeyEvent) -> bool {
+fn chromium_would_act_on_its_hidden_window(event: &KeyEvent) -> bool {
     const BARE: Modifiers = Modifiers::NONE;
     const SHIFT: Modifiers = Modifiers::SHIFT;
     const CTRL: Modifiers = Modifiers::CONTROL;
@@ -310,6 +310,8 @@ fn chromium_would_open_hidden_ui(event: &KeyEvent) -> bool {
     const CTRL_SHIFT: Modifiers = CTRL.union(SHIFT);
     const ALT_SHIFT: Modifiers = ALT.union(SHIFT);
     const MENU: u8 = 0x12;
+    const NUMPAD_1: u8 = 0x61;
+    const NUMPAD_9: u8 = 0x69;
     const F6: u8 = 0x75;
     const F10: u8 = 0x79;
     const F11: u8 = 0x7A;
@@ -327,7 +329,8 @@ fn chromium_would_open_hidden_ui(event: &KeyEvent) -> bool {
             (CTRL, b'D' | b'E' | b'K' | b'L' | b'O')
                 | (ALT, b'D' | b'E' | b'F' | MENU | LEFT_MENU | RIGHT_MENU)
                 | (CTRL_SHIFT, b'A' | b'B' | b'D' | b'L' | b'M')
-                | (ALT_SHIFT, b'A' | b'B' | b'I' | b'N' | b'P' | b'T')
+                | (ALT_SHIFT, b'A' | b'B' | b'N' | b'P' | b'T' | b'X' | b'Z')
+                | (ALT, b'1'..=b'9' | NUMPAD_1..=NUMPAD_9)
                 | (SHIFT, F6)
                 | (
                     BARE,
