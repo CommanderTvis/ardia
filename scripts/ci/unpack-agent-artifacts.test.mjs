@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import { STUCK } from "../lib/stuck.mjs";
 
 const YAML = requirePackage("yaml");
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -30,8 +31,14 @@ const runner = (t) => {
   return dir;
 };
 const downloaded = (dir, name) => join(dir, "agent-downloads", name);
-function run(dir, limit = unpack.env.AGENT_UNPACK_LIMIT_MB) {
-  const ran = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", unpack.run], { cwd: temp, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, RUNNER_OS: windows ? "Windows" : "Linux", AGENT_UNPACK_LIMIT_MB: limit } });
+const WITHOUT_LINKS = `import os, runpy, sys
+def refuse(*_, **__): raise OSError("no privilege to make links")
+os.symlink = refuse
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")`;
+function run(dir, limit = unpack.env.AGENT_UNPACK_LIMIT_MB, links = true) {
+  const command = links ? unpack.run : unpack.run.replace(" -I ", ' -I -c "$WITHOUT_LINKS" ');
+  const ran = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", command], { cwd: temp, encoding: "utf8", timeout: STUCK, killSignal: "SIGKILL", env: { ...process.env, RUNNER_TEMP: dir, RUNNER_OS: windows ? "Windows" : "Linux", AGENT_UNPACK_LIMIT_MB: limit, WITHOUT_LINKS } });
   return { status: ran.status, said: ran.stdout + ran.stderr };
 }
 function pack(dir, name, files) {
@@ -46,13 +53,19 @@ function craft(dir, name, members) {
   const python = `import io, json, sys, tarfile
 with tarfile.open(sys.argv[1], "w:gz") as made:
     for name, kind, value, *pax in json.load(sys.stdin):
+        size = pax[0].pop("negative", None) if pax else None
         member = tarfile.TarInfo(name)
         member.pax_headers = pax[0] if pax else {}
         member.type = getattr(tarfile, kind)
         text = value.encode() if kind == "REGTYPE" else b""
         member.linkname = "" if kind == "REGTYPE" else value
         member.size = len(text)
-        made.addfile(member, io.BytesIO(text))`;
+        if size:
+            member.size = size
+            made.fileobj.write(member.tobuf(tarfile.GNU_FORMAT))
+            made.offset += tarfile.BLOCKSIZE
+        else:
+            made.addfile(member, io.BytesIO(text))`;
   execFileSync(windows ? "python" : "python3", ["-I", "-c", python, join(downloaded(dir, name), "artifact.tgz")], { input: JSON.stringify(members) });
 }
 
@@ -178,6 +191,42 @@ test("artifacts that unpack to more than the limit fail the step before they fil
     assert.deepEqual(readdirSync(downloaded(dir, `22/agent-check-${name}`)), ["artifact.tgz"]);
   }
   for (const name of ["3", "4"]) assert.deepEqual(readdirSync(downloaded(dir, `22/agent-check-${name}`)).toSorted(), ["a", "artifact.tgz"], "a refused one takes no room");
+});
+
+test("a negative size can't make room for more than the limit", real, (t) => {
+  const dir = runner(t);
+  const three = ["big", "REGTYPE", "0".repeat(3 << 20)];
+  craft(dir, "23/agent-check-dir", [["folder", "DIRTYPE", "", { negative: -(4 << 20) }], three]);
+  craft(dir, "23/agent-check-file", [["file", "REGTYPE", "", { negative: -(4 << 20) }], three]);
+  const { status, said } = run(dir, "2");
+  assert.equal(status, 1, said);
+  assert.doesNotMatch(said, /Traceback/);
+  assert.match(said, /::error::couldn't unpack 23\/agent-check-dir: 'folder' has a negative size/);
+  assert.match(said, /::error::couldn't unpack 23\/agent-check-file: ('file' has a negative size|invalid offset)/, "newer Pythons refuse it themselves");
+  for (const name of ["dir", "file"]) assert.deepEqual(readdirSync(downloaded(dir, `23/agent-check-${name}`)), ["artifact.tgz"]);
+});
+
+test("where links can't be made, a copy is counted once", real, (t) => {
+  const dir = runner(t);
+  const file = ["a", "REGTYPE", "0".repeat(1 << 20)];
+  craft(dir, "24/agent-check-fits", [file, ["b", "SYMTYPE", "a"]]);
+  const fits = run(dir, "2", false);
+  assert.equal(fits.status, 0, fits.said);
+  assert.equal(readFileSync(join(downloaded(dir, "24/agent-check-fits"), "b")).length, 1 << 20);
+  rmSync(downloaded(dir, "24"), { recursive: true });
+  craft(dir, "24/agent-check-over", [file, ["b", "SYMTYPE", "a"], ["c", "SYMTYPE", "a"]]);
+  const over = run(dir, "2", false);
+  assert.equal(over.status, 1, over.said);
+  assert.match(over.said, /unpack to more than 2 MB/);
+});
+
+test("a hard link to a link is refused, since the copy would point somewhere else", { skip: real.skip || (windows && "links need a privilege") }, (t) => {
+  const dir = runner(t);
+  craft(dir, "25/agent-check-moved", [["target", "REGTYPE", "x"], ["deep/link", "SYMTYPE", "../target"], ["link", "LNKTYPE", "deep/link"]]);
+  const { status, said } = run(dir);
+  assert.equal(status, 1, said);
+  assert.match(said, /::error::couldn't unpack 25\/agent-check-moved: 'link' is a hard link to a symbolic link/);
+  assert.deepEqual(readdirSync(downloaded(dir, "25/agent-check-moved")), ["artifact.tgz"]);
 });
 
 test("a cut-off archive fails the step and says which one", real, (t) => {

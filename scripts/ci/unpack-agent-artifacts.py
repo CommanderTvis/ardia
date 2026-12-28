@@ -8,7 +8,7 @@ import zlib
 MAC_METADATA = b"\x00\x05\x16\x07"
 
 
-class TooLarge(tarfile.TarError):
+class Refused(tarfile.TarError):
     pass
 
 
@@ -17,13 +17,28 @@ class Room:
         self.megabytes = megabytes
         self.left = megabytes << 20
 
-    def checked(self, member, into):
-        if member.name.startswith("/"):
-            raise tarfile.AbsolutePathError(member)
-        self.left -= member.size
+    def take(self, size):
+        self.left -= size
         if self.left < 0:
-            raise TooLarge(f"the artifacts of one run unpack to more than {self.megabytes} MB")
-        return tarfile.data_filter(member, into)
+            raise Refused(f"the artifacts of one run unpack to more than {self.megabytes} MB")
+
+
+class Archive(tarfile.TarFile):
+    room = None
+
+    def makefile(self, tarinfo, targetpath):
+        self.room.take(tarinfo.size)
+        super().makefile(tarinfo, targetpath)
+
+
+def checked(member, into):
+    if member.size < 0:
+        raise Refused(f"{member.name!r} has a negative size")
+    if member.name.startswith("/"):
+        raise tarfile.AbsolutePathError(member)
+    if member.islnk() and os.path.islink(os.path.join(into, member.linkname)):
+        raise Refused(f"{member.name!r} is a hard link to a symbolic link")
+    return tarfile.data_filter(member, into)
 
 
 def drop_mac_metadata(opened):
@@ -45,8 +60,9 @@ def unpack(packed, name, room):
     shutil.rmtree(opened, ignore_errors=True)
     opened.mkdir()
     try:
-        with tarfile.open(packed, "r:gz") as archive:
-            archive.extractall(opened, filter=room.checked)
+        with Archive.open(packed, "r:gz") as archive:
+            archive.room = room
+            archive.extractall(opened, filter=checked)
         drop_mac_metadata(opened)
     except BaseException:
         shutil.rmtree(opened, ignore_errors=True)
