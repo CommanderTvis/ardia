@@ -2239,3 +2239,246 @@ fn a_returning_pin_takes_no_tab_in_a_split_so_ending_the_split_never_removes_it(
         pins_are_there("after the split");
     }
 }
+
+fn show(m: &Mac, tab: &TabId, url: &str, title: &str) {
+    edit(m, Action::ActivateTab { tab: tab.clone() });
+    let update = PageUpdate {
+        url: Some(url.into()),
+        title: Some(title.into()),
+        ..PageUpdate::default()
+    };
+    let tab = tab.clone();
+    edit(m, Action::UpdatePage { tab, update });
+}
+
+fn restart(m: &mut Mac) {
+    let mut s = (*m.store.snapshot()).clone();
+    for tab in Arc::make_mut(&mut s.tabs).values_mut() {
+        Arc::make_mut(tab).page = Default::default();
+    }
+    s.refresh_frozen_count();
+    crate::rebase_tests::relaunch(m, s, "again");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PinPlace {
+    Folder,
+    Loose,
+    TopApp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Moves,
+    Renames,
+    GivesAnIcon,
+}
+
+const PLACES: [PinPlace; 3] = [PinPlace::Folder, PinPlace::Loose, PinPlace::TopApp];
+const CHANGES: [Change; 3] = [Change::Moves, Change::Renames, Change::GivesAnIcon];
+
+fn three_with_a_pin(place: PinPlace, b_shares_windows: bool) -> ([Mac; 3], tempfile::TempDir) {
+    let (macs, folder) = three_with_a_folder(false, b_shares_windows);
+    let [a, b, c] = &macs;
+    let tab = pinned_tab(a, MAIL);
+    match place {
+        PinPlace::Folder => {
+            let docs = pinned_tab(a, DOCS);
+            let s = a.store.snapshot();
+            let group = s.group_of(docs.as_str()).expect(DOCS).id.clone();
+            let tabs = vec![tab.clone()];
+            edit(a, Action::DropIntoGroup { group, tabs });
+        }
+        PinPlace::Loose => {}
+        PinPlace::TopApp => {
+            let (tab, pin) = (tab.clone(), Some(TabPin::TILE));
+            edit(a, Action::SetPin { tab, pin });
+        }
+    }
+    show(a, &tab, MAIL, "Mail");
+    settle(&[a, b, c]);
+    show(b, &pinned_tab(b, MAIL), MAIL, "Mail");
+    settle(&[a, b, c]);
+    settle(&[a, b, c]);
+    (macs, folder)
+}
+
+fn make(m: &Mac, change: Change) {
+    let tab = pinned_tab(m, MAIL);
+    match change {
+        Change::Moves => {
+            if m.store.snapshot().tabs[&tab].pin.is_some() {
+                let pin = Some(TabPin::Row);
+                edit(m, Action::SetPin { tab, pin });
+            }
+            put_into(m, "Moved");
+        }
+        Change::Renames => {
+            let title = Some("Post".into());
+            edit(m, Action::RenameTab { tab, title });
+        }
+        Change::GivesAnIcon => {
+            let icon = Some("star".into());
+            edit(m, Action::SetTabIcon { tab, icon });
+        }
+    }
+}
+
+fn has(m: &Mac, change: Change) -> bool {
+    let s = m.store.snapshot();
+    let tab = &s.tabs[&pinned_tab(m, MAIL)];
+    match change {
+        Change::Moves => s
+            .group_of(tab.id.as_str())
+            .is_some_and(|g| g.name == "Moved"),
+        Change::Renames => tab.custom_title.as_deref() == Some("Post"),
+        Change::GivesAnIcon => tab.custom_icon.as_deref() == Some("star"),
+    }
+}
+
+fn page_told(m: &Mac) -> (String, String) {
+    let key = format!("{PIN_TAB}{}", {
+        let s = m.store.snapshot();
+        s.tabs[&pinned_tab(m, MAIL)].pin_key().to_owned()
+    });
+    let inner = m.engine.inner.lock();
+    let mut scopes = inner.scopes.values();
+    let record = scopes
+        .find_map(|scope| scope.records.get(&key))
+        .expect("a record");
+    let text = |field: &str| record.v[field].as_str().unwrap_or_default().to_owned();
+    (text("u"), text("ti"))
+}
+
+#[test]
+fn a_change_that_has_arrived_survives_somebody_going_on_in_the_pin() {
+    let mut undone = Vec::new();
+    for way in 0..36 {
+        let (place, change) = (PLACES[way % 3], CHANGES[way / 3 % 3]);
+        let [restarts, shares_windows] = [9, 18].map(|bit| way / bit % 2 == 1);
+        let case = format!("{place:?} {change:?} restarts {restarts} shares {shares_windows}");
+        let (mut macs, _folder) = three_with_a_pin(place, shares_windows);
+        if restarts {
+            let [a, b, c] = &macs;
+            show(a, &pinned_tab(a, MAIL), CHANGED, "Changed");
+            settle(&[a, b, c]);
+            restart(&mut macs[1]);
+        }
+        let [a, b, c] = &macs;
+        make(a, change);
+        a.cycles(1);
+        if !restarts {
+            show(b, &pinned_tab(b, MAIL), NEWS, "News");
+        }
+        b.cycles(1);
+        settle(&[a, b, c]);
+        settle(&[a, b, c]);
+        if !macs.iter().all(|m| has(m, change)) {
+            undone.push(case);
+        } else if !restarts {
+            let told = page_told(c);
+            let is_page = place == PinPlace::Folder || change == Change::Moves;
+            let want = if is_page { NEWS } else { MAIL };
+            assert_eq!(told, (want.to_owned(), "News".to_owned()), "{case}");
+        }
+    }
+    assert!(undone.is_empty(), "undone: {undone:#?}");
+}
+
+#[test]
+fn a_change_to_a_pin_that_came_back_is_not_undone_by_a_tab_that_was_left_over() {
+    let mut undone = Vec::new();
+    for way in 0..24 {
+        let [turned_off, restarts, by_c] = [1, 2, 4].map(|bit| way & bit != 0);
+        let change = CHANGES[way / 8];
+        let case = format!("off {turned_off} restarts {restarts} {change:?} by c {by_c}");
+        let (mut macs, folder) = three_with_a_pin(PinPlace::Loose, false);
+        let [a, b, c] = &macs;
+        show(c, &pinned_tab(c, MAIL), MAIL, "Mail");
+        settle(&[c, a, b]);
+        if turned_off {
+            a.engine.stop(false);
+        }
+        show(a, &pinned_tab(a, MAIL), CHANGED, "Changed");
+        unpin_by_hand(c);
+        settle(&[c, b]);
+        wait_for_later_time(&macs);
+        put_into(a, "New");
+        if turned_off {
+            a.engine
+                .enter_phrase(&pstr(folder.path()), &c.words())
+                .unwrap();
+        }
+        if restarts {
+            restart(&mut macs[1]);
+            restart(&mut macs[2]);
+        }
+        let [a, b, c] = &macs;
+        for m in [a, a, c, b, a] {
+            m.cycles(1);
+        }
+        let [first, second] = if by_c { [c, b] } else { [a, c] };
+        make(first, change);
+        first.cycles(1);
+        second.cycles(1);
+        settle(&[b, a, c]);
+        settle(&[a, b, c]);
+        if !macs.iter().all(|m| has(m, change)) {
+            undone.push(case);
+        }
+    }
+    assert!(undone.is_empty(), "undone: {undone:#?}");
+}
+
+#[test]
+fn a_page_somebody_goes_on_to_goes_out_in_the_same_sync() {
+    for is_moved in [false, true] {
+        let (macs, _folder) = three_with_a_pin(PinPlace::Folder, false);
+        let [a, b, c] = &macs;
+        show(a, &pinned_tab(a, MAIL), NEWS, "News");
+        if is_moved {
+            make(a, Change::Moves);
+        }
+        a.cycles(1);
+        c.cycles(1);
+        assert_eq!(page_told(c), (NEWS.to_owned(), "News".to_owned()));
+        assert_eq!(has(c, Change::Moves), is_moved);
+        settle(&[a, b, c]);
+        assert_eq!(page_told(b).0, NEWS);
+    }
+}
+
+#[test]
+fn a_page_in_a_pin_that_fell_asleep_is_not_replaced_by_somebody_elses_change() {
+    let (macs, _folder) = three_with_a_pin(PinPlace::Folder, false);
+    let [a, b, c] = &macs;
+    make(a, Change::Renames);
+    a.cycles(1);
+    let tab = pinned_tab(b, MAIL);
+    show(b, &tab, NEWS, "News");
+    let window = b.store.snapshot().tabs[&tab].window_id.clone();
+    open(b, &window, OTHER);
+    edit(b, Action::SleepTabs { tabs: vec![tab] });
+    b.cycles(1);
+    settle(&[a, b, c]);
+    for m in &macs {
+        assert_eq!(page_told(m).0, NEWS, "{}", m.name);
+    }
+}
+
+#[test]
+fn a_new_own_address_is_not_lost_when_somebody_else_renames_the_pin() {
+    for place in [PinPlace::Loose, PinPlace::TopApp] {
+        let (macs, _folder) = three_with_a_pin(place, false);
+        let [a, b, c] = &macs;
+        make(a, Change::Renames);
+        a.cycles(1);
+        let (tab, url) = (pinned_tab(b, MAIL), Some(NEWS.into()));
+        edit(b, Action::SetPinnedUrl { tab, url });
+        b.cycles(1);
+        settle(&[a, b, c]);
+        for m in &macs {
+            pinned_tab(m, NEWS);
+        }
+    }
+}

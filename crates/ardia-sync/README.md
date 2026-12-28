@@ -16,6 +16,16 @@ that is now the id of a tab with another key.
 
 Otherwise both are kept. `old_key_tests.rs` has the cases with three computers.
 
+### A page never undoes somebody's change
+
+A pin's page, folder, place, name and icon are one record, and the later one wins as a whole. So a page that somebody goes on to
+could undo a move that had already arrived in the folder (#19109, #19113). Each sync looks for changes twice, before and after
+it reads the others' files (`ExtractContext::has_pulled`). A new page is decided the second time, and it waits one sync if the
+others have a new folder, place, name or icon. Nothing is remembered for this, so a restart doesn't matter. Two things don't
+wait: a new own address of a loose pin, and the page of a sleeping pin, because applying the other record would replace the
+saved one. If the other change is still on its way, the later one wins. If the sync folder can't be read, the page waits until
+it can.
+
 What stays:
 
 - If the later computer gave a pin another address before it joined, both pins are kept. Nothing tells whether it still means the

@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use ardia_state::actions::keeps_last_page;
 use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::title_rest::TITLE_REST_MS;
 use ardia_state::{BrowserState, ProfileId};
@@ -103,6 +104,7 @@ pub(super) fn hold_told_pages(
     (prefix, title): (&'static str, &str),
     values: &mut IndexMap<String, Value>,
     base: &dyn Fn(&str) -> Option<Value>,
+    may_be_old: &dyn Fn(&str) -> bool,
     now: i64,
 ) -> Outgoing {
     let page_of = |v: &Value| {
@@ -113,6 +115,10 @@ pub(super) fn hold_told_pages(
         }
     };
     let copies = sent_pages(s, profile, prefix);
+    let keeps_its_page = |id: &str| {
+        let tab = s.tabs.get(id);
+        tab.is_some_and(|t| !t.page.is_asleep() || keeps_last_page(&s.settings, t))
+    };
     let mut pages = HashMap::new();
     with_told(cx, profile, prefix, |told| {
         told.retain(|key, _| values.contains_key(key));
@@ -133,6 +139,10 @@ pub(super) fn hold_told_pages(
                     told.insert(key.clone(), agreed);
                 }
                 Next::Held if !moved && !home_set => {
+                    value["u"] = Value::String(shared.url);
+                    value[title] = Value::String(shared.title);
+                }
+                Next::Goes if !home_set && keeps_its_page(&here.0) && may_be_old(key) => {
                     value["u"] = Value::String(shared.url);
                     value[title] = Value::String(shared.title);
                 }

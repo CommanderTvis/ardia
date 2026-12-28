@@ -359,6 +359,16 @@ fn choice_of(key: &str) -> Option<String> {
     key.strip_prefix(PIN_TAB).map(place_choice_key)
 }
 
+fn has_news(cx: &ExtractContext, key: &str) -> bool {
+    let theirs = cx.remote(key).filter(|v| !v.is_null());
+    let (Some(theirs), Some(was)) = (theirs, cx.base(key)) else {
+        return false;
+    };
+    ["g", "pos", "t", "i"]
+        .iter()
+        .any(|field| theirs.get(field) != was.get(field))
+}
+
 pub fn extract_pinned(
     cycle: &CycleContext,
     profile: &ProfileId,
@@ -373,6 +383,7 @@ pub fn extract_pinned(
         (PIN_TAB, "ti"),
         &mut values,
         &|k| cx.base(k),
+        &|k| !cx.has_pulled() || has_news(cx, k),
         cx.now,
     );
     super::removed_pins::note_left_over(cycle, profile, &s, cx.state(), &|k| cx.base(k));
