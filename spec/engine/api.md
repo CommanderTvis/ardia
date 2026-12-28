@@ -541,7 +541,7 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | `extensionWindow`, the window's size | `window.op` | `widthDip?`, `heightDip?` in the same snapshot: the whole window's size in the display server's logical units, not the page area | `{ok}` | `window_command(ExtensionWindow)`; a changed size goes out with the next snapshot, and on Wayland a resize alone sends one after about 100 ms. The host uses it on Wayland, where it can't measure the app's window: it divides the size by the desktop text scale (or the forced device scale) where Chromium scales its own windows by it, and answers `chrome.windows` with the result at 0,0. On X11 it asks the X server, and on Windows the window itself |
 | `extensionRequestFailed` | `window.op` | `request, error` | `{ok}` | `window_command(ExtensionRequestFailed)`, on any live window: an `extension*` event the app couldn't apply (unknown tab or window, a closing window, a Little Ardia target, a window that closed before its snapshot) |
 | `pageInFront` | `window.op` | `key` (the page the person sees in that window: the open Peek, else the active tab) | `{ok}` | `window_command(ActivateTab)`, after the page is shown; sent only to a host whose `host.info` has `pageInFront: true`. The Windows host keeps every visible page in its own `Browser`; it marks this page's as the last active one, as `WindowHost::NoteHostActivated` does on Mac, so `tabs.query({active: true, lastFocusedWindow: true})` finds the page in front |
-| `openExtensionView` | `window.op` | `url, profile, kind, key`, and `request` from the `extensionActionPopup` event it answers (Windows and Linux; `{tab: null}` once that request is over, which is after ten seconds when the app opens nothing) | `{tab}` | `open_extension_view` |
+| `openExtensionView` | `window.op` | `url, profile, kind, key`, and `request` from the `extensionActionPopup` event it answers (on Windows and Linux that request ends as failed after ten seconds when the app opens nothing, and an open for a request that is over replies `{tab: null}`; a view that can't be made ends the request as failed at once and then replies `{tab: null}`; a host that refuses before it tries to make a view, for example because the profile isn't loaded, replies without ending the request, which then waits for its ten seconds; on the Mac an open for an older request leaves the waiting one alone, and one without a request can answer it only when a view is made) | `{tab}` | `open_extension_view` |
 | `restoreTab` | `window.op` | `state, profile, foreground, key, container?` | `{tab}` | `restore_tab` |
 | `duplicateTab` | `window.op` | `source` (key), `profile, foreground, key, container?` | `{tab}` | `duplicate_tab` |
 | `chromeWindowId` | `window.op` | `profile` | `{id}` | none; no Rust caller |
@@ -555,11 +555,20 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | `actionStates` | `tab.op` | `ids` | a map from extension id to `ExtensionActionState`, as the Mac bridge answers | `extension_action_states` |
 | `sidePanelUrl` | `tab.op` | `extensionId` | URL or null | `side_panel_url` |
 | `askBeforeLeaving` | `tab.op` | none | `{leave}` | `ask_before_leaving` |
+| `endSilentPage` | `tab.op` | `document` from the original question | `{ok}` acknowledges the request only | `TabCommand::EndSilentPage` |
 | `enterPip` | `tab.op` | `clickTime` | `PipEntry` | `enter_pip` |
 | `coverPage` / `uncoverPage` | `tab.op` | `keepShape` / `cover, fade` (`cover` a decimal string) | `{covered, cover}` with `cover` a decimal string / `{ok}` | `cover_page`, `uncover_page` |
 | `devToolsCall` | `tab.op` | `method, params, timeoutSeconds` | `{result}` | `devtools_call` |
 | `devToolsLayout` | `tab.op` | `width, height` | `DevToolsLayout` | `devtools_layout` |
 | `nativeView` | `tab.op` | `which` (0 page, 1 devtools) | `{handle}` as a decimal string, or null | `native_view_handle`, `devtools_view_handle` |
+
+After two seconds, `endSilentPage` asks the engine to stop the original document's renderer (#18917).
+The macOS host requires an unanswered question, no visible prompt and exclusive ownership on Chromium's
+UI sequence. If Chromium declines renderer shutdown, a deferred native close of that same silent
+document waits two more seconds for a reply, then starts the bounded per-tab unload. Showing a
+question, answering it or changing documents disarms the fallback. A task list cannot prove ownership. A worker can have no tab ID, and an OS PID can be reused.
+Linux and Windows return unsupported until they can track the pending question (#6739). No caller may
+fall back to terminating a process by PID or treat the command as a Leave answer.
 
 Deleting a profile's data is one service on every OS, `engineCall("ac_profile_data_delete", "", {"folder"})` with the
 app's folder name, whether or not the profile is loaded (`ac_profile_deletion.cc`). `{"deleted": true}` means the
@@ -887,7 +896,8 @@ App side, `AppPolicy::pre_handle_key` hands the event to the hosting window's GP
 With #5494: `DesktopEngine` sends the `op` verbs for the methods in [Coverage](#coverage) (in
 `crates/ardia-engine/src/desktop_ops.rs`; ids go out as keys, handles and profile names and come back the same way),
 keeping `tab.call` and `host.info` where v1 engines answer them and falling back to the old answer where an
-`unsupported` reply means a v1 engine (`ask_before_leaving`, `profile_info`, the prompts, `sleep_if_unused`). The
+`unsupported` reply means a v1 engine (`profile_info`, the prompts, `sleep_if_unused`).
+An unsupported `ask_before_leaving` returns an error. Only a successful `{leave: true}` approves a document. The
 quit-flow commands `answerTerminate` and `resolveCloseWithDownloads` stay with #5463; `askBeforeTerminating` goes to the Linux engine since #18597. The
 app exports moved into `crates/ardia-app-host`, and `loader/mod.rs` no longer looks for `ardiacore.dll` or
 `libardiacore.so` exporting `ardia_engine_api`: the engine loads the app, and the `ardia` binary on Linux and Windows
