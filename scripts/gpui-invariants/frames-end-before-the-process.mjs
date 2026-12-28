@@ -1,25 +1,50 @@
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { production, read, rust, rustFns } from "../lib/gpui-source.mjs";
+import { maskLiterals, read, root, rustFns, withoutComments } from "../lib/gpui-source.mjs";
 
 const submit = "third_party/gpui/gpui_apple/src/metal_renderer/frames_at_exit.rs";
-const folders = ["third_party/gpui/gpui_apple/src", "third_party/gpui/gpui_macos/src", "crates"];
+const metal = "third_party/gpui/gpui_apple/src/metal_renderer.rs";
+const layerTests = "third_party/gpui/gpui_apple/src/fast/layers/tests.rs";
+const metalOnly = /^third_party\/gpui\/gpui_(?:apple|macos)\//;
+const sources = ["third_party/gpui", "crates"].flatMap((folder) => readdirSync(join(root, folder), { recursive: true })
+  .map((path) => `${folder}/${path.replaceAll("\\", "/")}`).filter((path) => path.endsWith(".rs"))).sort();
 
-const leftBehind = (code) => rustFns(code).flatMap(({ name, body }) => [...body.matchAll(/\b(\w+)\s*\.commit\(\)/g)]
-  .filter(([, frame]) => !new RegExp(String.raw`\b${frame}\s*\.waitUntilCompleted\(\)|\bwait_until_rendered\(&${frame}\)|\bwait_for_gpu\(\s*\|\|\s*${frame}\s*\.status\(\)`).test(body))
-  .map(([, frame]) => `${name}: ${frame}`));
+const waited = /^(\w+)\s*\.commit\(\);\s*(?:\1\s*\.waitUntilCompleted\(\);|(?:\w+::)*wait_until_rendered\(&\1\)|(?:\w+::)*wait_for_gpu\(\s*\|\|\s*\1\s*\.status\(\),)/;
+const leftBehind = (source) => rustFns(maskLiterals(withoutComments(source))).flatMap(({ name, body }) => [...body.matchAll(/(?:\b\w+\s*)?\.commit\(\)/g)]
+  .filter(({ index }) => !waited.test(body.slice(index)))
+  .map(() => name));
 
 test("no process leaves a frame on the GPU when it ends (#19004)", () => {
-  const drawing = folders.flatMap(rust).filter((path) => /\bMTLCommandBuffer\b/.test(read(path)));
-  assert.ok(drawing.includes(submit));
-  for (const path of drawing) {
-    const found = leftBehind(production(read(path)));
-    assert.deepEqual(found, path === submit ? ["submit: frame"] : [], `${path}: commit through frames_at_exit::submit, or wait for the frame in the same function; a test process that ends first makes the CI Macs fail another test's frame`);
-  }
-  assert.match(production(read(submit)), /running::watch\(frame\);\s*frame\.commit\(\);/);
+  const drawing = sources.filter((path) => metalOnly.test(path) || /\bMTLCommandBuffer\b/.test(read(path)));
+  for (const path of [submit, metal, layerTests]) assert.ok(drawing.includes(path), path);
+  for (const path of drawing) assert.deepEqual(leftBehind(read(path)), path === submit ? ["submit"] : [], `${path}: commit through frames_at_exit::submit, or wait for the frame in the very next statement; a test process that ends first makes the CI Macs fail another test's frame`);
+  assert.match(withoutComments(read(submit)), /running::watch\(frame\);\s*frame\.commit\(\);/);
 });
 
-test("the check knows a frame that is waited for from one that is left behind", () => {
-  for (const code of ["fn a() { frame.commit(); }", "fn a() { first.commit(); second.commit(); second.waitUntilCompleted(); }", "fn a() { frame.commit(); }\nfn b() { frame.waitUntilCompleted(); }"]) assert.equal(leftBehind(code).length, 1, code);
-  for (const code of ["fn a() { submit(&frame); }", "fn a() { frame.commit(); frame.waitUntilCompleted(); }", "fn a() { frame.commit(); wait_until_rendered(&frame)?; }", "fn a() { frame.commit(); wait_for_gpu(|| frame.status(), || frame.error(), now)?; }", "fn a() { CATransaction::commit(); }"]) assert.deepEqual(leftBehind(code), [], code);
+test("the check sees tests, and only a wait that surely runs counts", () => {
+  for (const path of [layerTests, metal]) {
+    const lost = read(path).replace(/(\.commit\(\);)\s*(?:crate::metal_renderer::)?wait_until_rendered\(&\w+\)[^;]*;/, "$1");
+    assert.notEqual(lost, read(path), path);
+    assert.equal(leftBehind(lost).length, 1, `${path}: a test that lost its wait is noticed`);
+  }
+  for (const code of [
+    "fn a() { frame.commit(); }",
+    "fn a() { queue.commandBuffer()?.commit(); }",
+    "fn a() { frame.commit(); let unused = || frame.waitUntilCompleted(); }",
+    "fn a() { frame.commit(); if slow { frame.waitUntilCompleted(); } }",
+    "fn a() { if drawn { frame.commit(); } frame.waitUntilCompleted(); }",
+    "fn a() { frame.commit(); other.waitUntilCompleted(); }",
+    "fn a() { frame.waitUntilCompleted(); frame.commit(); }",
+    "fn a() { frame.commit(); }\nfn b() { frame.waitUntilCompleted(); }",
+    "#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() { frame.commit(); }\n}",
+  ]) assert.equal(leftBehind(code).length, 1, code);
+  for (const code of [
+    "fn a() { submit(&frame); }",
+    "fn a() { frame.commit();\n frame.waitUntilCompleted(); }",
+    "fn a() { frame.commit(); crate::metal_renderer::wait_until_rendered(&frame)?; }",
+    "fn a() { frame.commit(); wait_for_gpu(|| frame.status(), || frame.error(), now)?; }",
+    "fn a() { CATransaction::commit(); }",
+  ]) assert.deepEqual(leftBehind(code), [], code);
 });
