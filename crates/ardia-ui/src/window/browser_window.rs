@@ -180,6 +180,7 @@ pub struct BrowserWindowView {
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
     pub(super) dock_slide: Option<super::dock_motion::DockSlide>,
+    edge_spring: Option<crate::sidebar::resize::EdgeSpring>,
     slide_frames: Option<crate::window::slide_frames::SlideFrames>,
     pub(crate) peek: Motion,
     pub(crate) float_morph: Motion,
@@ -616,6 +617,7 @@ impl BrowserWindowView {
             ui: ChromeUi::default(),
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
             dock_slide: None,
+            edge_spring: None,
             slide_frames: None,
             peek: Motion::rest(0.0),
             float_morph: Motion::rest(0.0),
@@ -1813,6 +1815,7 @@ impl BrowserWindowView {
                 let limit = ardia_theme::layout::sidebar_width_limit(Some(crate::scale::points(
                     window.viewport_size().width,
                 )));
+                self.edge_spring = None;
                 self.ui.sidebar_drag = Some(crate::sidebar::resize::rubber_band(
                     width,
                     ardia_theme::layout::SIDEBAR_MIN_WIDTH,
@@ -1824,6 +1827,7 @@ impl BrowserWindowView {
                 if let Some(width) = self.ui.sidebar_drag.take() {
                     ardia_telemetry::counts::count("sidebar_resizes");
                     self.resize_sidebar(width, window, cx);
+                    self.spring_edge_back(width, window, cx);
                     cx.notify();
                 }
             }
@@ -3225,6 +3229,32 @@ impl BrowserWindowView {
             && self.state.effective_layout(self.window_id.as_str()) != EffectiveLayout::TopStrip
     }
 
+    fn spring_edge_back(&mut self, from: f32, window: &Window, cx: &App) {
+        let limit = ardia_theme::layout::sidebar_width_limit(Some(crate::scale::points(
+            window.viewport_size().width,
+        )));
+        let stretched = !(ardia_theme::layout::SIDEBAR_MIN_WIDTH..=limit).contains(&from);
+        self.edge_spring = if stretched && !self.reduce_motion(cx) {
+            crate::sidebar::resize::EdgeSpring::back(
+                from,
+                self.saved_sidebar_width(window),
+                crate::sidebar::motion_clock::now(),
+            )
+        } else {
+            None
+        };
+    }
+
+    fn saved_sidebar_width(&self, window: &Window) -> f32 {
+        let (width, _) = crate::scale::logical_size(window.viewport_size());
+        self.state.sidebar_width(Some(width))
+    }
+
+    fn springing_width(&self, window: &Window, now: Instant) -> Option<f32> {
+        self.edge_spring?
+            .width(self.saved_sidebar_width(window), now)
+    }
+
     fn resize_sidebar(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
         let limit = ardia_theme::layout::sidebar_width_limit(Some(crate::scale::points(
             window.viewport_size().width,
@@ -4329,6 +4359,7 @@ impl BrowserWindowView {
         let sidebar_width = self
             .ui
             .sidebar_drag
+            .or_else(|| self.springing_width(window, now))
             .unwrap_or_else(|| self.state.sidebar_width(Some(width)));
         let corner = crate::window::layout::window_corner_in(self.host.window_corner(window));
         let morph = FloatMorph {
@@ -5604,6 +5635,7 @@ impl BrowserWindowView {
         let toolbar_gliding = toolbar_moving
             && crate::content::auto_hide::with_motion(&self.window_id, |m| m.gliding(now));
         let dock_moving = self.dock_moving(now);
+        let edge_springing = self.springing_width(window, now).is_some();
         self.follow_theme_blend(&layout, strip_cover, window, cx);
         if toolbar_gliding || self.peek.running(now) {
             window.request_interactive_frame();
@@ -5614,6 +5646,7 @@ impl BrowserWindowView {
             || panel_motion.moving
             || share_moving
             || toolbar_moving
+            || edge_springing
         {
             if dock_moving {
                 window.hold_interactive_motion();
@@ -5977,6 +6010,7 @@ impl BrowserWindowView {
                     trailing: edge,
                     sidebar_x,
                     sidebar_width: sidebar_w,
+                    springing: edge_springing,
                 },
             )
         };
