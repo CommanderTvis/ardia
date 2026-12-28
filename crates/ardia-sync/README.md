@@ -48,14 +48,14 @@ Which page the removed pin had is only known until Ardia restarts. After that su
 back with another page.
 
 A computer that already had the page as its own pin before it joined knows the tab by its own key. So it notes in memory which
-pin such a tab was, and gives the tab that pin's key when the pin comes back (#18569). The page is still there twice, once as the
-pin and once as the ordinary tab, after a restart in between, with "All Open Tabs" synced (#18763), and with "Share tabs across
-windows" and more than one window (#18775).
+pin such a tab was (#18569). When the pin comes back, the tab gets that pin's key, unless it has been pinned again by hand or
+another tab already has the key. The page is still there twice, once as the pin and once as the ordinary tab, after a restart in
+between, with "All Open Tabs" synced (#18763), and with "Share tabs across windows" and more than one window (#18775).
 
-After each sync, all windows take over the pins of the first window whose pins changed, looking at the front one first. If a
-returning pin took a tab that's only open in another window, and something else changed in front in the same sync, the pin was
-dropped again. The next sync then removed it everywhere (#18925). So a pin that comes back outside a folder only takes a tab in the front
-window. Otherwise it gets a new tab, and the open one stays an ordinary tab beside it.
+After each sync, all windows take over the pins of the first window whose pins changed, looking at the front one first. A pin
+that's only placed in another window is dropped if something else changed in front, and the next sync removes it everywhere
+(#18925). So if a returning pin's tab is only open in another window, the pin gets a new tab in the front window, and the open
+tab becomes that other window's copy of it.
 
 What stays:
 

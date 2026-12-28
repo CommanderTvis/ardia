@@ -367,14 +367,20 @@ pub fn pinned_state(
             }
         }
     }
-    open.retain(|key, _| !shares_tabs && !ids.tab_of_key.contains_key(key) && ids.comes_loose(key));
+    open.retain(|key, copies| {
+        let stays = |id: &TabId| ids.stays_in_its_group(&s, key, id);
+        let is_free = !shares_tabs && !ids.tab_of_key.contains_key(key);
+        is_free && ids.is_back(key) && !copies.iter().any(stays)
+    });
+    let mut elsewhere: IndexMap<String, Vec<TabId>> = IndexMap::new();
     for (key, copies) in open {
         let mut copies_here = copies.iter().filter_map(|id| s.tabs.get(id));
         if let Some(here) = copies_here.find(|t| scope.contains(&t.window_id)) {
             kept.insert(key, here.clone());
         } else {
             kept.shift_remove(&key);
-            moved_on.entry(key).or_default().extend(copies);
+            ids.gets_a_new_tab(&key);
+            elsewhere.insert(key, copies);
         }
     }
     let shared = shares_tabs.then(|| SharedKeys::beside(&s, profile));
@@ -853,6 +859,23 @@ pub fn pinned_state(
             Arc::make_mut(w).tab_ids.push(TabId::new(id.as_str()));
         }
     }
+    let mut copies_of_pins: HashSet<TabId> = HashSet::new();
+    for (key, copies) in &elsewhere {
+        let is_placed = ids
+            .tab_of_key
+            .get(key)
+            .is_some_and(|id| pins.contains_key(id));
+        let mut windows: HashSet<WindowId> = HashSet::new();
+        for id in copies.iter().filter(|_| is_placed) {
+            if let Some(tab) = tab_mut(&mut s, id.as_str())
+                && windows.insert(tab.window_id.clone())
+            {
+                tab.pin = Some(TabPin::Row);
+                copies_of_pins.insert(id.clone());
+            }
+        }
+    }
+    s.groups = Arc::new(groups::leave_groups(&s.groups, &copies_of_pins));
     let standalone: HashSet<TabId> = tile_order
         .iter()
         .filter(|id| s.tabs.get(id.as_str()).is_some_and(|t| t.pin.is_some()))

@@ -6,7 +6,7 @@ use ardia_state::groups::TabGroup;
 use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::scope::ApplyRecords;
 use ardia_state::tabs::{Tab, app_new_tab_address};
-use ardia_state::{BrowserState, ProfileId};
+use ardia_state::{BrowserState, ProfileId, TabId};
 use serde_json::Value;
 
 use super::tree::Tree;
@@ -57,17 +57,28 @@ impl<'a> Ids<'a> {
     }
 
     pub(super) fn is_back_on(&self, key: &str, url: &str) -> bool {
-        let is_back = self.arrives_with(&[PIN_TAB], key, "u").is_some();
-        is_back && !self.shows_another_page(key, url)
+        self.is_back(key) && !self.shows_another_page(key, url)
     }
 
-    pub(super) fn comes_loose(&self, key: &str) -> bool {
-        let is_listed = |folder: &str| {
-            let names = [PIN_GROUP, PIN_NEST_GROUP].map(|prefix| format!("{prefix}{folder}"));
-            names.iter().any(|name| self.visible.contains_key(name))
+    pub(super) fn is_back(&self, key: &str) -> bool {
+        self.arrives_with(&[PIN_TAB], key, "u").is_some()
+    }
+
+    pub(super) fn stays_in_its_group(&self, s: &BrowserState, key: &str, tab: &TabId) -> bool {
+        let Some(folder) = self.arrives_with(&[PIN_TAB], key, "g") else {
+            return false;
         };
-        let folder = self.arrives_with(&[PIN_TAB], key, "g");
-        self.arrives_with(&[PIN_TAB], key, "u").is_some() && !folder.is_some_and(is_listed)
+        let names = [PIN_GROUP, PIN_NEST_GROUP].map(|prefix| format!("{prefix}{folder}"));
+        let is_listed = names.iter().any(|name| self.visible.contains_key(name));
+        let mut left = s
+            .groups
+            .values()
+            .filter(|g| !g.pinned && g.pin_key() == folder);
+        !is_listed && left.any(|g| g.tab_ids.contains(tab))
+    }
+
+    pub(super) fn gets_a_new_tab(&mut self, key: &str) {
+        self.local(false, true, key);
     }
 
     pub(super) fn shows_another_page(&self, key: &str, url: &str) -> bool {
