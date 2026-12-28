@@ -10,6 +10,7 @@ use ardia_engine::mock::MockCall;
 use ardia_engine::{BrowserEngine, ContextMenuTarget, EngineEvent, MockBrowserEngine};
 use ardia_state::TabId;
 use ardia_state::actions::{Action, NewTab};
+use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_ui::site::SiteAnswer;
 use ardia_ui::{HostCommand, UiHost};
@@ -92,10 +93,7 @@ impl Translator for FakeTranslator {
 
     fn ready(&self, _source: &str, target: &str) -> Answer<bool> {
         let model = Arc::clone(&self.0);
-        let released = model
-            .holds_answers
-            .load(Ordering::SeqCst)
-            .then(|| waits::hold(&model, target));
+        let released = waits::held_if_asked(&model, Some(target));
         Box::pin(async move {
             if let Some(released) = released {
                 let _ = released.await;
@@ -150,7 +148,13 @@ impl Translator for FakeTranslator {
 
     fn open(&self, owner: &str) -> Answer<()> {
         self.0.opened.lock().push(owner.to_owned());
-        Box::pin(async { Ok(()) })
+        let released = waits::held_if_asked(&self.0, None);
+        Box::pin(async move {
+            if let Some(released) = released {
+                let _ = released.await;
+            }
+            Ok(())
+        })
     }
 
     fn cancel(&self, owner: &str) {
@@ -612,6 +616,57 @@ fn a_site_that_is_never_translated_still_waits_when_asked_and_a_switch_back_revi
     assert!(
         h.app.translate_view(&waiting.tab).translated,
         "asked for on purpose"
+    );
+}
+
+#[test]
+fn a_site_excluded_in_the_settings_file_ends_the_wait() {
+    let h = Harness::new(false);
+    let pass = h.hold_clock();
+    let waiting = waiting_for_languages(&h);
+    let state = h.app.store().snapshot();
+    let profile = state.tab(waiting.tab.as_str()).unwrap();
+    let sites = json!({ profile.profile_id.as_str(): ["lemonde.fr"] });
+    h.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("neverTranslateSites", sites),
+            from_sync: false,
+        })
+        .unwrap();
+    h.model.downloading.store(false, Ordering::SeqCst);
+    pass(GAP);
+    waiting.untouched("the site is excluded now");
+}
+
+#[test]
+fn an_older_request_that_reads_the_page_late_never_replaces_the_newer_one() {
+    let h = Harness::new(false);
+    let pass = h.hold_clock();
+    h.model.downloading.store(true, Ordering::SeqCst);
+    let tab = h.open("https://lemonde.fr/");
+    h.loaded(&tab);
+    let ask = |target: &str| {
+        let answer = SiteAnswer::TranslateTo(target.to_owned());
+        h.app.send(HostCommand::SiteAnswer(tab.clone(), answer));
+        h.pump();
+    };
+    h.engine.gate().hold(|kind| {
+        matches!(kind, ardia_engine::mock_gate::HeldKind::DevTools { method, .. }
+            if method == "Runtime.evaluate")
+    });
+    ask("de");
+    assert!(!h.engine.gate().held().is_empty());
+    h.engine.gate().stop_holding();
+    ask("es");
+    while h.engine.gate().release_all() > 0 {
+        h.pump();
+    }
+    h.model.downloading.store(false, Ordering::SeqCst);
+    pass(GAP);
+    pass(GAP);
+    assert_eq!(
+        h.page.lock().applied[0],
+        (2, Some("[es]Bonjour".to_owned()))
     );
 }
 

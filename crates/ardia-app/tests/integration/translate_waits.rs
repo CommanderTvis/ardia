@@ -14,17 +14,20 @@ const OTHER: &str = "https://lemonde.fr/autre";
 const STEPS: usize = 5;
 
 pub struct Held {
-    target: String,
+    target: Option<String>,
     release: oneshot::Sender<()>,
 }
 
-pub fn hold(model: &Model, target: &str) -> oneshot::Receiver<()> {
+pub fn held_if_asked(model: &Model, target: Option<&str>) -> Option<oneshot::Receiver<()>> {
+    if !model.holds_answers.load(Ordering::SeqCst) {
+        return None;
+    }
     let (release, released) = oneshot::channel();
     model.held.lock().push(Held {
-        target: target.to_owned(),
+        target: target.map(str::to_owned),
         release,
     });
-    released
+    Some(released)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,9 +43,10 @@ enum Step {
     Reload,
     Never,
     AllowAgain,
+    ShowOriginal,
 }
 
-const ALL: [Step; 11] = [
+const ALL: [Step; 12] = [
     Step::Ask,
     Step::AnswerOldest,
     Step::AnswerNewest,
@@ -54,6 +58,7 @@ const ALL: [Step; 11] = [
     Step::Reload,
     Step::Never,
     Step::AllowAgain,
+    Step::ShowOriginal,
 ];
 
 #[derive(Clone, Default)]
@@ -65,7 +70,7 @@ struct Expected {
     downloaded: bool,
     away: bool,
     never: bool,
-    held: Vec<usize>,
+    held: Vec<Option<usize>>,
 }
 
 impl Expected {
@@ -78,7 +83,7 @@ impl Expected {
             Step::Return => self.away,
             Step::Never => !self.never,
             Step::AllowAgain => self.never,
-            Step::Ask | Step::Pass | Step::TimeIsUp | Step::Reload => true,
+            Step::Ask | Step::Pass | Step::TimeIsUp | Step::Reload | Step::ShowOriginal => true,
         }
     }
 
@@ -95,9 +100,12 @@ impl Expected {
                 } else {
                     self.held.len() - 1
                 };
-                let newest = self.held[at] == self.asked;
-                if newest && !self.downloaded && self.waits_since.is_none() {
-                    self.waits_since = Some(self.now);
+                if self.held[at] == Some(self.asked) {
+                    self.waits_since = match self.waits_since {
+                        _ if self.downloaded => None,
+                        None => Some(self.now),
+                        since => since,
+                    };
                 }
             }
             Step::Downloaded => self.downloaded = true,
@@ -106,6 +114,7 @@ impl Expected {
             Step::Leave => (self.away, self.wanted) = (true, None),
             Step::Return => (self.away, self.wanted) = (false, None),
             Step::Reload => {}
+            Step::ShowOriginal => self.wanted = None,
             Step::Never => (self.never, self.wanted) = (true, None),
             Step::AllowAgain => self.never = false,
         }
@@ -159,17 +168,20 @@ impl<P: Fn(u64)> Run<'_, P> {
             }
             Step::Never => self.answer(SiteAnswer::NeverTranslate(true)),
             Step::AllowAgain => self.answer(SiteAnswer::NeverTranslate(false)),
+            Step::ShowOriginal => self.answer(SiteAnswer::ShowOriginal),
         }
     }
 
-    fn waiting_answers(&self) -> Vec<usize> {
+    fn waiting_answers(&self) -> Vec<Option<usize>> {
         let held = self.h.model.held.lock();
         let number = |target: &str| TARGETS.iter().position(|known| *known == target).unwrap() + 1;
-        held.iter().map(|held| number(&held.target)).collect()
+        held.iter()
+            .map(|held| held.target.as_deref().map(number))
+            .collect()
     }
 
     fn started(&self) -> bool {
-        !self.h.model.opened.lock().is_empty()
+        !self.h.page.lock().applied.is_empty()
     }
 
     fn started_for(&self) -> Option<String> {

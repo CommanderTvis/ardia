@@ -72,11 +72,12 @@ pub(crate) fn run() {
                     problem: Some(Problem::NotInstalled),
                 }),
         ),
+        None if std::env::var_os("CI").is_some() => {
+            run.check("CI's Macs have a language that isn't downloaded", false);
+        }
         None => {
-            eprintln!("every common language is downloaded here, so none can be told apart");
-            run.check(
-                "CI's Macs have a language that isn't downloaded",
-                std::env::var_os("CI").is_none(),
+            eprintln!(
+                "NOT CHECKED: every common language is downloaded here, so none can be told apart"
             );
         }
     }
