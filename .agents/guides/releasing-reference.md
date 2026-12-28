@@ -279,7 +279,7 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
 4. Tag and publish (the Release workflow does this itself): `git tag v<version> && git push origin main v<version>`,
    then `.claude/skills/release/scripts/publish.sh <version>` (`--dry-run` prints what it would do). Before it creates
    or uploads anything it stops if `official-plugins-history.json` has no `v<version>` entry matching the plugins the
-   tagged commit pins (the Release workflow skips this: its preflight already checked). It merges the
+   commit tagged on origin pins (the Release workflow skips this: its preflight already checked). It merges the
    appcast onto the feed as published right now (`appcast.py merge`), creates the release (a stable one as latest, a
    nightly as a prerelease that's never latest) with the DMG, zip, deltas and appcast,
    and checks the feed lists the version on GitHub and on ardia.dev. A nightly also re-uploads the merged feed onto the

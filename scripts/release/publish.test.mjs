@@ -44,7 +44,7 @@ const git = `#!/usr/bin/env bash
 for arg in "$@"; do
   case "$arg" in
     push) exit 0 ;;
-    ls-remote) [ -n "\${STUB_TAG:-}" ] && exit 0; exit "\${STUB_NO_TAG_STATUS:-2}" ;;
+    ls-remote) [ -n "\${STUB_REAL_ORIGIN:-}" ] && exec ${JSON.stringify(realGit)} "$@"; [ -n "\${STUB_TAG:-}" ] && exit 0; exit 2 ;;
     hash-object | commit-tree) echo 0123456789abcdef0123456789abcdef01234567; exit 0 ;;
   esac
 done
@@ -514,14 +514,28 @@ function releaseCheckout(t, { history = [], tag = true } = {}) {
   };
   pin(listed);
   writeFileSync(join(checkout, "apps/browser/official-plugins-history.json"), JSON.stringify({ version: 1, plugins: { cli: history } }));
-  const git = (...args) => execFileSync(realGit, ["-C", checkout, "-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { stdio: "pipe" });
+  const gitIn = (folder) => (...args) => execFileSync(realGit, ["-C", folder, "-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { stdio: "pipe" });
+  const git = gitIn(checkout);
+  const origin = testFolder("ac-publish-origin-");
+  gitIn(origin)("init", "-q", "--bare");
   git("init", "-q");
+  git("remote", "add", "origin", origin);
   git("add", "-A");
   git("commit", "-q", "-m", "release");
-  if (tag) git("tag", `v${unlisted}`);
+  if (tag) {
+    git("tag", `v${unlisted}`);
+    git("push", "-q", "origin", `v${unlisted}`);
+  }
+  const tagElsewhere = () => {
+    const other = testFolder("ac-publish-other-");
+    git("clone", "-q", checkout, other);
+    gitIn(other)("commit", "-q", "--allow-empty", "-m", "tagged elsewhere");
+    gitIn(other)("tag", "-a", "-m", "release", `v${unlisted}`);
+    gitIn(other)("push", "-q", origin, `v${unlisted}`);
+  };
   const stubbed = setup(t, { arch: "arm64", version: unlisted, script: join(checkout, ".agents/skills/release/scripts/publish.sh"), releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, nightly: {} } });
-  const run = (extra = [], env = {}) => stubbed.run(extra, { PUBLISH_PACKAGES_CHECKED: "0", STUB_TAG: "1", ...env });
-  return { run, pin };
+  const run = (extra = [], env = {}) => stubbed.run(extra, { PUBLISH_PACKAGES_CHECKED: "0", STUB_REAL_ORIGIN: "1", ...env });
+  return { run, pin, git, tagElsewhere };
 }
 
 test("publish.sh refuses a release whose official-plugins history has no entry for its tag, before it creates anything", (t) => {
@@ -550,15 +564,39 @@ test("publish.sh checks the history against the plugins the tagged commit pins, 
   assert.match(refused.err, /plugins\.cli v9\.9\.9-nightly\.1 has version 99\.0\.0/);
 });
 
-test("publish.sh asks for a release tag it lacks, and before the tag exists checks the checkout's plugins", (t) => {
-  const { run } = releaseCheckout(t, { history: [listed], tag: false });
+test("publish.sh checks the plugins origin's tag releases, not those of a local tag moved after the push", (t) => {
+  const { run, pin, git } = releaseCheckout(t, { history: [{ release: `v${unlisted}`, ...newerCli }] });
+  pin(newerCli);
+  git("commit", "-q", "-a", "-m", "bump");
+  git("tag", "-f", `v${unlisted}`);
+  const result = run(["--dry-run"]);
+  assert.equal(result.status, 1, result.out);
+  assert.deepEqual(result.commands, []);
+  assert.match(result.err, /plugins\.cli v9\.9\.9-nightly\.1 has version 99\.0\.0/);
+});
+
+test("publish.sh asks for the commit origin's tag releases when it isn't here", (t) => {
+  const { run, git, tagElsewhere } = releaseCheckout(t, { history: [listed], tag: false });
+  tagElsewhere();
   const unfetched = run(["--dry-run"]);
   assert.equal(unfetched.status, 1, unfetched.out);
-  assert.match(unfetched.err, /git fetch origin tag v9\.9\.9-nightly\.1/);
-  const unanswered = run(["--dry-run"], { STUB_TAG: "", STUB_NO_TAG_STATUS: "128" });
-  assert.equal(unanswered.status, 1, unanswered.out);
-  assert.match(unanswered.err, /couldn't ask origin/);
-  const untagged = run(["--dry-run"], { STUB_TAG: "" });
+  assert.match(unfetched.err, /git fetch origin refs\/tags\/v9\.9\.9-nightly\.1,/);
+  git("fetch", "-q", "origin", `refs/tags/v${unlisted}`);
+  const fetched = run(["--dry-run"]);
+  assert.equal(fetched.status, 0, fetched.err + fetched.out);
+  assert.match(fetched.out, /matches the pinned plugins for v9\.9\.9-nightly\.1/);
+});
+
+test("publish.sh stops when origin can't say what it tagged, and before the tag exists checks the checkout's plugins", (t) => {
+  const { run, git } = releaseCheckout(t, { history: [listed], tag: false });
+  const untagged = run(["--dry-run"]);
   assert.equal(untagged.status, 0, untagged.err + untagged.out);
   assert.match(untagged.out, /matches the pinned plugins for v9\.9\.9-nightly\.1/);
+  git("remote", "set-url", "origin", testFolder("ac-publish-no-origin-"));
+  for (const tagged of [false, true]) {
+    if (tagged) git("tag", `v${unlisted}`);
+    const unanswered = run(["--dry-run"]);
+    assert.equal(unanswered.status, 1, unanswered.out);
+    assert.match(unanswered.err, /couldn't ask origin what v9\.9\.9-nightly\.1 tags/);
+  }
 });
