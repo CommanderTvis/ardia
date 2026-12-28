@@ -754,7 +754,8 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   assert.equal(macos.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS, "-C link-arg=-Wl,-no_deduplicate");
   const gpuiJobs = YAML.parse(workflow("gpui.yml")).jobs;
   const windows = gpuiJobs["windows-build"];
-  assert.equal(windows.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, "-C link-arg=/DEBUG:NONE");
+  assert.equal(windows.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, "-C link-arg=/DEBUG:NONE -C link-arg=/DEBUG:SYMTAB");
+  assert.doesNotMatch(JSON.stringify(windows.steps), /crash-dumps|\.dmp/, "a crash dump holds the whole environment, and anyone can download an artifact");
   assert.equal(windows.env.CARGO_PROFILE_DEV_OPT_LEVEL, "0");
   assert.equal(windows.env.CARGO_PROFILE_DEV_CODEGEN_UNITS, "128");
   assert.equal(gpuiJobs.linux.env.CARGO_PROFILE_DEV_OPT_LEVEL, "0");
