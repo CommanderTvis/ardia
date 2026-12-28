@@ -2065,7 +2065,7 @@ test("Mac release checkouts omit unrelated media and skip release videos before 
     ...cargoWorkspaces(tracked()).find(({ manifest }) => manifest === "Cargo.toml").members.flatMap((dir) => [
       dir + "/Cargo.toml", ...explicitCargoTargets(dir, paths).map(({ entry }) => entry),
     ]),
-    ".github/release/mac-setup.sh", ".github/actions/rust-env/toolchain.sh",
+    ".github/release/mac-setup.sh", ".github/release/macos-cargo-copy.sh", ".github/actions/rust-env/toolchain.sh",
     "scripts/build-gpui-macos.sh", "scripts/lib/releases.sh", "scripts/lib/runtime-shaders.sh", "scripts/lib/cargo-path.sh",
     "scripts/lib/engine-symbols-published.sh", "scripts/engine/ci/release-eligible.sh",
     "scripts/ci/rustup.sh", "scripts/ci/xcode-cache-build.sh", "scripts/ci/metal-inputs.py",
@@ -2131,10 +2131,10 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
     const rust = steps.findIndex((s) => s.run?.includes("start_rustup"));
     assert.ok(index("cargo-inputs") >= 0 && index("cargo-inputs") < start && start < index("rustup-cache"));
     assert.ok(index("rustup-cache") < rust && rust < index("gpui-cache"));
-    assert.ok(start < index("gpui-cache") && index("gpui-cache") + 1 === index("metal") && index("metal") < setup);
+    assert.ok(start < index("gpui-cache") && index("gpui-cache") + 1 === index("gpui-cache-copy") && index("gpui-cache-copy") + 1 === index("metal") && index("metal") < setup);
     assert.equal(steps.filter((s) => s.run?.includes("metal-toolchain.sh")).length, 1);
     const metal = steps[index("metal")];
-    assert.equal(metal.env.MATCHED, "${{ steps.gpui-cache.outputs.cache-matched-key }}");
+    assert.equal(metal.env.MATCHED, "${{ steps.gpui-cache.outputs.cache-matched-key || steps.gpui-cache-copy.outputs.restored }}");
     assert.equal(metal.env.XCODE, "${{ steps.xcode.outputs.build }}");
     assert.match(metal.run, /-n "\$MATCHED" && -x scripts\/ci\/metal-fallback\/xcrun/);
     assert.match(metal.run, /start_bg metal scripts\/ci\/metal-toolchain.sh/);
