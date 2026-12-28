@@ -4468,6 +4468,14 @@ void TestThePagesVolumeReachesTheApp() {
   assert(fire() && sent.size() == 7 && volume() == "0");
   assert(tab->heard_player()->frame_routing_id == song.frame_routing_id);
 
+  tab->MediaSessionInfoChanged(MakeInfo(MediaSessionInfo::SessionState::kInactive, MediaPlaybackState::kPaused, false, {}));
+  observer->MediaDestroyed(song);
+  assert(!base::OneShotTimer::task && !tab->heard_player());
+  content::g_ardia_media_volume(wc.get(), song, 0.5);
+  observer->MediaStartedPlaying({false, true}, song);
+  assert(!base::OneShotTimer::task && tab->heard_player()->frame_routing_id == song.frame_routing_id);
+  tab->MediaSessionInfoChanged(playing());
+
   content::g_ardia_media_volume(wc.get(), song, 1);
   assert(base::OneShotTimer::task);
   observer->WebContentsDestroyed();
