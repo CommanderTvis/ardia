@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ardia_state::closed::{Removed, forget_removed_pages};
-use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES, page_key};
+use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, page_key};
 use ardia_state::sync_engine::scope::{Adapter, ApplyRecords, ExtractContext, Extraction};
 use ardia_state::sync_engine::{IndexMap, IndexSet};
 use ardia_state::{BrowserState, ProfileId};
@@ -420,7 +420,6 @@ pub fn plan_apply(
         }
         let mut times: Vec<i64> = have.iter().chain(fresh.iter()).copied().collect();
         times.sort_unstable();
-        let times = times.split_off(times.len().saturating_sub(MAX_VISIT_TIMES));
         let Some(last) = times.last().copied() else {
             continue;
         };
@@ -446,14 +445,16 @@ pub fn plan_apply(
         if let Some(kept) = kept.filter(|kept| kept.url != address) {
             plan.updates.insert(kept.url.clone(), None);
         }
-        let entry = HistoryEntry {
+        let mut entry = HistoryEntry {
             url: address.clone(),
             title,
             favicon: old.and_then(|o| o.favicon.clone()),
             visits,
             last_visit: last,
             visit_times: times,
+            earlier_visit: old.and_then(|o| o.earlier_visit),
         };
+        entry.keep_newest_visits();
         listed.insert(page_key(url), entry.clone());
         plan.updates.insert(address, Some(entry));
     }
@@ -525,6 +526,7 @@ mod tests {
             visits: times.len() as u32,
             last_visit: *times.last().unwrap(),
             visit_times: times.to_vec(),
+            earlier_visit: None,
         }
     }
 

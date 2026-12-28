@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use ardia_engine::{EngineError, EngineResult, ServiceEvent, Services};
 use ardia_state::actions::Action;
-use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES, same_entry};
+use ardia_state::history::{
+    History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES, earliest, same_entry,
+};
 use ardia_state::store::ReplaceLibraryOutcome;
 use ardia_state::{BrowserState, ProfileId};
 use serde::Deserialize;
@@ -35,15 +37,13 @@ impl WireHistoryRow {
         if self.u.is_empty() || !is_web_page_url(&self.u) {
             return None;
         }
-        let mut visit_times: Vec<i64> = self
+        let visit_times: Vec<i64> = self
             .v
             .into_iter()
             .filter(|at| at.is_finite() && *at > 0.0)
             .map(|at| at as i64)
             .collect();
-        let over = visit_times.len().saturating_sub(MAX_VISIT_TIMES);
-        visit_times.drain(..over);
-        Some(HistoryEntry {
+        let mut entry = HistoryEntry {
             url: self.u,
             title: self.t,
             favicon: None,
@@ -52,7 +52,10 @@ impl WireHistoryRow {
             }),
             last_visit: visit_times.last().copied().unwrap_or(0),
             visit_times,
-        })
+            earlier_visit: None,
+        };
+        entry.keep_newest_visits();
+        Some(entry)
     }
 }
 
@@ -103,13 +106,13 @@ fn merge_history_entry(existing: &mut HistoryEntry, incoming: HistoryEntry) {
     visit_times.extend(incoming.visit_times);
     visit_times.sort_unstable();
     visit_times.dedup();
-    let over = visit_times.len().saturating_sub(MAX_VISIT_TIMES);
-    visit_times.drain(..over);
+    existing.visit_times = visit_times;
+    existing.earlier_visit = earliest([existing.earlier_visit, incoming.earlier_visit]);
+    existing.keep_newest_visits();
     existing.visits = existing
         .visits
         .max(incoming.visits)
-        .max(u32::try_from(visit_times.len()).unwrap_or(u32::MAX));
-    existing.visit_times = visit_times;
+        .max(u32::try_from(existing.visit_times.len()).unwrap_or(u32::MAX));
     if incoming.last_visit > existing.last_visit {
         existing.url = incoming.url;
         existing.last_visit = incoming.last_visit;
@@ -1178,6 +1181,7 @@ mod tests {
             visits: 1,
             last_visit: 10,
             visit_times: vec![10],
+            earlier_visit: None,
         }];
         let kept = vec![HistoryEntry {
             url: "https://a.example/".into(),
@@ -1186,10 +1190,28 @@ mod tests {
             visits: 2,
             last_visit: 20,
             visit_times: vec![10, 20],
+            earlier_visit: None,
         }];
-        let merged = merged_history(engine, &kept);
+        let merged = merged_history(engine.clone(), &kept);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].title, "New");
+
+        let often = |times: std::ops::RangeInclusive<i64>, earlier_visit| HistoryEntry {
+            last_visit: *times.end(),
+            visit_times: times.collect(),
+            earlier_visit,
+            ..engine[0].clone()
+        };
+        for (engine, kept, earlier) in [
+            (often(41..=80, None), often(1..=40, None), Some(1)),
+            (often(41..=80, None), often(60..=80, Some(5)), Some(5)),
+            (often(41..=80, None), often(60..=80, None), None),
+        ] {
+            let merged = merged_history(vec![engine], &[kept]);
+            assert_eq!(merged[0].earlier_visit, earlier);
+            assert_eq!(merged[0].visit_times.last(), Some(&80));
+            assert!(merged[0].visit_times.len() <= MAX_VISIT_TIMES);
+        }
 
         let fragment_newer = vec![HistoryEntry {
             url: "https://example.com/docs#intro".into(),
@@ -1198,6 +1220,7 @@ mod tests {
             visits: 1,
             last_visit: 30,
             visit_times: vec![30],
+            earlier_visit: None,
         }];
         let base_older = vec![HistoryEntry {
             url: "https://example.com/docs".into(),
@@ -1206,6 +1229,7 @@ mod tests {
             visits: 1,
             last_visit: 10,
             visit_times: vec![10],
+            earlier_visit: None,
         }];
         let combined = merged_history(fragment_newer.clone(), &base_older);
         assert_eq!(combined.len(), 1);

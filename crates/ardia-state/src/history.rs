@@ -115,25 +115,63 @@ pub struct HistoryEntry {
         deserialize_with = "json::lenient"
     )]
     pub visit_times: Vec<Millis>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient"
+    )]
+    pub earlier_visit: Option<Millis>,
+}
+
+pub fn earliest(visits: impl IntoIterator<Item = Option<Millis>>) -> Option<Millis> {
+    visits.into_iter().flatten().min()
 }
 
 impl HistoryEntry {
+    pub fn keep_newest_visits(&mut self) {
+        while self.visit_times.len() > MAX_VISIT_TIMES
+            && let Some((at, &oldest)) = self
+                .visit_times
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, at)| **at)
+        {
+            self.visit_times.remove(at);
+            self.earlier_visit = earliest([self.earlier_visit, Some(oldest)]);
+        }
+    }
+
     fn without_visits(&self, gone: &Range<Millis>) -> Option<HistoryEntry> {
+        let cleared = |at: &Millis| gone.contains(at);
         let mut entry = self.clone();
-        entry.visit_times.retain(|at| !gone.contains(at));
+        entry.visit_times.retain(|at| !cleared(at));
+        entry.earlier_visit = self.earlier_visit.filter(|at| !cleared(at));
         let mut removed = self.visit_times.len() - entry.visit_times.len();
-        if gone.contains(&self.last_visit) {
+        removed += usize::from(entry.earlier_visit != self.earlier_visit);
+        if cleared(&self.last_visit) {
+            if entry.visit_times.is_empty() {
+                entry.visit_times.extend(entry.earlier_visit.take());
+            }
             entry.last_visit = *entry.visit_times.iter().max()?;
             removed += usize::from(!self.visit_times.contains(&self.last_visit));
         }
+        let oldest_listed = self.visit_times.iter().min();
+        let all_dropped_ones_cleared =
+            self.earlier_visit.as_ref().is_some_and(cleared) && oldest_listed.is_some_and(cleared);
         let left = u32::try_from(entry.visit_times.len()).unwrap_or(u32::MAX);
         let removed = u32::try_from(removed).unwrap_or(u32::MAX);
-        entry.visits = self.visits.saturating_sub(removed).max(left).max(1);
+        entry.visits = if all_dropped_ones_cleared {
+            left
+        } else {
+            self.visits.saturating_sub(removed).max(left)
+        }
+        .max(1);
         Some(entry)
     }
 
     fn visited_in(&self, range: &Range<Millis>) -> bool {
-        range.contains(&self.last_visit) || self.visit_times.iter().any(|at| range.contains(at))
+        let known = self.visit_times.iter().chain(&self.earlier_visit);
+        known.chain([&self.last_visit]).any(|at| range.contains(at))
     }
 
     pub fn row(&self) -> PageRow<'_> {
@@ -207,6 +245,7 @@ impl History {
                 visits: 0,
                 last_visit: at,
                 visit_times: Vec::new(),
+                earlier_visit: None,
             })
         };
         if !title.is_empty() {
@@ -218,8 +257,7 @@ impl History {
         entry.visits = entry.visits.saturating_add(1);
         entry.last_visit = entry.last_visit.max(at);
         entry.visit_times.push(at);
-        let over = entry.visit_times.len().saturating_sub(MAX_VISIT_TIMES);
-        entry.visit_times.drain(..over);
+        entry.keep_newest_visits();
         self.trim();
     }
 
@@ -469,6 +507,7 @@ mod tests {
             visits: 5,
             last_visit: NOW,
             visit_times: vec![NOW],
+            earlier_visit: None,
         };
         let stale = HistoryEntry {
             last_visit: NOW - 200 * DAY_MS,
@@ -500,6 +539,7 @@ mod tests {
             visits: visit_times.len() as u32 + unlisted,
             last_visit: visit_times.iter().copied().max().unwrap_or(9),
             visit_times,
+            earlier_visit: None,
         };
         for visited in 1..1_u32 << 5 {
             let times: Vec<Millis> = (1..=5).filter(|at| visited & 1 << (at - 1) != 0).collect();
@@ -535,7 +575,101 @@ mod tests {
         }
         assert_eq!(history.remove_between(30, 31), 0);
         let left = history.get("https://a.example/").unwrap();
-        assert_eq!(left.visit_times, vec![10; MAX_VISIT_TIMES]);
+        assert_eq!(left.visit_times, vec![10; MAX_VISIT_TIMES - 1]);
         assert_eq!((left.visits, left.last_visit), (MAX_VISIT_TIMES as u32, 10));
+    }
+
+    fn visited(groups: &[(Millis, usize)]) -> History {
+        let mut history = History::default();
+        for &(at, count) in groups {
+            for _ in 0..count {
+                history.record_visit(PAGE, "Kept", None, at);
+            }
+        }
+        history
+    }
+
+    const PAGE: &str = "https://a.example/";
+
+    #[test]
+    fn a_page_stays_exactly_while_a_visit_outside_the_cleared_range_is_left() {
+        let ranges: Vec<Range<Millis>> = (0..=4)
+            .flat_map(|from| (from + 1..=5).map(move |to| from..to))
+            .collect();
+        let mut outlived_the_list = 0;
+        for order in 0..4_usize.pow(3) {
+            for sizes in 0..3_usize.pow(3) {
+                let groups: Vec<(Millis, usize)> = (0..3)
+                    .map(|step| {
+                        let at = order / 4_usize.pow(step) % 4 + 1;
+                        let size = [1, MAX_VISIT_TIMES - 1, MAX_VISIT_TIMES + 1];
+                        (at as Millis, size[sizes / 3_usize.pow(step) % 3])
+                    })
+                    .collect();
+                let before = visited(&groups);
+                for first in &ranges {
+                    let mut history = before.clone();
+                    let listed = &before.get(PAGE).unwrap().visit_times;
+                    let list_is_cleared = listed.iter().all(|at| first.contains(at));
+                    let mut left = groups.clone();
+                    left.retain(|(at, _)| !first.contains(at));
+                    let count: usize = left.iter().map(|(_, count)| count).sum();
+                    let case = (&groups, first);
+                    assert_eq!(
+                        history.remove_between(first.start, first.end),
+                        usize::from(left.is_empty()),
+                        "{case:?}"
+                    );
+                    outlived_the_list += usize::from(list_is_cleared && !left.is_empty());
+                    check_left(&history, &left, &case);
+                    if let Some(entry) = history.get(PAGE) {
+                        assert!(entry.visits as usize >= count, "{case:?}");
+                    }
+                    for second in &ranges {
+                        let mut again = history.clone();
+                        again.remove_between(second.start, second.end);
+                        let mut left = left.clone();
+                        left.retain(|(at, _)| !second.contains(at));
+                        check_left(&again, &left, &(case, second));
+                    }
+                }
+            }
+        }
+        assert!(outlived_the_list > 100, "{outlived_the_list}");
+    }
+
+    fn check_left(history: &History, left: &[(Millis, usize)], case: &dyn std::fmt::Debug) {
+        let Some(entry) = history.get(PAGE) else {
+            return;
+        };
+        let known = entry.visit_times.iter().chain(&entry.earlier_visit);
+        for at in known.chain([&entry.last_visit]) {
+            assert!(
+                left.iter().any(|(kept, _)| kept == at),
+                "{case:?}: {at} is back"
+            );
+        }
+        assert_eq!(
+            entry.visit_times.iter().max(),
+            Some(&entry.last_visit),
+            "{case:?}"
+        );
+        assert!(entry.visits as usize >= entry.visit_times.len(), "{case:?}");
+    }
+
+    #[test]
+    fn a_page_visited_often_in_the_cleared_hour_goes_or_stays_by_its_older_visits() {
+        let hour = 100..200;
+        let mut often = visited(&[(150, MAX_VISIT_TIMES * 2)]);
+        assert_eq!(often.remove_between(hour.start, hour.end), 1);
+        let mut older = visited(&[(1, 1), (150, MAX_VISIT_TIMES * 2)]);
+        assert_eq!(older.remove_between(hour.start, hour.end), 0);
+        let entry = older.get(PAGE).unwrap();
+        assert_eq!((entry.last_visit, &entry.visit_times), (1, &vec![1]));
+        let mut newer = visited(&[(150, MAX_VISIT_TIMES * 2), (300, 1)]);
+        assert_eq!(newer.remove_between(hour.start, hour.end), 0);
+        let entry = newer.get(PAGE).unwrap();
+        assert_eq!((entry.visits, entry.last_visit), (1, 300));
+        assert_eq!(entry.earlier_visit, None);
     }
 }
