@@ -96,8 +96,8 @@ const OTHER = "tests::config_matrix::the_fast_matrix_matches_its_baseline_for_ke
 
 const nocapturePassing = [
   "running 2 tests",
-  `test ${PART} ... MATRIX fast InnerFolds sidebar: 6 cases, 2 finding(s)`,
-  "MATRIX\tfold outer group, active tab inside\trows rebuilt\tlayout=sidebar sidebar=docked\t40 rows",
+  `test ${PART} ... MATRIX fast InnerFolds sidebar: 6 cases, 1 finding(s)`,
+  "MATRIX\tfold inner group, active tab inside\trows rebuilt\tlayout=sidebar sidebar=docked\t40 rows",
   "ok",
   `test ${OTHER} ... MATRIX fast Keys top: 9 cases, 0 finding(s)`,
   "ok",
