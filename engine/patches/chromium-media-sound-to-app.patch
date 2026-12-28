@@ -3,7 +3,7 @@ Chromium only reports whether it is muted, so the Linux and Windows apps never k
 the shared desktop layer installs it.
 --- a/content/browser/media/media_web_contents_observer.cc
 +++ b/content/browser/media/media_web_contents_observer.cc
-@@ -34,6 +34,11 @@
+@@ -39,6 +39,11 @@
  
  namespace content {
  
@@ -15,7 +15,7 @@ the shared desktop layer installs it.
  namespace {
  
  AudibleMetrics* GetAudibleMetrics() {
-@@ -444,6 +449,14 @@
+@@ -452,6 +457,14 @@
  
    player_info->set_muted(muted);
    NotifyAudioStreamMonitorIfNeeded();
@@ -32,7 +32,7 @@ the shared desktop layer installs it.
  void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
 --- a/content/browser/media/media_web_contents_observer.h
 +++ b/content/browser/media/media_web_contents_observer.h
-@@ -244,6 +244,7 @@
+@@ -258,6 +258,7 @@
      void OnMediaPlaying() override;
      void OnMediaPaused(bool stream_ended) override;
      void OnMutedStatusChanged(bool muted) override;
