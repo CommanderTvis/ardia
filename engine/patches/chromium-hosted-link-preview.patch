@@ -62,7 +62,25 @@
    }
  }
  
-@@ -788,6 +792,9 @@
+@@ -766,14 +770,17 @@
+ void StatusBubbleViews::SetStatus(const std::u16string& status_text) {
+   if (size_.IsEmpty()) {
+     return;  // We have no bounds, don't attempt to show the popup.
+   }
+
+   if (status_text_ == status_text && !status_text.empty()) {
+     return;
+   }
+
+   if (!IsFrameVisible()) {
++    if (status_text.empty()) {
++      status_text_.clear();
++    }
+     return;  // Don't show anything if the parent isn't visible.
+   }
+
+   status_text_ = status_text;
+@@ -788,6 +795,9 @@
      view_->SetText(status_text_);
      SetBubbleWidth(GetStandardStatusBubbleWidth());
      view_->ShowInstantly();
@@ -72,7 +90,28 @@
    }
  }
  
-@@ -859,6 +866,9 @@
+@@ -794,14 +804,20 @@
+ void StatusBubbleViews::SetURL(const GURL& url) {
+   url_ = url;
+   if (size_.IsEmpty()) {
+     return;  // We have no bounds, don't attempt to show the popup.
+   }
+
+   if (url.is_empty() && status_text_.empty() && !popup_) {
+     return;
+   }
+
+   InitPopup();
++  if (view_->GetState() != StatusView::BubbleState::kHidden &&
++      !popup_->IsVisible()) {
++    CancelExpandTimer();
++    expand_view_->Stop();
++    view_->HideInstantly();
++  }
+
+   // If we want to clear a displayed URL but there is a status still to
+   // display, display that status instead.
+@@ -859,6 +875,9 @@
      // correctly.
      view_->AnimateForText(
          base::i18n::GetDisplayStringInLTRDirectionality(url_text_));
@@ -82,7 +121,7 @@
    }
  }
  
-@@ -878,7 +888,9 @@
+@@ -878,7 +897,9 @@
                                       bool left_content) {
    contains_mouse_ = !left_content;
    if (left_content) {
@@ -93,7 +132,7 @@
      return;
    }
    last_mouse_moved_location_ = location;
-@@ -914,6 +926,26 @@
+@@ -914,6 +935,26 @@
    relative_location.set_y(relative_location.y() -
                            (top_left.y() + position_.y()));
  
@@ -120,7 +159,7 @@
    // If the mouse is in a position where we think it would move the
    // status bubble, figure out where and how the bubble should be moved.
    if (relative_location.y() > -kMousePadding &&
-@@ -1000,6 +1032,12 @@
+@@ -1000,6 +1041,12 @@
    int expanded_bubble_width =
        std::min(GetWidthForURL(url_text_), GetMaxStatusBubbleWidth());
    is_expanded_ = true;
