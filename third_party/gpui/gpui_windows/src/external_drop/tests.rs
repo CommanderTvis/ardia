@@ -220,6 +220,14 @@ fn oversized_text_is_left_out_whole_and_keeps_the_link_beside_it() {
 }
 
 #[test]
+fn oversized_text_is_never_decoded() {
+    let long = vec![b'a'; ExternalItems::MAX_BYTES + 2];
+    let data: IDataObject = Dragged(vec![(CF_UNICODETEXT.0, long)]).into();
+    let text = Medium::text(&data, CF_UNICODETEXT.0, |_| panic!("decoded"));
+    assert!(text.is_none());
+}
+
+#[test]
 fn a_drag_without_files_links_or_text_is_refused() {
     assert_eq!(dropped(&[]), None);
     assert_eq!(dropped(&[(CF_DIB.0, vec![0; 40])]), None);
