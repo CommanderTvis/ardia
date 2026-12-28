@@ -2299,6 +2299,7 @@ export function defaultDeps() {
     waitUntilDrawn: async () => {},
     stopFilming: async () => {},
     finishRecording: async () => {},
+    closeScreen: async () => {},
     keepRejected: (videoPath, keptPath) => copyFileSync(videoPath, keptPath),
     ...platformOf(filmPlatform()).deps(),
   };
@@ -2673,6 +2674,11 @@ export async function executePlan(plan, customDeps = {}) {
       } catch (error) {
         if (!cleanupError) cleanupError = new Error(`scratch cleanup failed for ${ownedRunDir}: ${error?.message ?? error}`);
       }
+    }
+    try {
+      await deps.closeScreen();
+    } catch (error) {
+      if (!cleanupError) cleanupError = new Error(`the 2x screen didn't go away: ${error?.message ?? error}`);
     }
   }
 

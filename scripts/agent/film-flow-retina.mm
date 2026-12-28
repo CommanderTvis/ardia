@@ -1,5 +1,7 @@
 #import <AppKit/AppKit.h>
 
+#include <atomic>
+
 @interface CGVirtualDisplayMode : NSObject
 - (instancetype)initWithWidth:(unsigned)width height:(unsigned)height refreshRate:(double)rate;
 @end
@@ -24,9 +26,24 @@
 
 static constexpr unsigned kWidth = 1496, kHeight = 967;
 
+static std::atomic<bool> gFilmEnded{false};
+
+static void WatchForTheFilmsEnd() {
+  [NSThread detachNewThreadWithBlock:^{
+    char byte;
+    while (read(STDIN_FILENO, &byte, 1) > 0) {}
+    gFilmEnded = true;
+  }];
+}
+
+static bool RunsOnHostedMac() {
+  const char *actions = getenv("GITHUB_ACTIONS"), *runner = getenv("RUNNER_ENVIRONMENT");
+  return actions && runner && !strcmp(actions, "true") && !strcmp(runner, "github-hosted");
+}
+
 static bool TurnsUntil(bool (^done)(void)) {
   NSDate *end = [NSDate dateWithTimeIntervalSinceNow:15];
-  while (!done() && end.timeIntervalSinceNow > 0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  while (!done() && !gFilmEnded && end.timeIntervalSinceNow > 0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
   return done();
 }
 
@@ -35,7 +52,18 @@ static int Fail(const char *why) {
   return 1;
 }
 
-int main() {
+static bool IsOnline(CGDirectDisplayID display) {
+  return CGDisplayIsOnline(display) == 1;
+}
+
+static int WaitUntilGone(CGDirectDisplayID display) {
+  return TurnsUntil(^{ return !IsOnline(display); }) ? 0 : Fail("the virtual screen is still there");
+}
+
+int main(int argc, char **argv) {
+  if (argc == 2) return WaitUntilGone((CGDirectDisplayID)strtoul(argv[1], nullptr, 10));
+  WatchForTheFilmsEnd();
+  if (!RunsOnHostedMac()) return Fail("this changes the main screen, so it runs only on GitHub's own Macs");
   @autoreleasepool {
     [NSApplication sharedApplication].activationPolicy = NSApplicationActivationPolicyProhibited;
     if (!NSClassFromString(@"CGVirtualDisplay")) return Fail("this macOS has no CGVirtualDisplay");
@@ -54,7 +82,8 @@ int main() {
     settings.modes = @[ [[CGVirtualDisplayMode alloc] initWithWidth:kWidth height:kHeight refreshRate:60] ];
     if (!display || ![display applySettings:settings]) return Fail("macOS refused the virtual screen");
     const CGDirectDisplayID ours = display.displayID, before = CGMainDisplayID();
-    if (!TurnsUntil(^{ return (bool)CGDisplayIsOnline(ours); })) return Fail("the virtual screen never came online");
+    if (!TurnsUntil(^{ return IsOnline(ours); })) return Fail("the virtual screen never came online");
+    if (gFilmEnded) return Fail("the film ended first");
     CGDisplayConfigRef change;
     CGBeginDisplayConfiguration(&change);
     CGConfigureDisplayOrigin(change, ours, 0, 0);
@@ -65,15 +94,10 @@ int main() {
       return CGMainDisplayID() == ours && NSWidth(main.frame) == kWidth && NSHeight(main.frame) == kHeight && main.backingScaleFactor == 2;
     });
     if (!ready) return Fail("the main screen didn't become a 2x screen");
-    printf("retina %ux%u\n", kWidth, kHeight);
+    printf("retina %ux%u display %u\n", kWidth, kHeight, ours);
     fflush(stdout);
-    [NSThread detachNewThreadWithBlock:^{
-      char byte;
-      while (read(STDIN_FILENO, &byte, 1) > 0) {}
-      exit(0);
-    }];
-    [NSRunLoop.currentRunLoop addPort:[NSPort port] forMode:NSDefaultRunLoopMode];
-    while (display) [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:NSDate.distantFuture];
+    while (!gFilmEnded) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+    display = nil;
   }
   return 0;
 }

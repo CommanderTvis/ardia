@@ -83,14 +83,33 @@ const run = (command, args, options = {}) => execFileSync(command, args.map(Stri
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const about = (before, after) => before.length === after.length && before.reduce((count, value, at) => count + (Math.abs(value - after[at]) > 12), 0) < 8;
 
+const READY = /^retina \d+x\d+ display (\d+)$/m;
+
 export async function startRetinaScreen(program, args = [], timeoutMs = 45_000) {
-  const screen = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
-  await whenPrinted(screen, screen.stdout, /^retina \d+x\d+$/m, "The 2x screen", timeoutMs).catch(async (error) => {
-    await stop(screen, "SIGKILL");
+  const child = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
+  const said = await whenPrinted(child, child.stdout, READY, "The 2x screen", timeoutMs).catch(async (error) => {
+    await stop(child, "SIGKILL");
     throw error;
   });
-  for (const handle of [screen, screen.stdin, screen.stdout]) handle.unref();
-  return screen;
+  for (const handle of [child, child.stdin, child.stdout]) handle.unref();
+  return { child, program, args, display: READY.exec(said)[1] };
+}
+
+export function checkRetinaScreen({ child }) {
+  if (exited(child)) throw new Error(`the 2x screen ended during the film (${child.signalCode ?? child.exitCode}), so the two sides don't match`);
+}
+
+export async function endRetinaScreen({ child, program, args, display }, timeoutMs = 20_000) {
+  child.stdin.destroy();
+  try {
+    await endsWithin(child, timeoutMs, "The 2x screen");
+  } catch (error) {
+    await stop(child, "SIGKILL");
+    throw error;
+  }
+  const look = spawn(program, [...args, display], { stdio: "ignore" });
+  await endsWithin(look, timeoutMs, "The look for the 2x screen");
+  if (look.exitCode !== 0) throw new Error("macOS still has the 2x screen");
 }
 
 function refuse(env) {
@@ -102,6 +121,7 @@ function refuse(env) {
 export function visibleDeps(actions, host = process.env, { retina = false } = {}) {
   const recordings = new Map();
   let desk = null;
+  let screen = null;
   const windowsOf = ({ app }) => JSON.parse(run(desk, ["windows", app.pid]));
   const grab = (tapDir) => {
     const picture = join(tapDir, "look.png");
@@ -119,9 +139,10 @@ export function visibleDeps(actions, host = process.env, { retina = false } = {}
         if (retina) {
           const program = join(dirname(desk), "retina");
           build(program, "film-flow-retina.mm");
-          await startRetinaScreen(program);
+          screen = await startRetinaScreen(program);
         }
       }
+      if (screen) checkRetinaScreen(screen);
       const binary = join(appCopy, "Contents/MacOS", run("plutil", ["-extract", "CFBundleExecutable", "raw", join(appCopy, "Contents/Info.plist")]).trim());
       const launch = launchOf(binary, env.ARDIA_DATA_DIR);
       const log = openSync(logPath, "w");
@@ -162,6 +183,7 @@ export function visibleDeps(actions, host = process.env, { retina = false } = {}
     async pickTapVideo(tapDir) {
       const { recorder, movie, goneMs, endMs, windows, windowsAtEnd, windowKind } = recordings.get(tapDir);
       await endsWithin(recorder, (recordingSeconds(actions) + 30) * 1000, "screencapture");
+      if (screen) checkRetinaScreen(screen);
       if (!existsSync(movie)) throw new Error("screencapture wrote no film");
       const corner = run("ffmpeg", ["-v", "error", "-i", movie, "-vf", `fps=${VISIBLE_FPS},crop=16:16:iw-24:ih-24,scale=1:1:flags=area`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { encoding: "buffer" });
       const [pixels, seconds] = run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,duration", "-of", "csv=p=0", movie]).trim().split(",").map(Number);
@@ -177,6 +199,11 @@ export function visibleDeps(actions, host = process.env, { retina = false } = {}
       const recording = recordings.get(tapDir);
       recordings.delete(tapDir);
       for (const child of [recording?.marker, recording?.recorder]) if (child) await stop(child, "SIGKILL");
+    },
+    async closeScreen() {
+      const open = screen;
+      screen = null;
+      if (open) await endRetinaScreen(open);
     },
     prefersReducedMotion: () => true,
   };

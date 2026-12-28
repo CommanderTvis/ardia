@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { SCENARIOS, UsageError, assertHostedMac, buildPlan, checkScenarioFits, executePlan, inspectFootage, parseArgs } from "./film-flow-lib.mjs";
 import { until } from "./kill-while-deleting-lib.mjs";
-import { VISIBLE_FPS, cropTo, endsWithin, filmedPart, recordingSeconds, startRetinaScreen, visibleDeps, visibleEnvironment, whyNotVisible, windowToShow } from "./film-flow-visible.mjs";
+import { VISIBLE_FPS, checkRetinaScreen, cropTo, endRetinaScreen, endsWithin, filmedPart, recordingSeconds, startRetinaScreen, visibleDeps, visibleEnvironment, whyNotVisible, windowToShow } from "./film-flow-visible.mjs";
 
 const script = fileURLToPath(new URL("./film-flow", import.meta.url));
 const HOSTED = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
@@ -61,8 +61,8 @@ test("the 2x screen goes away with the film, also when that is killed", { skip: 
   const dir = mkdtempSync(join(tmpdir(), "film-retina-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const film = (then) => `import { startRetinaScreen } from ${JSON.stringify(new URL("./film-flow-visible.mjs", import.meta.url).href)};
-    const screen = await startRetinaScreen(process.execPath, ${JSON.stringify(fakeScreen('console.log("retina 1496x967")'))});
-    console.log(screen.pid);
+    const screen = await startRetinaScreen(process.execPath, ${JSON.stringify(fakeScreen('console.log("retina 1496x967 display 7")'))});
+    console.log(screen.child.pid);
     ${then}`;
   for (const [then, status] of [["", 0], ['process.kill(process.pid, "SIGKILL")', null]]) {
     const ran = spawnSync(process.execPath, ["--input-type=module", "-e", film(then)], { encoding: "utf8", timeout: 60_000 });
@@ -72,6 +72,31 @@ test("the 2x screen goes away with the film, also when that is killed", { skip: 
     const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
     await until(gone, 20, `the screen (${pid}) to go with its film`);
   }
+});
+
+test("the film waits until its 2x screen is gone, and ends one that hangs", async (t) => {
+  const open = async (then, look = "process.exit(0)") => {
+    const screen = await startRetinaScreen(process.execPath, ["-e", `if (process.argv[1] === "7") { ${look} } else { ${then}; console.log("retina 1496x967 display 7"); }`]);
+    t.after(() => screen.child.kill("SIGKILL"));
+    return screen;
+  };
+  const leaves = 'process.stdin.resume().on("end", () => setTimeout(() => process.exit(0), 300))';
+  const slow = await open(leaves);
+  checkRetinaScreen(slow);
+  await endRetinaScreen(slow);
+  assert.equal(slow.child.exitCode, 0, "it went by itself before the film let go of the pointer");
+  assert.throws(() => checkRetinaScreen(slow), /ended during the film \(0\)/);
+  await assert.rejects(endRetinaScreen(await open(leaves, "process.exit(1)")), /macOS still has the 2x screen/);
+  const stuck = await open("setInterval(() => {}, 1000)");
+  await assert.rejects(endRetinaScreen(stuck, 200), /The 2x screen didn't end within 0 s/);
+  assert.equal(stuck.child.signalCode, "SIGKILL");
+});
+
+test("the 2x screen's program starts only on GitHub's own Macs, and hears the film end from its first line", () => {
+  const program = readFileSync(fileURLToPath(new URL("./film-flow-retina.mm", import.meta.url)), "utf8");
+  assert.match(program, /\n  WatchForTheFilmsEnd\(\);\s*if \(!RunsOnHostedMac\(\)\) return Fail\([^]*initWithDescriptor/);
+  assert.match(program, /while \(!done\(\) && !gFilmEnded &&/, "a wait for the screen ends with the film");
+  assert.deepEqual(program.match(/CGDisplayIsOnline\([^)]*\)[^;]*/g), ["CGDisplayIsOnline(display) == 1"], "it answers -1 for a screen that is gone");
 });
 
 test("a 2x screen that doesn't come up stops the film and says why", async () => {
