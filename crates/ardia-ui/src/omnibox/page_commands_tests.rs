@@ -58,18 +58,19 @@ impl World {
     fn offered(&self, window: &WindowId, cx: &mut gpui::TestAppContext) -> Vec<String> {
         let mut panel = cx.update(CommandPanel::new);
         panel.action_window = self.state.focus_order.first().cloned();
-        cx.update(|cx| panel.refresh_actions(&self.state, window, cx));
-        panel
-            .actions
-            .iter()
-            .map(|p| p.action().id.clone())
-            .collect()
+        cx.update(|cx| panel.refresh_actions(&self.state, cx));
+        ids(&panel, &self.state, window)
     }
 
     fn offers(&self, command: Command, cx: &mut gpui::TestAppContext) -> bool {
         let offered = self.offered(&self.window, cx);
         offered.iter().any(|id| id == command.id())
     }
+}
+
+fn ids(panel: &CommandPanel, state: &BrowserState, window: &WindowId) -> Vec<String> {
+    let actions = panel.actions_that_run(state, window);
+    actions.iter().map(|p| p.action().id.clone()).collect()
 }
 
 #[gpui::test]
@@ -164,6 +165,22 @@ fn a_command_of_the_peek_is_offered_over_a_page_it_does_not_run_on(cx: &mut gpui
 }
 
 #[gpui::test]
+fn the_rows_follow_a_page_that_changes_while_the_bar_is_open(cx: &mut gpui::TestAppContext) {
+    let world = World::on("");
+    let mut panel = cx.update(CommandPanel::new);
+    let id = Command::CaptureFullPage.id().to_owned();
+    let mut state = world.state.clone();
+    let tab = state.active_tab(world.window.as_str()).unwrap().id.clone();
+    for (url, listed) in [("", false), (PAGE, true), (HISTORY, false), (PAGE, true)] {
+        let tabs = Arc::make_mut(&mut state.tabs);
+        Arc::make_mut(tabs.get_mut(&tab).unwrap()).url = url.into();
+        cx.update(|cx| panel.refresh_actions(&state, cx));
+        let offered = ids(&panel, &state, &world.window);
+        assert_eq!(offered.contains(&id), listed, "on {url:?}");
+    }
+}
+
+#[gpui::test]
 fn a_window_without_a_tab_has_no_page_to_capture(cx: &mut gpui::TestAppContext) {
     let mut world = World::on(PAGE);
     Arc::make_mut(&mut world.state.tabs).clear();
@@ -178,13 +195,20 @@ fn selected_tabs_can_be_copied_from_an_empty_one(cx: &mut gpui::TestAppContext) 
     let window = world.window.clone();
     let first = world.state.active_tab(window.as_str()).unwrap().id.clone();
     let second = world.open_tab(&window, "https://example.org/");
-    world.open_tab(&window, "");
+    let blank = world.open_tab(&window, "");
+    let empty = world.open_tab(&window, "");
     assert!(!world.offers(Command::CopyUrl, cx));
-    world.act(Action::SelectTabs {
-        window,
-        tabs: vec![first, second],
-    });
-    assert!(world.offers(Command::CopyUrl, cx));
+    for (tabs, copied) in [
+        ([&blank, &empty], false),
+        ([&first, &empty], false),
+        ([&first, &second], true),
+    ] {
+        world.act(Action::SelectTabs {
+            window: window.clone(),
+            tabs: tabs.map(TabId::clone).to_vec(),
+        });
+        assert_eq!(world.offers(Command::CopyUrl, cx), copied, "{tabs:?}");
+    }
     assert!(world.offers(Command::CopyUrlAsMarkdown, cx));
     assert!(!world.offers(Command::Share, cx) || Command::Share.refusal().is_some());
 }

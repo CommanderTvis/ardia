@@ -410,12 +410,8 @@ fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<Com
 }
 
 impl CommandPanel {
-    fn refresh_actions(&mut self, state: &BrowserState, window: &WindowId, cx: &gpui::App) {
+    fn refresh_actions(&mut self, state: &BrowserState, cx: &gpui::App) {
         if self.actions.is_empty() {
-            let acts_in = Some(window)
-                .filter(|id| state.window(id.as_str()).is_some())
-                .or(self.action_window.as_ref())
-                .cloned();
             let window = self.action_window.as_ref().map(|id| id.as_str());
             keybindings::with_hint_map(state, |map, platform, key| {
                 let prepare = |mut action: CommandAction| {
@@ -446,10 +442,6 @@ impl CommandPanel {
                     .into_iter()
                     .map(PreparedAction::new),
             );
-            if let Some(window) = acts_in {
-                self.actions
-                    .retain(|p| page_commands::runs_in(state, &window, &p.action().id));
-            }
         }
         let fresh = crate::plugins::commands::actions(self.incognito, cx);
         let is_plugin = |action: &&CommandAction| crate::plugins::commands::is_action(&action.id);
@@ -913,7 +905,7 @@ impl CommandPanel {
                 self.defer_rows();
                 return;
             };
-            self.refresh_actions(state, window, cx);
+            self.refresh_actions(state, cx);
             Some(indexed)
         } else {
             None
@@ -1081,7 +1073,8 @@ impl CommandPanel {
         let current_page = active.filter(|_| self.new_tab.is_none());
         let mut options = SuggestOptions::new(&default_engine, now);
         options.limit = SUGGESTION_LIMIT;
-        options.prepared_actions = &self.actions;
+        let actions = self.actions_that_run(state, window);
+        options.prepared_actions = &actions;
         let groups = organize::groups::actions(state, window.as_str(), &self.typed);
         groups.apply_to(&mut options);
         options.current_tab = Self::switch_exempt(&self.came_from, state, window);
@@ -2197,7 +2190,7 @@ mod tests {
     fn the_command_bar_offers_commands_with_their_shortcuts(cx: &mut gpui::TestAppContext) {
         let state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
         let mut panel = cx.update(CommandPanel::new);
-        cx.update(|cx| panel.refresh_actions(&state, &WindowId::new("none"), cx));
+        cx.update(|cx| panel.refresh_actions(&state, cx));
         let actions: Vec<_> = panel.actions.iter().map(|p| p.action()).collect();
         let new_tab = actions.iter().find(|a| a.id == "newTab").expect("new tab");
         assert_eq!(new_tab.title, "New Tab");
