@@ -36,6 +36,12 @@ case "$*" in
   "api graphql"*) cat "$FAKE_GRAPHQL"; [ -z "$(grep -F '"errors":[{' "$FAKE_GRAPHQL")" ] || { echo "gh: GraphQL answered with errors" >&2; exit 1; } ;;
   *"actions/runs?status=queued&per_page=100"*) cat "$FAKE_DIR/runs-queued.json" ;;
   *"actions/runs?status=in_progress&per_page=100"*) cat "$FAKE_DIR/runs-in_progress.json" ;;
+  *"actions/jobs/"*"/logs"*)
+    all="$*"; id=\${all#*actions/jobs/}; id=\${id%%/*}
+    [ -f "$FAKE_DIR/job-$id.log" ] || { printf 'HTTP/2.0 404 Not Found\r\n\r\n\xef\xbb\xbf<?xml version="1.0"?><Error><Code>BlobNotFound</Code></Error>'; echo "gh: HTTP 404" >&2; exit 1; }
+    case " $* " in *" --allow-escape-sequences "*) ;; *) if grep -q $'\x1b' "$FAKE_DIR/job-$id.log"; then echo "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway" >&2; exit 1; fi ;; esac
+    printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n'; cat "$FAKE_DIR/job-$id.log" ;;
+  *"actions/jobs/"[0-9]*) all="$*"; last=\${all% -i}; id=\${last##*/}; if [ -f "$FAKE_DIR/job-$id.json" ]; then cat "$FAKE_DIR/job-$id.json"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
   *"actions/runs/"[0-9]*) [ -n "$FAKE_GH_RUN_LIMIT" ] && { echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1; }; all="$*"; last=\${all% -i}; id=\${last##*/}; [ -f "$FAKE_DIR/run-$id.json" ] && cat "$FAKE_DIR/run-$id.json" || exit 1 ;;
   *) exit 1 ;;
 esac
