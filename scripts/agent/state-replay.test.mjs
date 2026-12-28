@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -75,6 +76,9 @@ test("a replay asks what the random test itself asks", () => {
   assert.equal(checkOf(source, "any_sequence_of_actions_keeps_the_state_consistent"), "keeps_the_state_consistent");
   for (const name of tests) assert.match(source, new RegExp(`fn ${checkOf(source, name)}\\(ops: &\\[Op\\]\\)`), name);
   assert.equal(checkOf(source, "action_sequences::any_sequence_of_actions_keeps_the_state_consistent"), "keeps_the_state_consistent", "a hunt takes the full name too");
+  for (const pattern of ["any.sequence_of_actions_keeps_the_state_consistent", "\\w+", "keeps("]) {
+    assert.throws(() => checkOf(source, pattern), /isn't a random test whose inputs can be replayed/, pattern);
+  }
   assert.throws(() => checkOf(source, "no_such_test"), /no_such_test isn't a random test whose inputs can be replayed/);
 });
 
@@ -134,16 +138,23 @@ echo '${JSON.stringify({ target: { name: "integration" }, executable: exe })}'
     git(repo, "commit", "-q", "-m", "a version");
     return git(repo, "rev-parse", "HEAD");
   };
-  const replay = (...args) => {
-    writeFileSync(join(scratch, `${name} list`), INPUTS.join("\n"));
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_ACTIONS: "" };
-    delete env.CARGO_TARGET_DIR;
-    const run = spawnSync(join(repo, "scripts/agent/state-hunt"), ["--replay", join(scratch, `${name} list`), "--out", join(repo, "target/hunt"), "--jobs", "2", ...args], { cwd: repo, encoding: "utf8", timeout: 60_000, env });
-    assert.ifError(run.error);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_ACTIONS: "" };
+  delete env.CARGO_TARGET_DIR;
+  const command = [join(repo, "scripts/agent/state-hunt"), ["--replay", join(scratch, `${name} list`), "--out", join(repo, "target/hunt"), "--jobs", "2"]];
+  writeFileSync(join(scratch, `${name} list`), INPUTS.join("\n"));
+  const leftNothing = () => {
     assert.equal(git(repo, "worktree", "list").split("\n").length, 1);
+    const built = existsSync(join(bin, "builds")) ? readFileSync(join(bin, "builds"), "utf8").trim().split("\n") : [];
+    for (const build of built) assert.ok(!existsSync(build.slice(join(repo, "target/hunt/build").length + 1)), "the copy is gone");
+  };
+  const replay = (...args) => {
+    const run = spawnSync(command[0], [...command[1], ...args], { cwd: repo, encoding: "utf8", timeout: 60_000, env });
+    assert.ifError(run.error);
+    leftNothing();
     return run;
   };
-  return { repo, bin, says, commit, replay };
+  const start = () => spawn(command[0], command[1], { cwd: repo, env, stdio: ["ignore", "ignore", "pipe"] });
+  return { repo, bin, says, commit, replay, start, leftNothing };
 };
 
 test("a replay says what a change that isn't committed yet fixes, and leaves the checkout alone", () => {
@@ -168,7 +179,6 @@ test("a replay says what a change that isn't committed yet fixes, and leaves the
   assert.ok(builds[0].startsWith(`${join(repo, "target/hunt/build")} /`), "the checkout's own builds are left alone");
   const tree = builds[0].slice(join(repo, "target/hunt/build").length + 1);
   assert.ok(!tree.startsWith(join(repo, "target")), "cargo doesn't notice changes to a copy inside its target folder");
-  assert.ok(!existsSync(tree), "the copy is gone");
 });
 
 test("a file that is ignored but staged is part of the checkout", () => {
@@ -184,6 +194,61 @@ test("a file that is ignored but staged is part of the checkout", () => {
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /0 of 5 inputs fail here/);
   assert.equal(git(repo, "status", "--short"), "A  crates/ardia-state/staged.new");
+});
+
+test("a changed file counts even if git was told not to look at it", () => {
+  for (const flag of ["assume-unchanged", "skip-worktree"]) {
+    const { repo, bin, says, commit, replay } = project(flag);
+    says(["fine", "fine", "fine", "fine", "fine"]);
+    writeFileSync(join(repo, "crates/ardia-state/not on disk"), "");
+    commit();
+    git(repo, "update-index", "--skip-worktree", "crates/ardia-state/not on disk");
+    rmSync(join(repo, "crates/ardia-state/not on disk"));
+    git(repo, "update-index", `--${flag}`, "crates/ardia-state/says");
+    says(["lost a", "fine", "fine", "fine", "fine"]);
+    const flags = git(repo, "ls-files", "-v");
+    const cargo = readFileSync(join(bin, "cargo"), "utf8");
+    writeFileSync(join(bin, "cargo"), cargo.replace("[ ! -e", "[ -e 'crates/ardia-state/not on disk' ] || exit 101\n[ ! -e"));
+    const run = replay();
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /1 of 5 inputs fail here/, flag);
+    assert.equal(git(repo, "ls-files", "-v"), flags, "the real index keeps its flags");
+  }
+});
+
+const STAYS = `mkdir "$HERE/first" 2>/dev/null && { echo "running 1 test"; touch "$HERE/stays"; exec perl -e 'sleep 30; open my $done, ">", $ARGV[0]' "$HERE/waited"; }`;
+
+test("a test program that can't start stops the ones still running", () => {
+  const { bin, says, commit, replay } = project("stuck");
+  says(["fine", "fine", "fine", "fine", "fine"]);
+  commit();
+  writeFileSync(join(bin, "integration-1a2b"), `#!/bin/bash\nHERE="${bin}"\n${STAYS}\nfor _ in $(seq 600); do [ ! -e "$HERE/stays" ] || break; sleep 0.05; done\necho 'cannot open shared object file' >&2\nexit 127\n`);
+  const run = replay();
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /the test program ended before its test started: cannot open shared object file/);
+  assert.ok(existsSync(join(bin, "stays")) && !existsSync(join(bin, "waited")), "the replay didn't wait for the one still running");
+});
+
+test("a replay that is interrupted stops its tests and removes its copy", async () => {
+  for (const [signal, status] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+    const { bin, says, commit, start, leftNothing } = project(signal);
+    says(["fine", "fine", "fine", "fine", "fine"]);
+    commit();
+    writeFileSync(join(bin, "integration-1a2b"), `#!/bin/bash\nHERE="${bin}"\n${STAYS}\necho "test result: ok. 1 passed; 0 failed"\n`);
+    const watcher = watch(bin);
+    const running = new Promise((seen) => watcher.on("change", () => existsSync(join(bin, "stays")) && seen()));
+    const child = start();
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (text) => (stderr += text));
+    const ended = once(child, "close");
+    await Promise.race([running, ended]);
+    watcher.close();
+    child.kill(signal);
+    assert.deepEqual(await ended, [status, null], stderr);
+    assert.match(stderr, new RegExp(`state-hunt: stopped by ${signal}`));
+    assert.ok(!existsSync(join(bin, "waited")), "the test still running was stopped");
+    leftNothing();
+  }
 });
 
 test("another replay that builds in the same folder can't change what this one runs", () => {

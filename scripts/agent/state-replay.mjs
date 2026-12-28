@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { build, counted, grouped, startProblem, testRuns } from "./state-hunt.mjs";
 
 const TESTS = "crates/ardia-state/tests/integration/action_sequences.rs";
+const SIGNALS = ["SIGINT", "SIGTERM"];
 const VERDICTS = [
   ["new", "fail only here"],
   ["changed", "fail in another way here"],
@@ -27,7 +28,8 @@ export function savedInputs(text) {
 const testName = (id, at) => `state_hunt_replay_${id}_${at}`;
 
 export function checkOf(source, test) {
-  const body = new RegExp(`fn ${test.split("::").at(-1)}\\(ops in [^{]*\\{\\s*(\\w+)\\(&ops\\)\\?;\\s*\\}`).exec(source);
+  const name = test.split("::").at(-1).replace(/[^\w]/g, "\\$&");
+  const body = new RegExp(`fn ${name}\\(ops in [^{]*\\{\\s*(\\w+)\\(&ops\\)\\?;\\s*\\}`).exec(source);
   if (!body) throw new Error(`${test} isn't a random test whose inputs can be replayed`);
   return body[1];
 }
@@ -74,8 +76,8 @@ export function verdictOf(before, here) {
   return withoutPlace(before.message) === withoutPlace(here.message) ? "same" : "changed";
 }
 
-function git(root, args, env = {}) {
-  const run = spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, ...env } });
+function git(root, args, env = {}, input = "") {
+  const run = spawnSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28, input, env: { ...process.env, ...env } });
   if (run.status !== 0) throw new Error(`git ${args[0]} failed: ${(run.stderr || run.error?.message || "").trim()}`);
   return run.stdout.trim();
 }
@@ -89,16 +91,24 @@ function commitOf(root, ref) {
   return git(root, ["rev-parse", "FETCH_HEAD"]);
 }
 
+function seeEveryChange(root, env) {
+  const flagged = git(root, ["ls-files", "-v", "-z"], env).split("\0").filter((entry) => /^[a-zS] /.test(entry));
+  const onDisk = flagged.map((entry) => entry.slice(2)).filter((file) => existsSync(join(root, file)));
+  if (!onDisk.length) return;
+  for (const flag of ["--no-assume-unchanged", "--no-skip-worktree"]) git(root, ["update-index", flag, "-z", "--stdin"], env, onDisk.map((file) => `${file}\0`).join(""));
+}
+
 function checkoutAsCommit(root, scratch) {
   const env = { GIT_INDEX_FILE: join(scratch, "index") };
   const index = resolve(root, git(root, ["rev-parse", "--git-path", "index"]));
   if (existsSync(index)) copyFileSync(index, env.GIT_INDEX_FILE);
+  seeEveryChange(root, env);
   git(root, ["add", "--all"], env);
   const person = { GIT_AUTHOR_NAME: "state-hunt", GIT_AUTHOR_EMAIL: "state-hunt@localhost", GIT_COMMITTER_NAME: "state-hunt", GIT_COMMITTER_EMAIL: "state-hunt@localhost" };
   return git(root, ["commit-tree", "-p", "HEAD", "-m", "state-hunt replay", git(root, ["write-tree"], env)], person);
 }
 
-async function replayAt(tree, commit, inputs, { jobs, targetDir, test }) {
+async function replayAt(tree, commit, inputs, { jobs, targetDir, test, halt }) {
   const id = `${commit.slice(0, 11)}_${randomBytes(4).toString("hex")}`;
   git(tree, ["checkout", "--quiet", "--force", "--detach", commit]);
   appendFileSync(join(tree, TESTS), replayTests(inputs, id, checkOf(readFileSync(join(tree, TESTS), "utf8"), test)));
@@ -109,21 +119,19 @@ async function replayAt(tree, commit, inputs, { jobs, targetDir, test }) {
   const tests = testRuns(exe, { cwd: join(tree, "crates/ardia-state"), cases: 1 });
   const found = Array(inputs.length);
   let next = 0;
-  let broken = null;
+  halt.callOff = tests.callOff;
   const worker = async () => {
-    while (!broken && next < inputs.length) {
+    while (!halt.error && next < inputs.length) {
       const at = next++;
-      const run = await tests.start(`action_sequences::${testName(id, at)}`, "--exact").catch((error) => {
-        broken ??= error;
-        tests.callOff();
-      });
-      broken ??= run ? startProblem(run) : null;
-      if (run?.missing) broken ??= new Error(`the replay of input ${at + 1} isn't in the test program, which is from another build`);
-      found[at] = run?.failure ?? null;
+      const run = await tests.start(`action_sequences::${testName(id, at)}`, "--exact").catch(halt.now);
+      if (!run) return;
+      const problem = run.missing ? new Error(`the replay of input ${at + 1} isn't in the test program, which is from another build`) : startProblem(run);
+      if (problem) return halt.now(problem);
+      found[at] = run.failure ?? null;
     }
   };
   await Promise.all(Array.from({ length: Math.min(jobs, inputs.length) }, worker));
-  if (broken) throw broken;
+  if (halt.error) throw halt.error;
   return found;
 }
 
@@ -141,6 +149,16 @@ export async function replay(root, { list, before, jobs, show, out, test }) {
   if (!inputs.length) throw new Error(`${list} has no input: a line that ends in vec![…]`);
   const scratch = mkdtempSync(join(tmpdir(), "state-hunt-replay-"));
   const tree = join(scratch, "tree");
+  const halt = {
+    error: null,
+    callOff: () => {},
+    now: (error) => {
+      halt.error ??= error;
+      halt.callOff();
+    },
+  };
+  const interrupt = (signal, number) => halt.now(Object.assign(new Error(`stopped by ${signal}`), { exitCode: 128 + number }));
+  for (const signal of SIGNALS) process.on(signal, interrupt);
   try {
     const sides = [["here", checkoutAsCommit(root, scratch)]];
     if (before) sides.unshift(["before", commitOf(root, before)]);
@@ -148,7 +166,7 @@ export async function replay(root, { list, before, jobs, show, out, test }) {
     const found = {};
     for (const [side, commit] of sides) {
       console.log(`state-hunt: replaying ${counted(inputs.length, "input")} ${side === "here" ? "here" : `at ${commit.slice(0, 11)}`}`);
-      found[side] = await replayAt(tree, commit, inputs, { jobs, targetDir: join(out, "build"), test });
+      found[side] = await replayAt(tree, commit, inputs, { jobs, targetDir: join(out, "build"), test, halt });
       if (!found[side]) throw new Error(side === "here" ? "the inputs didn't build here" : `the inputs didn't build at ${before}, which may be older than a step they use`);
     }
     const named = (failure, at) => failure && { ...failure, input: inputs[at] };
@@ -167,5 +185,6 @@ export async function replay(root, { list, before, jobs, show, out, test }) {
   } finally {
     spawnSync("git", ["worktree", "remove", "--force", tree], { cwd: root });
     rmSync(scratch, { recursive: true, force: true });
+    for (const signal of SIGNALS) process.off(signal, interrupt);
   }
 }
