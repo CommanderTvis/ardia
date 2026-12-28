@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
-use crate::history_sync::HistoryLoadState;
+use crate::history_sync::{HELD_WORK, HistoryLoadState, engine_entries};
 
 const BEFORE_AND_IN: &str = "https://before-and-in.example/";
 const ONLY_IN: &str = "https://only-in.example/";
@@ -27,6 +27,13 @@ enum Step {
     HistoryAnswers,
     SiteDataAnswers,
     EngineReports,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Already {
+    Idle,
+    Reading,
+    Carrying,
 }
 
 type Visits = [(&'static str, &'static [i64])];
@@ -52,6 +59,17 @@ fn rows(visits: &Visits, a_page_leaves: bool) -> Value {
     json!({ "entries": rows })
 }
 
+fn not_in_engine() -> HistoryEntry {
+    HistoryEntry {
+        url: NOT_IN_ENGINE.into(),
+        title: String::new(),
+        favicon: None,
+        visits: 2,
+        last_visit: 30,
+        visit_times: vec![10, 30],
+    }
+}
+
 struct World {
     app: Arc<AppCoordinator>,
     engine: Arc<ardia_engine::MockBrowserEngine>,
@@ -59,6 +77,7 @@ struct World {
     answers: Arc<Mutex<Value>>,
     home: ardia_state::ProfileId,
     cleared: Option<oneshot::Receiver<bool>>,
+    held_carry: RefCell<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl World {
@@ -79,14 +98,7 @@ impl World {
         let spawner = pool.spawner();
         app.attach_spawner(move |task| spawner.spawn_local(task).unwrap());
         let home = app.store().snapshot().profile_order[0].clone();
-        let seen = History::from_entries([HistoryEntry {
-            url: NOT_IN_ENGINE.into(),
-            title: String::new(),
-            favicon: None,
-            visits: 2,
-            last_visit: 30,
-            visit_times: vec![10, 30],
-        }]);
+        let seen = History::from_entries([not_in_engine()]);
         let name = app.store().snapshot().engine_profile(&home);
         app.store()
             .commit_histories(|histories| histories.load(name, Arc::new(seen)));
@@ -97,6 +109,7 @@ impl World {
             answers,
             home,
             cleared: None,
+            held_carry: RefCell::new(None),
         };
         world.app.reload_engine_history(&world.home);
         world.settle();
@@ -113,10 +126,29 @@ impl World {
             .collect()
     }
 
-    fn reads(&self) -> bool {
+    fn waits(&self) -> bool {
         let bridge = self.app.bridge.lock();
-        let state = bridge.history_loaded.get(&self.home);
-        matches!(state, Some(HistoryLoadState::Pending(_)))
+        match bridge.history_loaded.get(&self.home) {
+            Some(HistoryLoadState::Pending(_)) => self.holds("ac_history_query").is_empty(),
+            Some(HistoryLoadState::Carrying { .. }) => self.held_carry.borrow().is_none(),
+            _ => false,
+        }
+    }
+
+    fn carry(&self, a_page_leaves: bool) {
+        let mut previous = engine_entries(&rows(VISITED, a_page_leaves));
+        previous.push(not_in_engine());
+        let (resume, held) = std::sync::mpsc::channel();
+        HELD_WORK.set(Some(held));
+        *self.held_carry.borrow_mut() = Some(resume);
+        self.app.bridge.lock().history_loaded.remove(&self.home);
+        self.app.carry_alias_history(
+            &self.app.store().snapshot(),
+            &self.home,
+            Arc::new(History::from_entries(previous)),
+        );
+        self.settle();
+        assert!(HELD_WORK.take().is_none(), "a worker has the carry");
     }
 
     fn settle(&self) {
@@ -125,8 +157,7 @@ impl World {
             self.pool.borrow_mut().run_until_stalled();
             let quiet = self.app.pump().rounds == 0;
             self.pool.borrow_mut().run_until_stalled();
-            let waits_for_test = !self.holds("ac_history_query").is_empty();
-            if quiet && (!self.reads() || waits_for_test) {
+            if quiet && !self.waits() {
                 return;
             }
             assert!(Instant::now() < limit, "the app never came to rest");
@@ -156,7 +187,23 @@ impl World {
         for id in self.holds("ac_history_query") {
             self.engine.gate().release(id);
         }
+        if let Some(resume) = self.held_carry.borrow_mut().take() {
+            let _ = resume.send(());
+        }
         self.settle();
+    }
+
+    fn finished_well(&mut self) -> bool {
+        let mut cleared = self.cleared.take().unwrap();
+        let limit = Instant::now() + Duration::from_secs(30);
+        loop {
+            self.settle();
+            if let Some(complete) = cleared.try_recv().unwrap() {
+                return complete;
+            }
+            assert!(Instant::now() < limit, "the clear never finished");
+            std::thread::yield_now();
+        }
     }
 
     fn take(&self, step: Step, clears: &[u64]) {
@@ -213,20 +260,29 @@ fn a_cleared_range_takes_only_its_own_visits_in_every_order() {
         steps.extend(site_data.then_some(Step::SiteDataAnswers));
         for order in orders(&steps).into_iter().filter(|order| possible(order)) {
             for reads in 0..1_u32 << (order.len() + 1) {
-                for (reading, a_page_leaves) in
-                    [(false, false), (false, true), (true, false), (true, true)]
-                {
+                for (already, a_page_leaves) in [
+                    (Already::Idle, false),
+                    (Already::Idle, true),
+                    (Already::Reading, false),
+                    (Already::Reading, true),
+                    (Already::Carrying, false),
+                    (Already::Carrying, true),
+                ] {
                     let mut world = World::new(a_page_leaves);
                     let case = format!(
-                        "{order:?}, reads {reads:b}, already reading {reading}, a page leaves {a_page_leaves}"
+                        "{order:?}, reads {reads:b}, already {already:?}, a page leaves {a_page_leaves}"
                     );
                     world
                         .engine
                         .gate()
                         .hold_services(&["clearBrowsingData", "ac_history_query"]);
-                    if reading {
-                        world.app.reload_engine_history(&world.home);
-                        world.settle();
+                    match already {
+                        Already::Idle => {}
+                        Already::Reading => {
+                            world.app.reload_engine_history(&world.home);
+                            world.settle();
+                        }
+                        Already::Carrying => world.carry(a_page_leaves),
                     }
                     world.clear(site_data);
                     world.settle();
@@ -256,12 +312,11 @@ fn a_cleared_range_takes_only_its_own_visits_in_every_order() {
                     }
                     assert_eq!(world.visits(NOT_IN_ENGINE), Some(vec![10]), "{case}");
                     assert_eq!(world.visits(ONLY_IN), None, "{case}");
-                    let mut cleared = world.cleared.take().unwrap();
-                    assert!(cleared.try_recv().is_ok(), "{case}");
+                    assert!(world.finished_well(), "{case}");
                     walked += 1;
                 }
             }
         }
     }
-    assert_eq!(walked, 4 * (2 * 16 + 8 * 32));
+    assert_eq!(walked, 6 * (2 * 16 + 8 * 32));
 }

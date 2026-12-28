@@ -120,21 +120,17 @@ pub struct HistoryEntry {
 
 impl HistoryEntry {
     fn without_visits(&self, gone: &Range<Millis>) -> Option<HistoryEntry> {
-        let mut visit_times = self.visit_times.clone();
-        visit_times.retain(|at| !gone.contains(at));
-        let last_visit = if gone.contains(&self.last_visit) {
-            *visit_times.iter().max()?
-        } else {
-            self.last_visit
-        };
-        let left = u32::try_from(visit_times.len()).unwrap_or(u32::MAX).max(1);
-        let removed = u32::try_from(self.visit_times.len() - visit_times.len()).unwrap_or(u32::MAX);
-        Some(HistoryEntry {
-            visits: self.visits.saturating_sub(removed).max(left),
-            last_visit,
-            visit_times,
-            ..self.clone()
-        })
+        let mut entry = self.clone();
+        entry.visit_times.retain(|at| !gone.contains(at));
+        let mut removed = self.visit_times.len() - entry.visit_times.len();
+        if gone.contains(&self.last_visit) {
+            entry.last_visit = *entry.visit_times.iter().max()?;
+            removed += usize::from(!self.visit_times.contains(&self.last_visit));
+        }
+        let left = u32::try_from(entry.visit_times.len()).unwrap_or(u32::MAX);
+        let removed = u32::try_from(removed).unwrap_or(u32::MAX);
+        entry.visits = self.visits.saturating_sub(removed).max(left).max(1);
+        Some(entry)
     }
 
     fn visited_in(&self, range: &Range<Millis>) -> bool {
@@ -533,5 +529,14 @@ mod tests {
         assert_eq!(history.get(&undated.url), Some(&undated));
         assert_eq!(history.remove_between(9, 10), 1);
         assert!(history.is_empty());
+        let mut history = History::default();
+        history.record_visit("https://a.example/", "", None, 30);
+        for _ in 0..MAX_VISIT_TIMES {
+            history.record_visit("https://a.example/", "", None, 10);
+        }
+        assert_eq!(history.remove_between(30, 31), 0);
+        let left = history.get("https://a.example/").unwrap();
+        assert_eq!(left.visit_times, vec![10; MAX_VISIT_TIMES]);
+        assert_eq!((left.visits, left.last_visit), (MAX_VISIT_TIMES as u32, 10));
     }
 }

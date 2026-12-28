@@ -227,7 +227,7 @@ fn merge_delta(
 
 #[cfg(test)]
 thread_local! {
-    static HELD_WORK: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
+    pub(crate) static HELD_WORK: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
 }
 
 pub(crate) async fn history_worker<T: Send + 'static>(
@@ -499,16 +499,16 @@ impl AppCoordinator {
     ) {
         let state = self.store.snapshot();
         let engine = state.engine_profile(profile);
-        for owner in state.profile_order.iter() {
-            if !owner.is_incognito() && state.engine_profile(owner) == engine {
-                self.reload_engine_history(owner);
-            }
-        }
+        self.bridge
+            .lock()
+            .history_loaded
+            .retain(|owner, _| state.engine_profile(owner) != engine);
         self.dispatch_quietly(Action::ClearHistory {
             profile: profile.clone(),
             since,
             until,
         });
+        self.wake();
     }
 
     pub(crate) fn load_engine_history(&self) {
