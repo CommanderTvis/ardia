@@ -300,7 +300,7 @@ function launchedBy(scratch) {
   return { pids, groups };
 }
 
-async function withCancellableGate(name, { prefix, underLock = false, realSweep = false, env = () => ({}) }, body) {
+async function withCancellableGate(name, { prefix, underLock = false, realSweep = false, prepared = false, env = () => ({}) }, body) {
   const scratch = mkdtempSync(prefix);
   const lockRoot = underLock ? mkdtempSync("/tmp/qglk-") : null;
   const tracked = new Set();
@@ -318,8 +318,14 @@ async function withCancellableGate(name, { prefix, underLock = false, realSweep 
     const stable = name === "stable-gate";
     const candidate = fakeApp(join(scratch, "candidate"), stable ? "0.2.52" : "0.2.52-nightly.2");
     const control = fakeApp(join(scratch, "control"), stable ? "0.2.51" : "0.2.52-nightly.1");
+    if (prepared) {
+      for (const [side, version] of [["candidate", "0.2.52"], ["control", "0.2.51"]]) fakeApp(join(scratch, "o/prep", side, "app"), version);
+      writeFileSync(join(scratch, "o/prep/ready"), "candidate fake\ncontrol fake\n");
+      executable(join(scratch, "bin", "codesign"), "#!/bin/sh\necho CDHash=fake >&2\n");
+      executable(join(scratch, "bin", "caffeinate"), '#!/bin/sh\nshift 2\nexec "$@"\n');
+    }
     const lockEnv = underLock ? { AC_LOCK_ROOT: lockRoot, AC_LOCKED_SLICE: "1" } : { [stable ? "STABLE_GATE_LOCKED" : "QUICK_GATE_LOCKED"]: "1" };
-    gate = spawn("bash", [script, candidate, "--control", control, "--out", join(scratch, "o")], {
+    gate = spawn("bash", [script, candidate, "--control", control, "--out", join(scratch, "o"), ...(prepared ? ["--prepared"] : [])], {
       detached: true,
       env: {
         PATH: `${join(scratch, "bin")}:${process.env.PATH}`,
@@ -517,6 +523,30 @@ for (const name of ["quick-gate", "stable-gate"]) {
     });
   });
 }
+
+test("stable-gate: a ^C under the perflab lock stops a round timed from a preparation", async () => {
+  const env = () => ({ QG_HANG_IN: "round" });
+  await withCancellableGate("stable-gate", { prefix: "/tmp/qgp-", underLock: true, prepared: true, env }, async (ctx, gate) => {
+    const bench = await ctx.started();
+    process.kill(-gate.pid, "SIGINT");
+    for (let i = 0; i < 200 && isAlive(bench); i++) await pause(50);
+    assert.ok(!isAlive(bench), `stable-gate: a ^C left the bench running: ${ctx.stderr()}`);
+    await ctx.exited();
+    assert.match(ctx.stderr(), /stable-gate: stopped by SIGINT; the bench and its app instances are gone/);
+  });
+});
+
+test("stable-gate: a failed sweep after cancelling a round timed from a preparation prints one outcome", async () => {
+  const env = () => ({ QG_HANG_IN: "round", QG_SWEEP_STATUS: "1" });
+  await withCancellableGate("stable-gate", { prefix: "/tmp/qgp-", prepared: true, env }, async (ctx, gate) => {
+    await ctx.started();
+    gate.kill("SIGTERM");
+    const { status } = await ctx.exited();
+    assert.equal(status, 143, ctx.stderr());
+    assert.match(ctx.stderr(), /stable-gate: stopped by SIGTERM; couldn't confirm all app instances under .* exited/);
+    assert.doesNotMatch(ctx.stderr(), /are gone/, "the gate said the sweep failed and also that everything is gone");
+  });
+});
 
 test("every gate takes its cancel handling from gate-cancel.sh, defines none of its own and relaunches under the lock through the signal-default shim", () => {
   const gates = readdirSync(here).filter((file) => file.endsWith("-gate.sh")).sort();
