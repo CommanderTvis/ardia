@@ -27,6 +27,15 @@ pub fn hold_retiring(tab: &TabId) -> Option<NativeViewHandle> {
     None
 }
 
+pub fn leave(tab: &TabId) -> Option<u64> {
+    let _ = tab;
+    None
+}
+
+pub fn close_left(left: u64) {
+    let _ = left;
+}
+
 pub fn retiring_view(tab: &TabId) -> Option<NativeViewHandle> {
     let _ = tab;
     None
@@ -67,6 +76,14 @@ pub fn clear_browsing_data(
 ) {
     let _ = (profile, history, site_data, cache, since_ms);
     done(true);
+}
+
+pub const HAS_STORES: bool = false;
+
+pub fn remove_stores(profiles: Vec<String>) -> futures::channel::oneshot::Receiver<Vec<String>> {
+    let (done, left) = futures::channel::oneshot::channel();
+    let _ = (profiles, done.send(Vec::new()));
+    left
 }
 
 pub fn view(tab: &TabId) -> Option<NativeViewHandle> {
