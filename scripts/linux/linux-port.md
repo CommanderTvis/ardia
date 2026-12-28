@@ -67,11 +67,14 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     atomically last. `linux-webui-import.moving` lists the documents of the import and the ones in the way. It is made
     durable before the first move and removed after the marker. The web UI's folder is only read.
   - After a stop, the next start finishes from the staged files and doesn't need the web UI's folder any more. If a move
-    fails, everything is put back, the start goes on without the documents, and the next start tries again (#19071). A
-    resumed import that is put back leaves its copies in `Backups/before-linux-webui-import-<ms>-copies/`, because the
-    web UI's folder may be gone.
-  - Ardia doesn't start only when putting back fails too, or when an older version left the flag empty and the web UI's
-    folder can't be read. So a half import is never opened, and the marker lands only once every document is in place.
+    fails or a staged file is missing, everything is put back and the start goes on without the documents (#19071). The
+    next start tries again if the web UI's folder can still be read.
+  - An import that is put back after a stop leaves its copies in `Backups/before-linux-webui-import-<ms>-copies/`,
+    because they may be the only ones. If they can't be moved there, they stay in `.linux-webui-import/` until the web
+    UI's folder is imported again.
+  - Ardia doesn't start when putting back fails too, or when `linux-webui-import.moving` can't be read. If it is empty (an
+    older version wrote it) or damaged, Ardia needs the web UI's folder to start. So a half import is never opened, and
+    the marker lands only once every document is in place.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`.
 
 ## Architecture

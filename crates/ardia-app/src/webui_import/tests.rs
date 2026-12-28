@@ -634,18 +634,115 @@ fn a_stopped_and_then_failing_import_opens_with_all_documents_or_none() {
 }
 
 #[test]
-fn an_original_whose_staged_copy_is_lost_is_never_taken_for_an_import() {
+fn a_stopped_import_that_lost_a_copy_is_put_back_and_started_again() {
+    let whole = fresh_nightly_start();
+    import(three_documents().0.path(), whole.path(), 30).unwrap();
+    let after = documents(whole.path());
+    let before = documents(fresh_nightly_start().path());
+    let mut lost = 0;
+    for step in 1..=MARKER_STEP {
+        for name in [SESSION, "onboarding.json", "sync-state.nns"] {
+            for source_is_gone in [true, false] {
+                let (engine, _) = three_documents();
+                let data = fresh_nightly_start();
+                assert!(crashes(&LINUX, engine.path(), data.path(), step));
+                if std::fs::remove_file(data.path().join(STAGING_DIR).join(name)).is_err() {
+                    continue;
+                }
+                lost += 1;
+                let case = format!("step {step}, {name}, gone {source_is_gone}");
+                if source_is_gone {
+                    import_for_start(&without_a_profile(data.path())).unwrap();
+                    assert_eq!(documents(data.path()), before, "{case}");
+                } else {
+                    let done = import(engine.path(), data.path(), 35).unwrap();
+                    assert!(matches!(done, Imported::Done { files: 3, .. }), "{case}");
+                    assert_eq!(documents(data.path()), after, "{case}");
+                    let aside = set_aside(data.path(), 35);
+                    assert_eq!(read(&aside, SESSION), "fresh session", "{case}");
+                }
+                assert!(!data.path().join(MOVING_FILE).exists(), "{case}");
+            }
+        }
+    }
+    assert!(lost > 8, "only {lost} copies were lost");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_way_is_kept_as_a_link_and_the_stopped_import_finishes() {
+    let kept = tempfile::tempdir().unwrap();
+    let target = kept.path().join("elsewhere.json");
+    std::fs::write(&target, "elsewhere").unwrap();
+    for step in 1..=MARKER_STEP {
+        let (engine, current) = three_documents();
+        let data = fresh_nightly_start();
+        std::fs::remove_file(data.path().join(SESSION)).unwrap();
+        std::os::unix::fs::symlink(&target, data.path().join(SESSION)).unwrap();
+        assert!(crashes(&LINUX, engine.path(), data.path(), step));
+        import_for_start(&without_a_profile(data.path())).unwrap();
+        assert_eq!(read(data.path(), SESSION), current, "step {step}");
+        let aside = set_aside(data.path(), 31).join(SESSION);
+        assert_eq!(std::fs::read_link(aside).unwrap(), target, "step {step}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "elsewhere");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_in_the_copies_is_never_followed() {
+    let (earlier, _) = windows_profile();
+    let (data, outside) = (fresh_nightly_start(), tempfile::tempdir().unwrap());
+    assert!(crashes(&WINDOWS, earlier.path(), data.path(), 1));
+    std::fs::write(outside.path().join("sync-key-x64.dpapi"), "not Ardia's").unwrap();
+    let copies = data.path().join(WINDOWS.staging).join("Sync");
+    std::fs::remove_dir_all(&copies).unwrap();
+    std::os::unix::fs::symlink(outside.path(), &copies).unwrap();
+    let before = (snapshot(outside.path()), documents(data.path()));
+    let refused = resume(&WINDOWS, data.path(), &|_| Ok(()));
+    assert!(matches!(refused, Some(Err(Failure::Unfinished(_)))));
+    assert_eq!((snapshot(outside.path()), documents(data.path())), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_flag_that_cannot_be_read_right_now_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
     let (engine, current) = three_documents();
     let data = fresh_nightly_start();
-    assert!(crashes(&LINUX, engine.path(), data.path(), 1));
-    std::fs::remove_file(data.path().join(STAGING_DIR).join(SESSION)).unwrap();
-    assert!(import_for_start(&without_a_profile(data.path())).is_err());
-    assert_eq!(read(data.path(), SESSION), "fresh session");
-    let done = import(engine.path(), data.path(), 35).unwrap();
-    assert!(matches!(done, Imported::Done { files: 3, .. }));
+    assert!(crashes(&LINUX, engine.path(), data.path(), ASIDE_MOVES + 1));
+    let before = snapshot(data.path());
+    let flag = data.path().join(MOVING_FILE);
+    let mode = |bits| std::fs::set_permissions(&flag, std::fs::Permissions::from_mode(bits));
+    mode(0o000).unwrap();
+    let unreadable = std::fs::File::open(&flag).is_err();
+    let refused = unreadable.then(|| import(engine.path(), data.path(), 36));
+    mode(0o600).unwrap();
+    if let Some(refused) = refused {
+        assert!(matches!(refused, Err(Failure::Unfinished(_))));
+        assert_eq!(snapshot(data.path()), before);
+    }
+    import(engine.path(), data.path(), 36).unwrap();
     assert_eq!(read(data.path(), SESSION), current);
-    let aside = set_aside(data.path(), 35);
+    let aside = set_aside(data.path(), 31);
     assert_eq!(read(&aside, SESSION), "fresh session");
+}
+
+#[test]
+fn an_unusable_backups_folder_never_keeps_an_unchanged_profile_from_opening() {
+    for (earlier, root) in [
+        (&LINUX, three_documents().0),
+        (&WINDOWS, windows_profile().0),
+    ] {
+        let data = fresh_nightly_start();
+        std::fs::write(data.path().join(crate::adopt::BACKUPS_DIR), "not a folder").unwrap();
+        let before = snapshot(data.path());
+        for stamp in [40, 41] {
+            let refused = import_with(earlier, root.path(), data.path(), stamp, &|_| Ok(()));
+            assert!(matches!(refused, Err(Failure::Untouched(_))), "{refused:?}");
+            assert_eq!(snapshot(data.path()), before, "{}", earlier.app);
+        }
+    }
 }
 
 #[test]
@@ -666,8 +763,9 @@ fn a_flag_never_moves_a_file_that_isnt_an_importable_document() {
         }
         assert!(data.join(name).is_file(), "{name}");
         let flag = serde_json::json!({
-            "stamp": 1, "files": [name], "inTheWay": [], "undoable": true
+            "stamp": 1, "files": [SESSION, name], "inTheWay": [], "undoable": true
         });
+        std::fs::write(data.join(STAGING_DIR).join(SESSION), session(Some(11))).unwrap();
         std::fs::write(data.join(MOVING_FILE), flag.to_string()).unwrap();
         let before = snapshot(around.path());
         assert!(resume(&LINUX, &data, &|_| Ok(())).is_none(), "{name}");
@@ -679,11 +777,14 @@ fn a_flag_never_moves_a_file_that_isnt_an_importable_document() {
 fn a_flag_that_names_no_usable_documents_still_stops_the_start_without_the_earlier_folder() {
     for flag in [
         String::new(),
-        r#"{"stamp":1,"files":["../outside"],"inTheWay":[],"undoable":true}"#.to_owned(),
-        r#"{"stamp":1,"files":["session.json"],"inTheWay":[],"undoable":true}"#.to_owned(),
+        r#"{"stamp":1,"files":["session.json","../outside"],"inTheWay":[],"undoable":true}"#
+            .to_owned(),
+        r#"{"stamp":1,"files":[],"inTheWay":[],"undoable":true}"#.to_owned(),
+        r#"{"stamp":1,"files":["onboarding.json"],"inTheWay":[],"undoable":true}"#.to_owned(),
     ] {
         let data = tempfile::tempdir().unwrap();
         std::fs::write(data.path().join(MOVING_FILE), &flag).unwrap();
+        std::fs::create_dir(data.path().join(STAGING_DIR)).unwrap();
         std::fs::write(data.path().join("onboarding.json"), "half").unwrap();
         assert!(import_for_start(&without_a_profile(data.path())).is_err());
         let (engine, current) = three_documents();
