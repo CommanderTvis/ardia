@@ -1,0 +1,40 @@
+id: parked-total-in-test
+language: rust
+severity: error
+message: "poll_parked() also counts the app's own start-up work, which can end on its thread at any moment"
+note: "Call `let _earlier = app.set_parked_aside();` before the work under test, then compare with a number: poll_parked() counts only what started since (#18771). A loop that waits for `poll_parked() == 0` or for a steady count is fine."
+files:
+  - crates/ardia-app/src/**/*.rs
+  - crates/ardia-app/tests/**/*.rs
+ignores:
+  - crates/ardia-app/src/race_lab/mod.rs
+  - crates/ardia-app/tests/integration/chaos_support/mod.rs
+rule:
+  any:
+    - kind: macro_invocation
+      all:
+        - has:
+            field: macro
+            regex: (^|::)(debug_)?assert(_eq|_ne)?$
+        - regex: \bpoll_parked\s*\(\s*\)\s*[^;\s]
+        - not:
+            inside:
+              stopBy: end
+              kind: function_item
+              has:
+                stopBy: end
+                kind: field_identifier
+                regex: ^set_parked_aside$
+    - kind: let_declaration
+      has:
+        field: value
+        pattern: $APP.poll_parked()
+    - kind: binary_expression
+      all:
+        - has:
+            field: left
+            pattern: $APP.poll_parked()
+        - not:
+            has:
+              field: right
+              kind: integer_literal

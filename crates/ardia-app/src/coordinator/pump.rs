@@ -142,6 +142,13 @@ impl AppCoordinator {
         left
     }
 
+    #[cfg(test)]
+    #[must_use = "the tasks set aside end when this is dropped"]
+    pub(crate) fn set_parked_aside(&self) -> Vec<LocalTask> {
+        let side = self.side.get().expect("on the main thread");
+        std::mem::take(&mut side.borrow_mut().parked)
+    }
+
     pub fn post(&self, job: impl FnOnce(&AppCoordinator) + Send + 'static) {
         self.post_under(crate::counted::token(), job);
     }

@@ -1,0 +1,12 @@
+id: parked-total-in-test
+valid:
+  - "fn t() { let _earlier = app.set_parked_aside(); act(); assert_eq!(app.poll_parked(), 1); }"
+  - "fn t() { let _earlier = app.set_parked_aside(); let ask = || { act(); assert_eq!(app.poll_parked(), 0); }; ask(); }"
+  - "fn t() { loop { if app.pump().rounds == 0 && app.poll_parked() == 0 { break; } } }"
+  - "fn t() { app.poll_parked(); assert_eq!(app.queued_jobs(), 1); }"
+  - "fn t() { assert!(poll_until(|| { app.poll_parked(); done() }), \"never\"); }"
+invalid:
+  - "fn t() { let others = app.poll_parked(); act(); }"
+  - "fn t() { act(); assert_eq!(world.app.poll_parked(), 1); }"
+  - "fn t() { act(); assert!(app.poll_parked() <= others, \"nothing is left\"); }"
+  - "fn t() { while world.app.poll_parked() >= parked { world.pump(); } }"
