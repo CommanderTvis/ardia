@@ -5,8 +5,9 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SCENARIOS, UsageError, assertHostedMac, buildPlan, checkScenarioFits, executePlan, inspectFootage } from "./film-flow-lib.mjs";
-import { VISIBLE_FPS, cropTo, endsWithin, filmedPart, recordingSeconds, visibleDeps, visibleEnvironment, whyNotVisible, windowToShow } from "./film-flow-visible.mjs";
+import { SCENARIOS, UsageError, assertHostedMac, buildPlan, checkScenarioFits, executePlan, inspectFootage, parseArgs } from "./film-flow-lib.mjs";
+import { until } from "./kill-while-deleting-lib.mjs";
+import { VISIBLE_FPS, cropTo, endsWithin, filmedPart, recordingSeconds, startRetinaScreen, visibleDeps, visibleEnvironment, whyNotVisible, windowToShow } from "./film-flow-visible.mjs";
 
 const script = fileURLToPath(new URL("./film-flow", import.meta.url));
 const HOSTED = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
@@ -42,8 +43,40 @@ test("only a plan that asks for it films visibly, and what macOS draws can't be 
   for (const [platform, visible] of [["darwin", true], ["linux", false], ["win32", false]]) checkScenarioFits(grain, platform, visible);
   const options = { scenario: "sidebar", before: "/x/a.app", after: "/x/b.app", out: "/x/film.mp4", mode: "dark", timeoutSeconds: 5 };
   assert.deepEqual([undefined, true].map((visible) => buildPlan({ ...options, visible }, { runId: "t", home: homedir() }).visible), [false, true]);
-  assert.match(readFileSync(fileURLToPath(new URL("./film-flow-lib.mjs", import.meta.url)), "utf8"), /\.\.\.\(plan\.visible \? visibleDeps\(scenario\.actions\) : \{\}\)/);
+  assert.match(readFileSync(fileURLToPath(new URL("./film-flow-lib.mjs", import.meta.url)), "utf8"), /\.\.\.\(plan\.visible \? visibleDeps\(scenario\.actions, process\.env, \{ retina: plan\.retina \}\) : \{\}\)/);
   assert.equal(typeof executePlan, "function");
+});
+
+test("a 2x screen comes only with a visible film", { skip: process.platform === "win32" && "takes Mac apps" }, () => {
+  const args = ["--scenario", "sidebar", "--before", "/x/a.app", "--after", "/x/b.app", "--out", "/x/film.mp4", "--dry-run"];
+  assert.throws(() => parseArgs([...args, "--retina"]), (error) => error instanceof UsageError && /add --visible/.test(error.message));
+  const planned = (...more) => buildPlan(parseArgs([...args, ...more]), { runId: "t", home: homedir() }).retina;
+  assert.deepEqual([planned(), planned("--visible"), planned("--visible", "--retina")], [false, false, true]);
+});
+
+const fakeScreen = (then) => ["-e", `process.stdin.resume().on("end", () => process.exit(0)); ${then}`];
+
+test("the 2x screen goes away with the film, also when that is killed", { skip: process.platform === "win32" && "a Mac tool" }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "film-retina-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const film = (then) => `import { startRetinaScreen } from ${JSON.stringify(new URL("./film-flow-visible.mjs", import.meta.url).href)};
+    const screen = await startRetinaScreen(process.execPath, ${JSON.stringify(fakeScreen('console.log("retina 1496x967")'))});
+    console.log(screen.pid);
+    ${then}`;
+  for (const [then, status] of [["", 0], ['process.kill(process.pid, "SIGKILL")', null]]) {
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", film(then)], { encoding: "utf8", timeout: 60_000 });
+    assert.equal(ran.status, status, ran.stderr);
+    const pid = Number(ran.stdout);
+    assert.ok(pid > 0, ran.stdout);
+    const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
+    await until(gone, 20, `the screen (${pid}) to go with its film`);
+  }
+});
+
+test("a 2x screen that doesn't come up stops the film and says why", async () => {
+  await assert.rejects(startRetinaScreen(process.execPath, fakeScreen('console.log("macOS refused the virtual screen"); process.exit(1)')), /The 2x screen exited 1: macOS refused the virtual screen/);
+  await assert.rejects(startRetinaScreen(process.execPath, fakeScreen("process.exit(0)")), /The 2x screen exited 0/);
+  await assert.rejects(startRetinaScreen(process.execPath, fakeScreen(""), 300), /The 2x screen wasn't ready after 0\.3 s/);
 });
 
 test("the visible copy keeps its scratch folder and test input, and loses only what hides it", () => {

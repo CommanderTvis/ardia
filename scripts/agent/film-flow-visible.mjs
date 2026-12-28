@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdtempSync, openSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { forBuild, launchVariables, scratchInstance, testCopyLaunch } from "../lib/launchEnv.mjs";
 import { exited, screenPainted, stop, whenPrinted } from "./film-flow-linux.mjs";
@@ -83,19 +83,29 @@ const run = (command, args, options = {}) => execFileSync(command, args.map(Stri
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const about = (before, after) => before.length === after.length && before.reduce((count, value, at) => count + (Math.abs(value - after[at]) > 12), 0) < 8;
 
+export async function startRetinaScreen(program, args = [], timeoutMs = 45_000) {
+  const screen = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
+  await whenPrinted(screen, screen.stdout, /^retina \d+x\d+$/m, "The 2x screen", timeoutMs).catch(async (error) => {
+    await stop(screen, "SIGKILL");
+    throw error;
+  });
+  for (const handle of [screen, screen.stdin, screen.stdout]) handle.unref();
+  return screen;
+}
+
 function refuse(env) {
   const why = whyNotVisible({ env });
   if (why) throw new Error(why);
   if (!holdsPointer(env)) throw new Error("a visible film needs scripts/agent/locked pointer: start scripts/agent/film-flow --visible, which takes it");
 }
 
-export function visibleDeps(actions, host = process.env) {
+export function visibleDeps(actions, host = process.env, { retina = false } = {}) {
   const recordings = new Map();
   let desk = null;
   const windowsOf = ({ app }) => JSON.parse(run(desk, ["windows", app.pid]));
   const grab = (tapDir) => {
     const picture = join(tapDir, "look.png");
-    run("screencapture", ["-x", picture]);
+    run("screencapture", ["-x", "-D", "1", picture]);
     return run("ffmpeg", ["-v", "error", "-i", picture, "-vf", `scale=${SAMPLE.width}:${SAMPLE.height}:flags=area,format=gray`, "-f", "rawvideo", "-"], { encoding: "buffer" });
   };
   return {
@@ -104,7 +114,13 @@ export function visibleDeps(actions, host = process.env) {
       if (run("ioreg", ["-n", "Root", "-d1"]).includes("CGSSessionScreenIsLocked")) throw new Error("the screen is locked, so nothing can be filmed");
       if (!desk) {
         desk = join(mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "film-flow-desk-")), "desk");
-        run("clang++", ["-std=c++20", "-fobjc-arc", "-O1", "-o", desk, join(ROOT, "scripts/agent/film-mac-quit.mm"), "-framework", "AppKit", "-framework", "QuartzCore"]);
+        const build = (program, source) => run("clang++", ["-std=c++20", "-fobjc-arc", "-O1", "-o", program, join(ROOT, "scripts/agent", source), "-framework", "AppKit", "-framework", "QuartzCore"]);
+        build(desk, "film-mac-quit.mm");
+        if (retina) {
+          const program = join(dirname(desk), "retina");
+          build(program, "film-flow-retina.mm");
+          await startRetinaScreen(program);
+        }
       }
       const binary = join(appCopy, "Contents/MacOS", run("plutil", ["-extract", "CFBundleExecutable", "raw", join(appCopy, "Contents/Info.plist")]).trim());
       const launch = launchOf(binary, env.ARDIA_DATA_DIR);
@@ -131,7 +147,7 @@ export function visibleDeps(actions, host = process.env) {
       recording.marker = spawn(desk, ["marker"], { stdio: ["pipe", "pipe", "ignore"] });
       await whenPrinted(recording.marker, recording.marker.stdout, /shown/, "The marker");
       recording.movie = join(tapDir, "screen.mov");
-      recording.recorder = spawn("screencapture", ["-v", "-x", "-V", String(recordingSeconds(actions)), recording.movie], { stdio: "ignore" });
+      recording.recorder = spawn("screencapture", ["-v", "-x", "-D", "1", "-V", String(recordingSeconds(actions)), recording.movie], { stdio: "ignore" });
       await pause(LEAD_MS);
       const gone = whenPrinted(recording.marker, recording.marker.stdout, /gone/, "The marker's end");
       recording.marker.stdin.end();
