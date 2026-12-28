@@ -19,6 +19,18 @@ LaunchSwitches g_switches;
 bool g_app;
 LaunchSwitches ParseLaunchSwitches(const std::wstring&) { return g_switches; }
 bool ReactNativeAppLibraryBesideExe() { return g_app; }
+namespace install_static { using ::ReactNativeAppLibraryBesideExe; }
+constexpr char kProcessTypeSwitch[] = "type";
+constexpr char kShellSwitch[] = "ardia-shell";
+constexpr char kHeadlessSwitch[] = "headless";
+namespace base {
+struct CommandLine {
+  std::wstring GetSwitchValueNative(std::string_view name) const {
+    return name == kProcessTypeSwitch ? g_switches.process_type : name == kShellSwitch ? g_switches.shell : std::wstring();
+  }
+  bool HasSwitch(std::string_view name) const { return name == kHeadlessSwitch && g_switches.headless; }
+};
+}
 constexpr wchar_t kReactNativeShell[] = L"rnw";
 constexpr wchar_t kWebUIShell[] = L"webui";
 """
@@ -31,7 +43,7 @@ int main() {
         for (bool app : {false, true}) {
           g_switches = {type, shell, headless};
           g_app = app;
-          std::cout << IsWebUIShellCommandLine(L"") << WebUIShellSelected(type, shell, headless, app) << HostsReactNativeApp(L"") << "\n";
+          std::cout << IsWebUIShellCommandLine(L"") << WebUIShellRequested(base::CommandLine()) << HostsReactNativeApp(L"") << "\n";
         }
 }
 """
@@ -52,8 +64,10 @@ class ShellChoice(unittest.TestCase):
     def test_an_installed_app_opens_whatever_shell_an_old_link_or_shortcut_names(self):
         policy = (ROOT / 'src/ardia/win/webui/webui_policy.h').read_text()
         selected = re.search(r'inline constexpr bool WebUIShellSelected\(.*?\n}\n', policy, re.S).group(0)
+        mode = (ROOT / 'src/ardia/win/webui/webui_mode.cc').read_text()
+        requested = re.search(r'bool WebUIShellRequested\(.*?\n}\n', mode, re.S).group(0)
         source = '\n'.join([
-            FIXTURE, selected,
+            FIXTURE, selected, requested,
             added('chromium-win-webui-user-data-dir.patch', 'bool IsWebUIShellCommandLine('),
             added('chromium-win-data-dir-picks-profile.patch', 'bool HostsReactNativeApp('),
             MAIN.replace('TYPES', wide(TYPES)).replace('SHELLS', wide(SHELLS)),
