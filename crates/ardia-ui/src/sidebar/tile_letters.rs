@@ -144,12 +144,13 @@ pub fn menu_items(
     out
 }
 
-pub fn letters_hint(draft: &str, site_letter: &str) -> String {
+pub fn letters_hint(draft: &str, site_letter: &str, picked_icon: bool) -> String {
     match (!draft.trim().is_empty())
         .then(|| clean_tile_letters(draft))
         .flatten()
     {
         Some(shown) => format!("The tile shows “{shown}”."),
+        None if picked_icon => format!("Up to {MAX}. Leave it empty for the icon you picked."),
         None if site_letter.is_empty() => {
             format!("Up to {MAX}. Leave it empty for the site’s letter.")
         }
@@ -215,6 +216,7 @@ pub struct LettersView {
     window_key: String,
     tab: TabId,
     site_letter: String,
+    picked_icon: bool,
     input: Entity<TextInput>,
     emit: Emit,
     p: Palette,
@@ -267,10 +269,13 @@ impl Render for LettersView {
             .child(text_field_box(&self.input, &p, false).child(self.input.clone()))
             .child(
                 div()
-                    .debug_selector(|| format!("tile-letters-site:{}", self.site_letter))
+                    .debug_selector(|| match self.picked_icon {
+                        true => "tile-letters-icon".into(),
+                        false => format!("tile-letters-site:{}", self.site_letter),
+                    })
                     .text_size(px(crate::primitives::tokens::type_size::caption()))
                     .text_color(p.text_tertiary)
-                    .child(letters_hint(&draft, &self.site_letter)),
+                    .child(letters_hint(&draft, &self.site_letter, self.picked_icon)),
             )
             .child(
                 div()
@@ -307,6 +312,7 @@ pub fn tile_letters_panel(c: &Chrome) -> Option<AnyElement> {
         LettersSlot {
             key,
             site_letter: site_letter_of(&tab),
+            picked_icon: ardia_state::tile_letters::picked_icon(tab.custom_icon.as_deref()),
             own: tab.tile_letters.clone().unwrap_or_default(),
             tab: tab.id.clone(),
             anchor,
@@ -322,6 +328,7 @@ struct LettersSlot {
     key: String,
     tab: TabId,
     site_letter: String,
+    picked_icon: bool,
     own: String,
     anchor: Option<Bounds<Pixels>>,
     emit: Emit,
@@ -337,6 +344,7 @@ impl RenderOnce for LettersSlot {
             key,
             tab,
             site_letter,
+            picked_icon,
             own,
             anchor,
             emit,
@@ -346,7 +354,8 @@ impl RenderOnce for LettersSlot {
             let key = key.clone();
             move |window, cx| {
                 let input = cx.new(|cx| {
-                    let mut input = TextInput::new(site_letter.clone(), cx);
+                    let fallback = Some(site_letter.clone()).filter(|_| !picked_icon);
+                    let mut input = TextInput::new(fallback.unwrap_or_default(), cx);
                     input.set_style(
                         InputStyle {
                             caret: p.text,
@@ -374,6 +383,7 @@ impl RenderOnce for LettersSlot {
                         window_key: key,
                         tab,
                         site_letter,
+                        picked_icon,
                         input,
                         emit,
                         p,
@@ -525,9 +535,14 @@ mod tests {
 
     #[test]
     fn the_hint_names_what_the_tile_will_show() {
-        assert_eq!(letters_hint("gh", "G"), "The tile shows “GH”.");
+        assert_eq!(letters_hint("gh", "G", false), "The tile shows “GH”.");
+        assert_eq!(letters_hint("gh", "G", true), "The tile shows “GH”.");
         assert_eq!(
-            letters_hint("", "G"),
+            letters_hint(" ", "G", true),
+            "Up to 2. Leave it empty for the icon you picked."
+        );
+        assert_eq!(
+            letters_hint("", "G", false),
             "Up to 2. Leave it empty for the site’s letter, “G”."
         );
     }

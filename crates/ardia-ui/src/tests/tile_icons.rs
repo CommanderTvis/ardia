@@ -165,3 +165,24 @@ fn own_letters_survive_an_icon_picked_where_no_letters_show(cx: &mut TestAppCont
     browser.redraw(cx);
     assert_eq!(drawn(&browser, cx, &tile, "GM"), [false, true]);
 }
+
+#[gpui::test]
+fn the_letters_panel_promises_what_an_empty_field_shows(cx: &mut TestAppContext) {
+    let (browser, tile) = letter_tile(cx);
+    let site = "tile-letters-site:M";
+    for icon in [None, Some(NO_ROW_ICON), Some("symbol:star")] {
+        let picked = icon == Some("symbol:star");
+        let set = Action::SetTabIcon {
+            tab: tile.clone(),
+            icon: icon.map(str::to_owned),
+        };
+        browser.act(cx, set);
+        send_msg(&browser, cx, Msg::TileLetters(Some(tile.clone())));
+        browser.redraw(cx);
+        assert_eq!(browser.bounds(cx, "tile-letters-icon").is_some(), picked);
+        assert_eq!(browser.bounds(cx, site).is_some(), !picked);
+        browser.keys(cx, "enter");
+        browser.redraw(cx);
+        assert_eq!(drawn(&browser, cx, &tile, "M"), [picked, !picked]);
+    }
+}
