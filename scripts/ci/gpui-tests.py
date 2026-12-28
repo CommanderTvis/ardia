@@ -245,7 +245,6 @@ LIBTEST_WAITING_TESTS = (
     "platform::backend::notifications::freedesktop::tests::an_unanswered_",
 )
 LIBTEST_SINGLETON_WEIGHTS = (
-    ("shutdown_exit::usage_counts_stuck_", 680),
     ("stateright_adapters::model::pinned_peers", 630),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar", 630),
     ("tests::viewless_page_focus_walk::a_page_switched_to_gets_the_keyboard_once_nothing_covers_it", 470),
@@ -254,6 +253,7 @@ LIBTEST_SINGLETON_WEIGHTS = (
     ("tests::top_apps_boundary::a_row_swept_across_", 370),
     ("shutdown_exit::a_", 350),
     ("shutdown_exit::stalled_sync_", 350),
+    ("shutdown_exit::usage_counts_stuck_", 350),
     ("platform::backend::notifications::freedesktop::tests::an_unanswered_", 350),
     ("tests::command_bar_soak::new_tab_opens_the_bar_after_every_three_things_that_can_happen", 340),
     ("drain_store_stuck::", 340),

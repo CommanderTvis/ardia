@@ -1637,6 +1637,7 @@ class DiscoveryTest(unittest.TestCase):
 
     def test_linux_weights_keep_measured_slow_outliers_separated(self):
         self.assertEqual(gpui.libtest_test_weight(gpui.CONTROL_WRITE_ORDERINGS, "ardia-app"), 190)
+        self.assertEqual(gpui.libtest_test_weight("race_lab::control_writes::class6_the_toggle_with_the_first_answer_landing_early", "ardia-app"), 20)
         self.assertEqual(gpui.libtest_test_weight("race_lab::cold_init::class3_sync_cold_init", "ardia-app"), 20)
         self.assertGreaterEqual(
             gpui.libtest_test_weight("tests::ntp_placement::command_t_in_minimalism_after_an_engine_backed_new_tab_opens_the_command_bar", "ardia-ui"),
