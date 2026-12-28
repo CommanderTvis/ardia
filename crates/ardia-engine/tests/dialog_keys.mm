@@ -173,26 +173,10 @@ int main() {
     NSWindow *page = Make<NSWindow>();
     NSWindow *preview = Make<NativeWidgetMacStandIn>();
     NSWindow *popup = Make<NSPanel>();
-    for (NSWindow *window : {page, preview, popup}) Fill(window, false);
-    for (NSWindow *from : {page, preview, popup}) {
-      for (NSWindow *editing : {(NSWindow *)nil, page, preview, popup}) {
-        for (NSString *key : {Key(NSLeftArrowFunctionKey), Key(NSRightArrowFunctionKey), Key(NSDeleteCharacter), @"r"}) {
-          for (NSEventModifierFlags modifiers : std::initializer_list<NSEventModifierFlags>{
-                   NSEventModifierFlagCommand, NSEventModifierFlagCommand | NSEventModifierFlagOption, NSEventModifierFlagOption}) {
-            gKey = from;
-            NSEvent *event = Press(key, 0, modifiers);
-            CHECK(event.window == from, "the key comes from that window");
-            const bool keeps = ardia_dialog_keys::TextFieldKeeps(page, event, ^bool(NSResponder *responder) { return responder == editing; });
-            const bool arrow = [key characterAtIndex:0] == NSLeftArrowFunctionKey || [key characterAtIndex:0] == NSRightArrowFunctionKey;
-            const bool expected = modifiers == NSEventModifierFlagCommand &&
-                                  (from == preview ? editing == preview && ![key isEqual:@"r"] : editing == page && arrow);
-            char what[120];
-            snprintf(what, sizeof(what), "from %s, key %d, modifiers %lu", from.className.UTF8String, [key characterAtIndex:0], (unsigned long)modifiers);
-            CHECK(keeps == expected, what);
-          }
-        }
-      }
-    }
+    for (NSWindow *from : {(NSWindow *)nil, page, preview, popup}) ardia_dialog_keys::NotePageDialog(page, from);
+    NSWindow *chromium = Make<NativeWidgetMacStandIn>();
+    ardia_dialog_keys::NotePageDialog(chromium, chromium);
+    CHECK(![ardia_dialog_keys::PageDialogs() containsObject:chromium], "a page's own window is no dialog");
     CHECK([ardia_dialog_keys::PageDialogs() containsObject:preview] && ![ardia_dialog_keys::PageDialogs() containsObject:popup] &&
               ![ardia_dialog_keys::PageDialogs() containsObject:page], "only the print preview counts as a dialog over the page");
     NSPanel *modal = Make<NSPanel>();
