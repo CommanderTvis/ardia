@@ -37,4 +37,4 @@ When a direct entry is missing, generic `xdg-open` searches non-hidden subdirect
 
 ## Open at Login on Linux
 
-Settings shows what the next login would do right now. Any `autostart/ardia.desktop` that starts this copy shows on, whichever of its programs it names, and turning it off removes the file (#18635). An entry whose program this user can't run shows off (#18605).
+Settings shows what the next login would do right now. An `autostart/ardia.desktop` that starts this copy shows on, whichever of its programs it names, and turning it off removes the file (#18635). One with extra options, such as `ardia --ozone-platform=wayland`, isn't recognized and shows off. An entry whose program this user can't run shows off (#18605).
