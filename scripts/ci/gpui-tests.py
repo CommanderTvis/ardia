@@ -1977,25 +1977,36 @@ CRASH_DUMP_BYTES = 64 << 20
 CRASH_ROWS = 120
 CRASH_COMMANDS = ".exr -1;.ecxr;r rip;kn 40;.echo other threads;~*r rip;~*kn 10;lm o;q"
 CRASH_FRAME = re.compile(r"^([0-9a-f]{2}) [0-9a-f`]+ ([0-9a-f`]+)\s+(\S.*)$")
-RUST_NAME_PART = re.compile(r"s[0-9A-Za-z]*_(?=\d)|B[0-9A-Za-z]*_|(\d+)_?")
+CRASH_CODES_BELOW_ERRORS = (0x80000003, 0x40000015)
+RUST_NAME_PART = re.compile(r"s[0-9A-Za-z]*_(?=\d)|[BGL][0-9A-Za-z]*_|K(?:Re|[a-z]n?)[0-9a-f]*_|(\d+)_?")
 crash_dumps = None
 
 
+@contextmanager
 def keep_crash_dumps():
     global crash_dumps
     if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
+        yield
         return
     import ctypes
     import winreg
     no_crash_reports = 2
     folder = Path(tempfile.mkdtemp(prefix="gpui-crash-dumps-", dir=os.environ.get("RUNNER_TEMP")))
     access = winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY
-    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, CRASH_DUMPS_KEY, access=access) as key:
-        winreg.SetValueEx(key, "DumpFolder", 0, winreg.REG_EXPAND_SZ, str(folder))
-        winreg.SetValueEx(key, "DumpType", 0, winreg.REG_DWORD, 1)
-        winreg.SetValueEx(key, "DumpCount", 0, winreg.REG_DWORD, 10)
-    ctypes.windll.kernel32.SetErrorMode(ctypes.windll.kernel32.GetErrorMode() & ~no_crash_reports)
-    crash_dumps = folder
+    values = {"DumpFolder": (winreg.REG_EXPAND_SZ, str(folder)), "DumpType": (winreg.REG_DWORD, 1), "DumpCount": (winreg.REG_DWORD, 10)}
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, CRASH_DUMPS_KEY, access=access) as key:
+            for name, (kind, value) in values.items():
+                winreg.SetValueEx(key, name, 0, kind, value)
+        ctypes.windll.kernel32.SetErrorMode(ctypes.windll.kernel32.GetErrorMode() & ~no_crash_reports)
+        crash_dumps = folder
+        yield
+    finally:
+        crash_dumps = None
+        with suppress(OSError), winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, CRASH_DUMPS_KEY, access=access) as key:
+            for name in values:
+                winreg.DeleteValue(key, name)
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def readable_name(name):
@@ -2003,6 +2014,8 @@ def readable_name(name):
         return name
     parts, at = [], 2
     while at < len(name):
+        if name[at] == "A":
+            return name
         found = RUST_NAME_PART.match(name, at)
         at = found.end() if found else at + 1
         if found and found[1]:
@@ -2063,7 +2076,7 @@ def crash_rows(said, symbols, module):
 
 
 def crash_stack(exe, pid, code):
-    if crash_dumps is None or not code or code & 0xC0000000 != 0xC0000000:
+    if crash_dumps is None or not code or code & 0xC0000000 != 0xC0000000 and code not in CRASH_CODES_BELOW_ERRORS:
         return ""
     exe = Path(exe)
     dump = crash_dumps / f"{exe.name}.{pid}.dmp"
@@ -2077,7 +2090,7 @@ def crash_stack(exe, pid, code):
         ).stdout
         rows = crash_rows(said, program_symbols(exe), exe.stem.replace("-", "_"))
         found = "\n".join(rows) or "the debugger named no function"
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as error:
+    except (MemoryError, OSError, ValueError, IndexError, subprocess.SubprocessError) as error:
         found = f"its stack can't be read: {error}"
     finally:
         with suppress(OSError):
@@ -4998,17 +5011,17 @@ def dispatch(args):
             prune_stale=args.prune_stale_executables,
         )
     elif args.command == "windows" and args.in_place:
-        keep_crash_dumps()
-        run_windows_in_place(
-            [c for c in args.crates.split(",") if c],
-            args.report.resolve(),
-            portable_packages=[c for c in args.portable_crates.split(",") if c],
-            run_harnesses=args.harnesses,
-            gpui_windows_checks=args.gpui_windows_checks,
-            unify_packages=[c for c in args.unify_crates.split(",") if c] or None,
-            prune_stale=args.prune_stale_executables,
-            full_windows=args.full_windows,
-        )
+        with keep_crash_dumps():
+            run_windows_in_place(
+                [c for c in args.crates.split(",") if c],
+                args.report.resolve(),
+                portable_packages=[c for c in args.portable_crates.split(",") if c],
+                run_harnesses=args.harnesses,
+                gpui_windows_checks=args.gpui_windows_checks,
+                unify_packages=[c for c in args.unify_crates.split(",") if c] or None,
+                prune_stale=args.prune_stale_executables,
+                full_windows=args.full_windows,
+            )
     elif args.command == "windows":
         if args.unify_crates or args.prune_stale_executables or args.full_windows:
             raise ValueError("--unify-crates, --prune-stale-executables and --full-windows need --in-place")

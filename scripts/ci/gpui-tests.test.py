@@ -20,7 +20,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import scratch_git  # noqa: E402, F401
@@ -4373,7 +4373,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_a_crash_that_cannot_be_read_still_reports_itself_and_deletes_its_dump(self):
         exe, dump = self.program_with_symbols([]), self.scratch / "a-program.exe.77.dmp"
-        for problem in (FileNotFoundError("no cdb"), subprocess.TimeoutExpired("cdb", 60), subprocess.CalledProcessError(1, "cdb")):
+        for problem in (FileNotFoundError("no cdb"), subprocess.TimeoutExpired("cdb", 60), subprocess.CalledProcessError(1, "cdb"), MemoryError()):
             dump.write_bytes(b"")
             with patch.object(gpui, "crash_dumps", self.scratch), patch.object(gpui.subprocess, "run", side_effect=problem):
                 self.assertIn("its stack can't be read", gpui.crash_stack(exe, 77, 0xC0000005))
@@ -4391,11 +4391,38 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(gpui.crash_stack("x.exe", 1, 0xC0000005), "")
             with patch.object(gpui, "crash_dumps", self.scratch):
                 self.assertEqual([gpui.crash_stack("x.exe", 1, code) for code in (0, 1, 101)], ["", "", ""])
+                for code in (0xC0000005, 0xC0000409, 0x80000003, 0x40000015):
+                    self.assertIn("CRASHED", gpui.crash_stack("x.exe", 1, code))
         for platform, github in (("linux", "true"), ("darwin", "true"), ("win32", ""), ("win32", "false")):
             with patch.object(gpui.sys, "platform", platform), patch.dict(os.environ, {"GITHUB_ACTIONS": github}), \
-                    patch.object(gpui.tempfile, "mkdtemp", side_effect=AssertionError("someone's own computer")):
-                gpui.keep_crash_dumps()
-            self.assertIsNone(gpui.crash_dumps)
+                    patch.object(gpui.tempfile, "mkdtemp", side_effect=AssertionError("someone's own computer")), \
+                    gpui.keep_crash_dumps():
+                self.assertIsNone(gpui.crash_dumps)
+
+    def test_every_dump_is_deleted_when_the_run_ends(self):
+        registry, windows = MagicMock(), MagicMock()
+        windows.windll.kernel32.GetErrorMode.return_value = 3
+        with patch.dict(sys.modules, winreg=registry, ctypes=windows), patch.object(gpui.sys, "platform", "win32"), \
+                patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_TEMP": str(self.scratch)}), \
+                self.assertRaisesRegex(ValueError, "a test failed"), gpui.keep_crash_dumps():
+            folder = gpui.crash_dumps
+            (folder / "a-child-of-a-test.exe.5.dmp").write_bytes(b"planted-secret")
+            raise ValueError("a test failed")
+        windows.windll.kernel32.SetErrorMode.assert_called_once_with(1)
+        self.assertEqual(
+            [call.args[1] for call in registry.DeleteValue.call_args_list],
+            [call.args[1] for call in registry.SetValueEx.call_args_list],
+        )
+        self.assertEqual((gpui.crash_dumps, folder.exists()), (None, False))
+
+    def test_encoded_constants_are_not_part_of_a_rust_name(self):
+        for name, readable in (
+            ("_RINvCs1_4demo4fillKj10_KpKRe616263_KB2_Kan5_E", "demo::fill"),
+            ("_RINvC4demo4fillL0_G1_NtB2_4ItemE", "demo::fill::Item"),
+            ("_RINvC4demo4fillAhj10_E", "_RINvC4demo4fillAhj10_E"),
+            ("ZSTD_compress", "ZSTD_compress"),
+        ):
+            self.assertEqual(gpui.readable_name(name), readable)
 
     def test_a_crash_is_part_of_the_failed_tests_output(self):
         command = [sys.executable, "-c", "print('said before')"]
