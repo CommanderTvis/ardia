@@ -159,6 +159,83 @@ fn a_start_beside_a_running_copy_waits_and_never_goes_on_forever() {
     );
 }
 
+const WEB_KEY: &str = "RFBBUEkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQ==";
+const OTHER_KEY: &str = "RFBBUEkHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw==";
+
+fn with_older_data(app_key: &str) -> tempfile::TempDir {
+    let local = earlier_app();
+    let state = |key| format!(r#"{{"os_crypt":{{"encrypted_key":"{key}"}}}}"#);
+    let web = local.path().join(WEBUI_FOLDER).join("Chromium/Local State");
+    write(&web, &state(WEB_KEY));
+    let app = local.path().join(APP_FOLDER);
+    write(&app.join("User Data/Local State"), &state(app_key));
+    write(&app.join("User Data/Default/History"), "older history");
+    write(&app.join(crate::instance::LOCK_FILE), "");
+    local
+}
+
+#[test]
+fn a_profile_left_aside_is_recovered_after_the_last_try_and_an_undone_one_is_left_alone() {
+    for app_key in [WEB_KEY, OTHER_KEY] {
+        let (mut left_aside, mut undone, mut only_unmarked) = (0, 0, 0);
+        for (fail, undo_stops) in (1..20).flat_map(|at| [(at, None), (at, Some(1))]) {
+            let local = with_older_data(app_key);
+            let faults = Faults {
+                fail_at_commit: Some(fail),
+                crash_in_rollback_at: undo_stops,
+                ..Faults::default()
+            };
+            let layout = Layout::back_to_app(local.path(), false);
+            let report = ardia_shell_migration::return_chromium(&layout, &Plain, &faults);
+            if finished(&local.path().join(APP_FOLDER)) {
+                continue;
+            }
+            let attempt = Direction::BackToApp.attempt();
+            write(
+                &local.path().join(APP_FOLDER).join(attempt),
+                &format!(r#"{{"attempt":{TRIES}}}"#),
+            );
+            let case = format!(
+                "step {fail}, undo stops {undo_stops:?}: {}",
+                report.to_json()
+            );
+            let live = local.path().join("Ardia/User Data/Default/History");
+            match history(local.path()).as_deref() {
+                None => {
+                    left_aside += 1;
+                    write(&live, "made by the next start");
+                    assert!(due(local.path()), "{case}");
+                    assert!(ready(local.path(), &Plain), "{case}");
+                    assert_eq!(history(local.path()).as_deref(), Some("web history"));
+                }
+                Some("web history") if undo_stops.is_none() => {
+                    only_unmarked += 1;
+                    write(&live, "browsed since");
+                    assert!(due(local.path()), "{case}");
+                    assert!(ready(local.path(), &Plain), "{case}");
+                    assert_eq!(history(local.path()).as_deref(), Some("browsed since"));
+                }
+                Some("older history") if undo_stops.is_none() => {
+                    undone += 1;
+                    assert!(!due(local.path()), "{case}");
+                }
+                found => assert!(undo_stops.is_some(), "{case}: {found:?}"),
+            }
+        }
+        assert!(
+            left_aside > 0 && undone > 0 && only_unmarked > 0,
+            "{left_aside} left aside, {undone} undone, {only_unmarked} only unmarked"
+        );
+    }
+}
+
+#[test]
+fn documents_stay_when_the_try_cannot_be_counted() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::create_dir(data.path().join(Direction::BackToApp.attempt())).unwrap();
+    assert!(!tries_documents(data.path()));
+}
+
 fn normal_start(data_dir: &Path) -> crate::cli::LaunchConfig {
     let folder = data_dir.to_string_lossy().into_owned();
     let args = ["ardia", "--data-dir", &folder].map(std::ffi::OsString::from);

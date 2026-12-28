@@ -18,10 +18,34 @@ fn saved(data_dir: &Path, name: &str) -> serde_json::Value {
         .unwrap_or_default()
 }
 
-fn half_swapped(progress: &serde_json::Value) -> bool {
+fn moved_aside(data_dir: &Path, progress: &serde_json::Value) -> bool {
+    let kept = match std::fs::read_dir(data_dir.join(Direction::BackToApp.kept_folder())) {
+        Ok(kept) => kept,
+        Err(problem) => return problem.kind() != std::io::ErrorKind::NotFound,
+    };
+    let planned: Vec<&str> = progress["profiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| pair[1].as_str())
+        .collect();
+    kept.into_iter().any(|run| {
+        run.map_or(true, |run| {
+            let there = |name: &&str| std::fs::symlink_metadata(run.path().join(name)).is_ok();
+            planned.iter().any(there)
+        })
+    })
+}
+
+fn half_swapped(data_dir: &Path) -> bool {
+    let progress = saved(data_dir, Direction::BackToApp.progress());
+    if progress.is_null() {
+        return false;
+    }
     let installed = progress["installed"].as_array();
     installed.is_some_and(|names| !names.is_empty())
         || (progress["mode"] == "replace" && progress["local_state"] == true)
+        || moved_aside(data_dir, &progress)
 }
 
 fn finished(data_dir: &Path) -> bool {
@@ -45,7 +69,7 @@ pub fn due(local: &Path) -> bool {
         .unwrap_or_default();
     let used = there(crate::instance::LOCK_FILE);
     let begun = there(way.progress()) || there(way.attempt());
-    !used || (begun && tried < TRIES) || half_swapped(&saved(&data_dir, way.progress()))
+    !used || (begun && tried < TRIES) || half_swapped(&data_dir)
 }
 
 pub fn bring_back(
@@ -98,7 +122,10 @@ pub fn tries_documents(data_dir: &Path) -> bool {
     let private = ardia_fs::durable::Options::PLAIN.private();
     let bytes = report.to_string().into_bytes();
     if let Err(problem) = ardia_fs::durable::replace(&data_dir.join(name), &bytes, private) {
-        log::warn!("couldn't count a try to carry the earlier app's documents over: {problem}");
+        log::warn!(
+            "the earlier app's documents stay where they are, because the try couldn't be counted: {problem}"
+        );
+        return false;
     }
     true
 }
