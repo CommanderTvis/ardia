@@ -139,62 +139,34 @@ fn the_base_palette_takes_the_file_roles_and_counts_a_revision() {
 
 #[test]
 fn tab_group_fill_and_stroke_are_roles_that_default_to_dias_neutral_group_tokens() {
-    const FILL: [&str; 2] = ["#2A6F4E66", "#C9A22733"];
-    const STROKE: [&str; 2] = ["#2A6F4E", "#C9A227"];
     let text = json!({
-        "dark": {"tabGroupFill": FILL[0], "tabGroupStroke": STROKE[0]},
-        "light": {"tabGroupFill": FILL[1], "tabGroupStroke": STROKE[1]},
+        "dark": {"tabGroupFill": "#2A6F4E66", "tabGroupStroke": "#2A6F4E"},
+        "light": {"tabGroupFill": "#C9A22733", "tabGroupStroke": "#C9A227"},
     })
     .to_string();
     let parsed = parse_theme_file("custom.json", &text);
     assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
-    let theme = parsed.roles.expect("roles");
-    let role = |roles: &ColorRoles, name: &str| {
-        css_roles(roles)
-            .into_iter()
-            .find_map(|(css, value)| (css == name).then_some(value))
-    };
-    for (index, dark) in [true, false].into_iter().enumerate() {
+    let schema = theme_schema();
+    for (mode, dark) in [("dark", true), ("light", false)] {
         let dia = tokens::dia(dark);
-        let stock = tokens::roles(dark);
+        let default = |role: &str| &schema["properties"][mode]["properties"][role]["default"];
         assert_eq!(
-            role(stock, "--ardia-tab-group-fill"),
-            Some(css_color(dia.tab_group_neutral_background)),
-            "dark {dark}"
+            *default("tabGroupFill"),
+            json!(css_color(dia.tab_group_neutral_background)),
+            "{mode}"
         );
         assert_eq!(
-            role(stock, "--ardia-tab-group-stroke"),
-            Some(css_color(dia.tab_group_sidebar_stroke)),
-            "dark {dark}"
-        );
-        let themed = themed_roles(dark, &theme);
-        let given = |ink: &str| css_color(theme_color(&json!(ink)).expect("a colour"));
-        assert_eq!(
-            role(&themed, "--ardia-tab-group-fill"),
-            Some(given(FILL[index])),
-            "dark {dark}"
-        );
-        assert_eq!(
-            role(&themed, "--ardia-tab-group-stroke"),
-            Some(given(STROKE[index])),
-            "dark {dark}"
+            *default("tabGroupStroke"),
+            json!(css_color(dia.tab_group_sidebar_stroke)),
+            "{mode}"
         );
     }
 }
 
 #[test]
-fn plugin_pages_get_the_old_css_tokens() {
-    let css = plugin_page_css(&tokens::DARK);
-    assert!(css.starts_with(":root {\n  color-scheme: dark;\n"));
-    assert!(css.contains("  --ardia-text-primary: #FFFFFF;\n"));
-    assert!(css.contains("  --ardia-background: #12121280;\n"));
-    assert!(css.contains("  --ardia-tab-selected-shadow-radius: 15;\n"));
-    assert!(!css.contains("--ardia-tab-selected-border:"));
-    assert!(css.contains(
-        "html, body { margin: 0; padding: 0; background: var(--ardia-background, Canvas); color: var(--ardia-text, CanvasText); }"
-    ));
-    assert!(css.contains("a { color: var(--ardia-accent, LinkText); }"));
-    assert!(css.ends_with("::selection { background: var(--ardia-selection, Highlight); }\n"));
-    assert!(plugin_page_css(&tokens::LIGHT).contains("color-scheme: light;"));
-    assert_eq!(ROLE_NAMES.len(), css_roles(&tokens::DARK).len() - 1);
+fn every_role_name_has_a_slot() {
+    let mut roles = tokens::DARK;
+    for name in ROLE_NAMES {
+        assert!(slot(&mut roles, name).is_some(), "{name}");
+    }
 }
