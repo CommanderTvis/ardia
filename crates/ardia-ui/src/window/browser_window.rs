@@ -3961,13 +3961,12 @@ impl BrowserWindowView {
             cx.notify();
             return;
         }
-        let active = self
-            .state
-            .active_tab(self.window_id.as_str())
-            .map(|tab| tab.id.clone());
-        if let Some(tab) = active
-            && crate::media::share::picker_key(&self.host, &tab, "escape")
-        {
+        if crate::media::share::window_picker_key(
+            &self.host,
+            &self.state,
+            &self.window_id,
+            "escape",
+        ) {
             window.refresh();
             return;
         }
@@ -6592,12 +6591,7 @@ impl BrowserWindowView {
                 }
                 _ => this,
             })
-            .when_some(
-                active
-                    .as_ref()
-                    .and_then(|tab| crate::media::share::share_picker(&chrome, &tab.id)),
-                |this, picker| this.child(deferred(picker).with_priority(POPOVER_PRIORITY)),
-            )
+            .children(crate::media::share::window_picker(&chrome))
             .when_some(popup, |this, popup| {
                 this.child(self.extension_popup_layer(&chrome, page, &popup, popup_body, window))
             })

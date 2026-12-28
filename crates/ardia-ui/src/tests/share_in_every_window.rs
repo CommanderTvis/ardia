@@ -1,0 +1,252 @@
+use std::sync::Arc;
+
+use ardia_state::TabId;
+use ardia_state::windows::WindowKind;
+use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, WindowHandle, px, size};
+
+use super::support::{Browser, CLICK_REACH, OpenWindow, SteppedClock};
+use crate::little_ardia::LittleArdiaWindowView;
+use crate::media::share::{AudioOffer, DisplayRequest};
+use crate::mock::{HostCall, MockUiHost};
+use crate::{OpenWindowTarget, UiHost, open_little_ardia_window};
+
+fn asks(id: &str) -> DisplayRequest {
+    DisplayRequest {
+        id: id.into(),
+        origin: "https://meet.example".into(),
+        frame_origin: "https://meet.example".into(),
+        audio: Some(AudioOffer {
+            tab: true,
+            screen: true,
+            window: Some("application".into()),
+        }),
+        controller: false,
+    }
+}
+
+fn refused(tab: &TabId) -> HostCall {
+    HostCall::AnswerDisplay {
+        tab: tab.clone(),
+        source: None,
+        audio: false,
+    }
+}
+
+struct Call {
+    host: Arc<MockUiHost>,
+    handle: WindowHandle<LittleArdiaWindowView>,
+    tab: TabId,
+}
+
+impl Call {
+    fn in_little_ardia(cx: &mut TestAppContext) -> Call {
+        cx.update(crate::bind_global_keybindings);
+        let host = MockUiHost::fresh();
+        let id = host
+            .open_window(WindowKind::LittleArdia, Some("https://meet.example/room"))
+            .expect("a little window");
+        let state = host.store().snapshot();
+        let tab = state.active_tab(id.as_str()).expect("a tab").id.clone();
+        let shared: Arc<dyn UiHost> = host.clone();
+        let target = OpenWindowTarget {
+            window_id: id,
+            ..OpenWindowTarget::default()
+        };
+        let handle = cx
+            .update(|cx| open_little_ardia_window(shared, target, cx))
+            .expect("little ardia opens")
+            .downcast::<LittleArdiaWindowView>()
+            .expect("a little ardia window");
+        handle.with_view(cx, |_, window, _| window.activate_window());
+        cx.run_until_parked();
+        Call { host, handle, tab }
+    }
+
+    fn visual(&self, cx: &mut TestAppContext) -> VisualTestContext {
+        VisualTestContext::from_window(self.handle.into(), cx)
+    }
+
+    fn bounds(&self, cx: &mut TestAppContext, selector: &'static str) -> Option<Bounds<Pixels>> {
+        let mut visual = self.visual(cx);
+        visual.run_until_parked();
+        visual.debug_bounds(selector)
+    }
+
+    fn drawn(&self, cx: &mut TestAppContext, selector: &'static str) -> Bounds<Pixels> {
+        self.bounds(cx, selector)
+            .unwrap_or_else(|| panic!("{selector} isn't on screen in Little Ardia"))
+    }
+
+    fn click(&self, cx: &mut TestAppContext, selector: &'static str) {
+        cx.executor().advance_clock(CLICK_REACH);
+        let at = self.drawn(cx, selector).center();
+        let mut visual = self.visual(cx);
+        visual.simulate_click(at, gpui::Modifiers::none());
+        visual.run_until_parked();
+    }
+
+    fn closes(&self) -> usize {
+        let calls = self.host.calls();
+        let closes = |call: &&HostCall| matches!(call, HostCall::CloseWindow(_));
+        calls.iter().filter(closes).count()
+    }
+}
+
+#[gpui::test]
+fn a_page_in_little_ardia_that_asks_to_share_gets_the_picker_at_once(cx: &mut TestAppContext) {
+    let call = Call::in_little_ardia(cx);
+    assert!(call.bounds(cx, "share-picker").is_none());
+    call.host.set_display_request(&call.tab, asks("cancelled"));
+    cx.run_until_parked();
+    let card = call.drawn(cx, "little-ardia-card");
+    let picker = call.drawn(cx, "share-picker");
+    assert!(
+        picker.left() >= card.left()
+            && picker.right() <= card.right()
+            && picker.top() >= card.top()
+            && picker.bottom() <= card.bottom(),
+        "{picker:?} in {card:?}"
+    );
+    call.click(cx, "share-cancel");
+    assert!(call.host.calls().contains(&refused(&call.tab)));
+    assert!(call.bounds(cx, "share-picker").is_none());
+
+    call.host.set_display_request(&call.tab, asks("shared"));
+    call.click(cx, "share-confirm");
+    assert!(call.host.calls().contains(&HostCall::ShareTabWith {
+        tab: call.tab.clone(),
+        shared: call.tab.clone(),
+        audio: true,
+    }));
+    assert!(call.bounds(cx, "share-picker").is_none());
+}
+
+#[gpui::test]
+fn the_picker_goes_when_the_page_takes_its_request_back(cx: &mut TestAppContext) {
+    let call = Call::in_little_ardia(cx);
+    call.host.set_display_request(&call.tab, asks("gone"));
+    assert!(call.bounds(cx, "share-picker").is_some());
+    call.host
+        .screen_share_command(crate::host::ScreenShareCommand::AnswerRequest {
+            tab: call.tab.clone(),
+            request: "gone".into(),
+            source: None,
+            audio: false,
+        });
+    call.host.signal().emit(crate::host_data::HostTopics::PAGE);
+    assert!(call.bounds(cx, "share-picker").is_none());
+}
+
+#[gpui::test]
+fn escape_in_little_ardia_refuses_the_request_and_only_then_closes_the_call(
+    cx: &mut TestAppContext,
+) {
+    let _clock = SteppedClock::start();
+    let call = Call::in_little_ardia(cx);
+    call.host.set_display_request(&call.tab, asks("escaped"));
+    assert!(call.bounds(cx, "share-picker").is_some());
+    cx.simulate_keystrokes(call.handle.into(), "escape");
+    cx.run_until_parked();
+    assert!(call.host.calls().contains(&refused(&call.tab)));
+    assert_eq!(call.closes(), 0, "Escape closed the call with its picker");
+    assert!(call.bounds(cx, "share-picker").is_none());
+    cx.simulate_keystrokes(call.handle.into(), "escape");
+    cx.run_until_parked();
+    assert_eq!(call.closes(), 1);
+}
+
+#[gpui::test]
+fn enter_in_little_ardia_shares_what_is_picked(cx: &mut TestAppContext) {
+    let call = Call::in_little_ardia(cx);
+    call.host.set_display_request(&call.tab, asks("entered"));
+    assert!(call.bounds(cx, "share-picker").is_some());
+    cx.simulate_keystrokes(call.handle.into(), "enter");
+    cx.run_until_parked();
+    let shares = |call: &HostCall| matches!(call, HostCall::ShareTabWith { .. });
+    assert!(call.host.calls().iter().any(shares));
+}
+
+#[gpui::test]
+fn cancel_and_share_stay_in_reach_in_the_smallest_little_ardia(cx: &mut TestAppContext) {
+    let call = Call::in_little_ardia(cx);
+    call.host.set_display_request(&call.tab, asks("small"));
+    let largest = ardia_state::settings::INTERFACE_SCALE_MAX;
+    let [width, short] = ardia_theme::layout::LITTLE_ARDIA_MIN_SIZE;
+    for (scale, height) in [
+        (1.0, 700.0),
+        (largest, 700.0),
+        (1.0, short),
+        (largest, short),
+    ] {
+        call.host.dispatch(ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("interfaceScale", serde_json::json!(scale)),
+            from_sync: false,
+        });
+        let visual = call.visual(cx);
+        visual.simulate_resize(size(px(width), px(height)));
+        visual.run_until_parked();
+        let card = call.drawn(cx, "little-ardia-card");
+        for button in ["share-cancel", "share-confirm"] {
+            let bounds = call.drawn(cx, button);
+            assert!(
+                bounds.top() >= card.top()
+                    && bounds.bottom() <= card.bottom()
+                    && bounds.left() >= card.left()
+                    && bounds.right() <= card.right(),
+                "{button} at scale {scale}, {height} high: {bounds:?} in {card:?}"
+            );
+        }
+    }
+    let source = || format!("share-card:tab:{}", call.tab);
+    let source: &'static str = Box::leak(source().into_boxed_str());
+    let list = call.drawn(cx, "share-picker").center();
+    call.visual(cx).simulate_event(gpui::ScrollEvent {
+        position: list,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-2000.0))),
+        ..Default::default()
+    });
+    let end = call.drawn(cx, source).bottom();
+    let cancel = call.drawn(cx, "share-cancel").top();
+    assert!(
+        end <= cancel,
+        "the source ends at {end:?}, under {cancel:?}"
+    );
+    call.click(cx, "share-cancel");
+    assert!(call.host.calls().contains(&refused(&call.tab)));
+}
+
+#[gpui::test]
+fn a_page_in_peek_that_asks_to_share_gets_the_picker(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let source = browser.active();
+    browser.open_peek(cx, "https://meet.example/room", Some(source.clone()));
+    browser.open_peek_fully(cx);
+    let state = browser.state();
+    let peek = state
+        .shown_peek(browser.window.as_str())
+        .expect("a peek")
+        .tab_id
+        .clone();
+    assert_ne!(peek, source);
+    browser.host.set_display_request(&peek, asks("clicked"));
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "share-picker").is_some());
+    browser.click(cx, "share-cancel");
+    assert!(browser.host.calls().contains(&refused(&peek)));
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "share-picker").is_none());
+
+    browser.host.take_calls();
+    browser.host.set_display_request(&peek, asks("escaped"));
+    browser.redraw(cx);
+    browser.keys(cx, "escape");
+    assert!(browser.host.calls().contains(&refused(&peek)));
+    assert!(
+        browser
+            .state()
+            .shown_peek(browser.window.as_str())
+            .is_some(),
+        "Escape closed the Peek with its picker"
+    );
+}

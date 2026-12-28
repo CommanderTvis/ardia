@@ -3,8 +3,9 @@ use std::sync::Arc;
 use ardia_state::TabId;
 use gpui::{Context, KeyDownEvent, Window};
 
-use super::{share, with_picker};
+use super::{share, window_picker_key, with_picker};
 use crate::host::UiHost;
+use crate::little_ardia::LittleArdiaWindowView;
 use crate::window::browser_window::BrowserWindowView;
 
 impl BrowserWindowView {
@@ -14,12 +15,27 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active = self
-            .state
-            .active_tab(self.window_id.as_str())
-            .map(|tab| tab.id.clone());
-        if let Some(tab) = active
-            && picker_key(&self.host, &tab, &event.keystroke.key)
+        let key = &event.keystroke.key;
+        if window_picker_key(&self.host, &self.state, &self.window_id, key) {
+            cx.stop_propagation();
+            window.refresh();
+        }
+    }
+}
+
+impl LittleArdiaWindowView {
+    pub(crate) fn refuses_to_share(&self) -> bool {
+        window_picker_key(&self.host, &self.state, &self.window_id, "escape")
+    }
+
+    pub(crate) fn share_picker_takes_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke.key;
+        if !self.panel.is_open() && window_picker_key(&self.host, &self.state, &self.window_id, key)
         {
             cx.stop_propagation();
             window.refresh();
@@ -27,7 +43,7 @@ impl BrowserWindowView {
     }
 }
 
-pub fn picker_key(host: &Arc<dyn UiHost>, tab: &TabId, key: &str) -> bool {
+pub(super) fn picker_key(host: &Arc<dyn UiHost>, tab: &TabId, key: &str) -> bool {
     let Some(request) = host.display_request(tab) else {
         return false;
     };
