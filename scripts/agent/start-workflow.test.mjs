@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { gitIn, writeLane } from "./ci-lane.mjs";
 import "../lib/scratch-git.mjs";
 
@@ -11,12 +12,39 @@ const REPO = join(import.meta.dirname, "../..");
 const STUCK = 180_000;
 const RELEASES = ["release", "arch", "deploy", "ios-release"];
 const TAKES_A_VALUE = /^(?:-[fFrR]|--(?:field|raw-field|ref|repo))$/;
+const WORKFLOWS = join(REPO, ".github/workflows");
+const FILE_TITLED = new Map(readdirSync(WORKFLOWS).flatMap((file) => {
+  const title = /^name:\s*(["']?)(.+?)\1\s*$/m.exec(readFileSync(join(WORKFLOWS, file), "utf8"))?.[2];
+  return title ? [[title.toLowerCase(), file.replace(/\.ya?ml$/, "")]] : [];
+}));
+const COMMAND = /gh workflow run\b((?:\\[^]|(?<=[\s=])(?:"(?:\\[^]|[^"\\\n])*"|'[^'\n]*')|[^\n`;|&)])*)/g;
 const startedBy = (command) => {
-  const words = (command.match(/(?:"[^"]*"|'[^']*'|\\[^\n]|[^\s"'\\])+/g) ?? []).map((word) => word.replace(/\\(.)|["']/g, "$1"));
+  const words = (command.match(/(?:"(?:\\[^]|[^"\\])*"|'[^']*'|\\[^\n]|[^\s"'\\])+/g) ?? []).map((word) => word.replace(/\\(.)|["']/g, "$1"));
   const workflow = words.find((word, at) => !word.startsWith("-") && !TAKES_A_VALUE.test(words[at - 1] ?? ""));
-  return /^([\w./-]+)\.ya?ml[.,:]?$/.exec(workflow ?? "")?.[1];
+  const named = (workflow ?? "").replace(/[.,:]$/, "");
+  return /^([\w./-]+)\.ya?ml$/.exec(named)?.[1] ?? FILE_TITLED.get(named.toLowerCase()) ?? /^\d+$/.exec(named)?.[0];
 };
-const plainStarts = (text) => [...text.matchAll(/gh workflow run\b((?:\\\n|[^\n`;|&)])*)/g)].map(([, rest]) => startedBy(rest)).filter((name) => name && !RELEASES.includes(name)).map((name) => `${name}.yml`);
+const plainStarts = (text) => [...text.matchAll(COMMAND)].map(([, rest]) => startedBy(rest)).filter((name) => name && !RELEASES.includes(name)).map((name) => (/^\d+$/.test(name) ? name : `${name}.yml`));
+
+const CLOCK = `
+let clock = Number(process.env.CLOCK);
+const sleeping = new Set();
+process.on("message", (time) => {
+  clock = time;
+  for (const sleep of sleeping) if (clock >= sleep.until) {
+    sleeping.delete(sleep);
+    process.channel.unref();
+    sleep.done();
+  }
+});
+process.channel.unref();
+Date.now = () => clock;
+globalThis.setTimeout = (done, ms) => {
+  sleeping.add({ until: clock + ms, done });
+  process.channel.ref();
+  process.send(ms);
+};
+`;
 
 function checkout(t) {
   const root = mkdtempSync(join(tmpdir(), "start-workflow-"));
@@ -37,7 +65,7 @@ function checkout(t) {
   const command = join(agent, "start-workflow");
   const environment = { ...process.env, ARDIA_CI_LANE: "", GH_REPO: "", PATH: `${bin}:${process.env.PATH}`, EVENTS: events };
   const start = (args, env = {}, cwd = work) => spawnSync(command, args, { cwd, encoding: "utf8", timeout: STUCK, env: { ...environment, ...env } });
-  const hold = (remote) => writeLane((args, input) => gitIn(work)(args.map((arg) => (arg === "origin" ? remote : arg)), input), { mode: "release", reason: `nightly of ${remote}`, until: new Date(Date.now() + 3_600_000).toISOString() });
+  const hold = (remote, until = Date.now() + 3_600_000) => writeLane((args, input) => gitIn(work)(args.map((arg) => (arg === "origin" ? remote : arg)), input), { mode: "release", reason: `nightly of ${remote}`, until: new Date(until).toISOString() });
   const waits = async (args, env = {}) => {
     const waiting = spawn(command, args, { cwd: tmpdir(), env: { ...environment, ...env }, detached: true, stdio: ["ignore", "ignore", "pipe"] });
     t.after(() => waiting.exitCode === null && waiting.signalCode === null && process.kill(-waiting.pid, "SIGKILL"));
@@ -46,7 +74,34 @@ function checkout(t) {
     assert.equal(waiting.exitCode, null, said);
     return said;
   };
-  return { root, work, start, hold, waits, seen: () => (existsSync(events) ? readFileSync(events, "utf8") : "") };
+  const onOurClock = (args, at) => {
+    const shim = join(root, "clock.mjs");
+    writeFileSync(shim, CLOCK);
+    const running = spawn(command, args, { cwd: work, env: { ...environment, CLOCK: at, NODE_OPTIONS: `--import=${pathToFileURL(shim)}` }, detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const over = () => running.exitCode !== null || running.signalCode !== null;
+    t.after(() => over() || process.kill(-running.pid, "SIGKILL"));
+    const slept = [];
+    let news = Promise.withResolvers();
+    const tell = () => {
+      news.resolve();
+      news = Promise.withResolvers();
+    };
+    running.on("exit", tell).on("message", (ms) => {
+      slept.push(ms);
+      tell();
+    });
+    const asleep = async (count) => {
+      while (slept.length < count && !over()) await news.promise;
+      assert.ok(!over(), `it ended during the hold, after ${slept.length} waits`);
+      return slept;
+    };
+    const ended = async () => {
+      while (!over()) await news.promise;
+      return running.exitCode;
+    };
+    return { setClock: (time) => running.send(time), asleep, ended };
+  };
+  return { root, work, start, hold, waits, onOurClock, seen: () => (existsSync(events) ? readFileSync(events, "utf8") : "") };
 }
 
 const OURS = "https://github.com/ours/ardia.git";
@@ -85,6 +140,33 @@ test("a held lane keeps a workflow back, and lets a release's own builds through
   assert.equal(start(ENGINE, { ARDIA_CI_LANE: "release" }).status, 0);
   assert.equal(seen(), `${STARTED} <-R> <theirs/ardia>\n`, "a release doesn't wait for itself");
 });
+
+for (const [ending, endHold] of [
+  ["its time is up", ({ setClock, until }) => setClock(until)],
+  ["the release gives the machines back", ({ setClock, until, work }) => {
+    writeLane(gitIn(work), { mode: "normal" });
+    setClock(until - 30_000);
+  }],
+]) {
+  test(`a workflow waits through the whole hold and starts by itself once ${ending}`, { timeout: STUCK }, async (t) => {
+    const { hold, onOurClock, seen, work } = checkout(t);
+    const from = Date.parse("2026-12-28T12:00:00Z");
+    const until = from + 150_000;
+    hold("origin", until);
+    const { setClock, asleep, ended } = onOurClock(ENGINE, from);
+    assert.deepEqual(await asleep(1), [60_000]);
+    setClock(from + 60_000);
+    assert.deepEqual(await asleep(2), [60_000, 60_000]);
+    if (ending === "its time is up") {
+      setClock(from + 120_000);
+      assert.deepEqual(await asleep(3), [60_000, 60_000, 30_000]);
+    }
+    assert.equal(seen(), "", "nothing starts during the hold");
+    endHold({ setClock, until, work });
+    assert.equal(await ended(), 0);
+    assert.equal(seen(), `${STARTED} <-R> <theirs/ardia>\n`);
+  });
+}
 
 test("the hold is the one of the repository the workflow runs in, however it is named", async (t) => {
   const { start, seen, hold, waits } = checkout(t);
@@ -129,5 +211,19 @@ test("the rule tells a plain start from a waiting one and from a release's own",
   assert.deepEqual(plainStarts("gh workflow run -f 'file=a b.yml' -R o/r engine-ci.yml"), ["engine-ci.yml"]);
   assert.deepEqual(plainStarts("gh workflow run -f note=hello\\ world engine-ci.yml"), ["engine-ci.yml"], "an escaped space stays in the value");
   assert.deepEqual(plainStarts("gh workflow run -f note=a\\ linux.yml release.yml"), []);
+  for (const command of ["'Engine CI'", '"engine ci" --ref topic', "--ref topic Engine\\ CI", "-R o/r 'ENGINE CI', then wait"]) {
+    assert.deepEqual(plainStarts(`gh workflow run ${command}`), ["engine-ci.yml"], command);
+  }
+  assert.deepEqual(plainStarts("gh workflow run 123456789 --ref x"), ["123456789"], "an ID doesn't say whose workflow it is");
+  for (const own of ["Release", "'Arch repository'", "deploy", '"iOS Release"']) assert.deepEqual(plainStarts(`gh workflow run ${own}`), [], own);
+  assert.deepEqual(plainStarts("what gh workflow run does with 'Engine CI' is another matter"), []);
+  for (const value of ["'version=0.2;foo'", '"a|b & (c)"', "'say `x`'", '"a \\"b; c\\" d"', "a\\;b"]) {
+    assert.deepEqual(plainStarts(`gh workflow run -f ${value} linux.yml; echo`), ["linux.yml"], value);
+    assert.deepEqual(plainStarts(`gh workflow run -f ${value} release.yml; linux.yml`), [], value);
+  }
+  for (const quote of ["'", '"']) {
+    assert.deepEqual(plainStarts(`run(${quote}gh workflow run linux.yml${quote}); then(${quote}release.yml${quote})`), ["linux.yml"], "the quote that ends the command opens nothing");
+  }
+  assert.deepEqual(plainStarts("don't type gh workflow run linux.yml; it's plain"), ["linux.yml"], "an apostrophe in a sentence isn't a quote");
   assert.deepEqual(plainStarts("scripts/agent/start-workflow engine-ci.yml; gh workflow run release.yml -f a=b; plain `gh workflow run` skips it"), []);
 });
