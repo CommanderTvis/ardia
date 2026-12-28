@@ -89,8 +89,8 @@ fn release_where(matches: impl Fn(&str) -> bool) {
     });
     for (key, held) in dropped {
         let host = DRAG_HOSTS.with(|hosts| hosts.borrow_mut().remove(&key));
-        if let (Some(host), Some(drag), Some(tab)) = (host, held.drag, held.tab) {
-            settle(&host, &tab, drag, None, held.restore);
+        if let (Some(host), Some(tab)) = (host, &held.tab) {
+            settle(&host, tab, &held, None);
         }
     }
 }
@@ -120,22 +120,19 @@ fn owned(key: &str, window: &str) -> bool {
     crate::media::mini_player::player_of(key, window)
 }
 
-fn pointed(bounds: Bounds<Pixels>, x: Pixels) -> (f32, f64) {
+fn level_at(bounds: Bounds<Pixels>, x: f32) -> f64 {
     let width = f64::from(f32::from(bounds.size.width)).max(1.0);
-    let raw = (f64::from(f32::from(x)) - f64::from(f32::from(bounds.origin.x))) / width;
-    let level = (raw.clamp(0.0, 1.0) * 100.0).round() / 100.0;
-    (f32::from(x), level)
+    let raw = (f64::from(x) - f64::from(f32::from(bounds.origin.x))) / width;
+    (raw.clamp(0.0, 1.0) * 100.0).round() / 100.0
 }
 
-fn settle(
-    host: &Arc<dyn UiHost>,
-    tab: &TabId,
-    held: Held,
-    at: Option<(f32, f64)>,
-    restore: Option<f64>,
-) {
-    if let Some(level) = held.released(at, silent(host, tab)) {
-        set_volume(host, tab, level, true, restore);
+fn settle(host: &Arc<dyn UiHost>, tab: &TabId, state: &VolumeState, x: Option<Pixels>) {
+    let level = state.drag.and_then(|held| {
+        let level_at = |x| level_at(state.bounds, x);
+        held.released(x.map(f32::from), level_at, silent(host, tab))
+    });
+    if let Some(level) = level {
+        set_volume(host, tab, level, true, state.restore);
     }
 }
 
@@ -437,7 +434,7 @@ impl RenderOnce for VolumePill {
                             };
                             if !event.dragging() {
                                 end_drag(&move_key);
-                                settle(&move_host, &move_tab, held, None, state.restore);
+                                settle(&move_host, &move_tab, &state, None);
                                 ardia_telemetry::counts::count("sidebar_player_volume_changes");
                                 if let Some(release) = &move_released {
                                     release(window, cx);
@@ -445,8 +442,8 @@ impl RenderOnce for VolumePill {
                                 window.refresh();
                                 return;
                             }
-                            let (x, level) = pointed(state.bounds, event.position.x);
-                            let moved = held.moved(x, level);
+                            let moved = held
+                                .moved(f32::from(event.position.x), |x| level_at(state.bounds, x));
                             update(&move_key, |s| s.drag = Some(held));
                             if let Some(level) = moved {
                                 set_volume(&move_host, &move_tab, level, false, state.restore);
@@ -462,14 +459,11 @@ impl RenderOnce for VolumePill {
                                 return;
                             }
                             let state = state_of(&up_key);
-                            let Some(held) =
-                                state.drag.filter(|_| state.tab.as_ref() == Some(&up_tab))
-                            else {
+                            if state.drag.is_none() || state.tab.as_ref() != Some(&up_tab) {
                                 return;
-                            };
+                            }
                             end_drag(&up_key);
-                            let at = pointed(state.bounds, event.position.x);
-                            settle(&up_host, &up_tab, held, Some(at), state.restore);
+                            settle(&up_host, &up_tab, &state, Some(event.position.x));
                             ardia_telemetry::counts::count("sidebar_player_volume_changes");
                             if let Some(release) = &up_released {
                                 release(window, cx);
@@ -548,7 +542,8 @@ impl RenderOnce for VolumePill {
                     cx.stop_propagation();
                     window.prevent_default();
                     let bounds = state_of(&press_key).bounds;
-                    let (x, level) = pointed(bounds, event.position.x);
+                    let x = f32::from(event.position.x);
+                    let level = level_at(bounds, x);
                     update(&press_key, |s| {
                         s.drag = Some(Held::at(x, level));
                         s.tab = Some(press_tab.clone());
@@ -777,10 +772,10 @@ mod tests {
             gpui::point(gpui::px(10.0), gpui::px(0.0)),
             gpui::size(gpui::px(200.0), gpui::px(20.0)),
         );
-        assert_eq!(pointed(bounds, gpui::px(0.0)).1, 0.0);
-        assert_eq!(pointed(bounds, gpui::px(10.0)).1, 0.0);
-        assert_eq!(pointed(bounds, gpui::px(110.0)).1, 0.5);
-        assert_eq!(pointed(bounds, gpui::px(161.3)).1, 0.76);
-        assert_eq!(pointed(bounds, gpui::px(400.0)).1, 1.0);
+        assert_eq!(level_at(bounds, 0.0), 0.0);
+        assert_eq!(level_at(bounds, 10.0), 0.0);
+        assert_eq!(level_at(bounds, 110.0), 0.5);
+        assert_eq!(level_at(bounds, 161.3), 0.76);
+        assert_eq!(level_at(bounds, 400.0), 1.0);
     }
 }

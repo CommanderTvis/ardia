@@ -18,10 +18,14 @@ impl Held {
         self.asked.unwrap_or(self.pointer)
     }
 
-    pub(super) fn moved(&mut self, x: f32, pointer: f64) -> Option<f64> {
-        let rests = self.asked.is_some() && self.x == x;
+    pub(super) fn moved(&mut self, x: f32, level_at: impl Fn(f32) -> f64) -> Option<f64> {
+        let pointer = level_at(x);
+        let from = match self.asked {
+            Some(_) => level_at(self.x),
+            None => self.pointer,
+        };
         self.x = x;
-        if rests || self.pointer == pointer {
+        if from == pointer {
             return None;
         }
         *self = Self::at(x, pointer);
@@ -32,8 +36,17 @@ impl Held {
         self.asked = Some(level);
     }
 
-    pub(super) fn released(mut self, at: Option<(f32, f64)>, silent: bool) -> Option<f64> {
-        let moved = at.is_some_and(|(x, pointer)| self.moved(x, pointer).is_some());
+    pub(super) fn keyed(&mut self) {
+        self.asked = None;
+    }
+
+    pub(super) fn released(
+        mut self,
+        x: Option<f32>,
+        level_at: impl Fn(f32) -> f64,
+        silent: bool,
+    ) -> Option<f64> {
+        let moved = x.is_some_and(|x| self.moved(x, level_at).is_some());
         let stands = silent || self.asked.is_none();
         (moved || (stands && self.level() <= 0.0)).then_some(self.level())
     }
@@ -51,6 +64,7 @@ mod tests {
     enum Event {
         Point(usize),
         Ask(f64),
+        Key(f64),
         Resize,
         Unmute,
     }
@@ -61,24 +75,22 @@ mod tests {
         track: usize,
         x: usize,
         seen: f64,
-        by_request: bool,
-        level: f64,
+        request: Option<f64>,
         muted: bool,
     }
 
     impl Drag {
-        fn hears(&mut self, level: f64) {
-            self.level = level;
-            self.muted = level <= 0.0;
+        fn level_at(&self) -> impl Fn(f32) -> f64 + use<> {
+            let track = TRACKS[self.track];
+            move |x| track[x as usize]
         }
 
         fn takes_over(&self, x: usize) -> bool {
-            let rests = self.by_request && x == self.x;
-            !rests && TRACKS[self.track][x] != self.seen
-        }
-
-        fn settles(&self) -> bool {
-            self.level <= 0.0 && (self.muted || !self.by_request)
+            let track = TRACKS[self.track];
+            match self.request {
+                Some(_) => track[x] != track[self.x],
+                None => track[x] != self.seen,
+            }
         }
 
         fn after(mut self, event: Event) -> Self {
@@ -86,18 +98,23 @@ mod tests {
                 Event::Point(x) => {
                     let level = TRACKS[self.track][x];
                     let takes_over = self.takes_over(x);
-                    let sent = self.held.moved(x as f32, level);
+                    let sent = self.held.moved(x as f32, self.level_at());
                     assert_eq!(sent, takes_over.then_some(level), "{self:?} {event:?}");
                     self.x = x;
                     if takes_over {
-                        (self.seen, self.by_request) = (level, false);
-                        self.hears(level);
+                        (self.seen, self.request) = (level, None);
+                        self.muted = level <= 0.0;
                     }
                 }
                 Event::Ask(level) => {
                     self.held.asked(level);
-                    self.by_request = true;
-                    self.hears(level);
+                    self.request = Some(level);
+                    self.muted = level <= 0.0;
+                }
+                Event::Key(level) => {
+                    self.held.keyed();
+                    self.request = None;
+                    self.muted = level <= 0.0;
                 }
                 Event::Resize => self.track = 1 - self.track,
                 Event::Unmute => self.muted = false,
@@ -106,26 +123,26 @@ mod tests {
         }
 
         fn check(&self) {
-            assert_eq!(self.held.level(), self.level, "the slider shows {self:?}");
+            let shown = self.request.unwrap_or(self.seen);
+            assert_eq!(self.held.level(), shown, "the slider shows {self:?}");
+            let settles = (shown <= 0.0 && (self.muted || self.request.is_none())).then_some(shown);
             for (x, level) in TRACKS[self.track].into_iter().enumerate() {
-                let sent = self.held.released(Some((x as f32, level)), self.muted);
-                let muted = sent.map_or(self.muted, |level| level <= 0.0);
+                let sent = self
+                    .held
+                    .released(Some(x as f32), self.level_at(), self.muted);
                 if self.takes_over(x) {
                     assert_eq!(sent, Some(level), "the pointer moved to {x}: {self:?}");
                 } else {
-                    assert_eq!(
-                        sent.is_some(),
-                        self.settles(),
-                        "only silence settles: {self:?}"
-                    );
-                    if self.by_request {
-                        assert_eq!(muted, self.muted, "a request is kept: {self:?}");
-                    }
+                    assert_eq!(sent, settles, "only silence settles: {self:?}");
+                }
+                if self.request.is_some() && x == self.x {
+                    let muted = sent.map_or(self.muted, |level| level <= 0.0);
+                    assert_eq!(muted, self.muted, "a request is kept: {self:?}");
                 }
             }
             assert_eq!(
-                self.held.released(None, self.muted),
-                self.settles().then_some(self.level),
+                self.held.released(None, self.level_at(), self.muted),
+                settles,
                 "a lost release moves nothing: {self:?}"
             );
         }
@@ -138,14 +155,19 @@ mod tests {
             return;
         }
         let points = (0..LEVELS.len()).map(Event::Point);
-        let requests = LEVELS.map(Event::Ask);
-        for event in points.chain(requests).chain([Event::Resize, Event::Unmute]) {
+        let rest = [
+            Event::Key(0.0),
+            Event::Key(0.7),
+            Event::Resize,
+            Event::Unmute,
+        ];
+        for event in points.chain(LEVELS.map(Event::Ask)).chain(rest) {
             explore(drag.after(event), depth - 1, seen);
         }
     }
 
     #[test]
-    fn every_order_of_moves_requests_and_resizes_ends_on_the_last_change() {
+    fn every_order_of_moves_requests_keys_and_resizes_ends_on_the_last_change() {
         let mut seen = 0;
         for (x, level) in LEVELS.into_iter().enumerate() {
             let drag = Drag {
@@ -153,12 +175,11 @@ mod tests {
                 track: 0,
                 x,
                 seen: level,
-                by_request: false,
-                level,
+                request: None,
                 muted: level <= 0.0,
             };
             explore(drag, DEPTH, &mut seen);
         }
-        assert_eq!(seen, 3 * (8_usize.pow(DEPTH as u32 + 1) - 1) / 7);
+        assert_eq!(seen, 3 * (10_usize.pow(DEPTH as u32 + 1) - 1) / 9);
     }
 }

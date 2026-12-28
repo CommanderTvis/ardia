@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ardia_state::TabId;
 
-use super::{set_volume, update};
+use super::{Held, set_volume, update};
 use crate::host::UiHost;
 use crate::media::session::{keyed_volume, shown_volume};
 
@@ -36,7 +36,11 @@ pub(super) struct KeyHandler {
 
 impl KeyHandler {
     pub(super) fn press(&self, key: &str) -> bool {
-        self.pressed(key).is_some()
+        let pressed = self.pressed(key).is_some();
+        if pressed {
+            self.held(Held::keyed);
+        }
+        pressed
     }
 
     pub(super) fn step(&self, key: &str) -> bool {
@@ -76,11 +80,15 @@ impl KeyHandler {
     }
 
     fn asked(&self, level: f64) {
+        self.held(|held| held.asked(level));
+    }
+
+    fn held(&self, change: impl FnOnce(&mut Held)) {
         update(&self.key, |state| {
             if state.tab.as_ref() == Some(&self.tab)
                 && let Some(held) = &mut state.drag
             {
-                held.asked(level);
+                change(held);
             }
         });
     }

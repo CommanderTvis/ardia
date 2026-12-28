@@ -11,8 +11,8 @@ use gpui::{
 };
 
 use super::media_sessions::{
-    at_level, filled, hover, open_volume, playing_in_background, set_sidebar_width, tab_muted,
-    voiced, volumes_sent,
+    at_level, filled, hover, open_volume, playing_in_background, press, set_sidebar_width,
+    tab_muted, tab_to, voiced, volumes_sent,
 };
 use super::support::{Browser, settings_window};
 use super::theme_pad_bursts::{hue, live_look, open_settings_pad};
@@ -314,6 +314,20 @@ fn a_sidebar_that_resizes_after_a_request_never_passes_for_a_moved_pointer(
 }
 
 #[gpui::test]
+fn a_pointer_that_moves_after_a_resize_takes_over_from_a_request(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, _) = volume_held_at(cx, 0.7);
+    set(&mut visual, "Volume", 20.);
+    set_sidebar_width(&browser, cx, 330.0);
+    browser.redraw(cx);
+    let resized = browser.drawn(cx, "sidebar-player-volume-track");
+    let mut visual = browser.visual(cx);
+    drag_to(&mut visual, at_level(resized, 0.7));
+    let_go(&mut visual, at_level(resized, 0.7));
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.7, 0.2, 0.7]);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
 fn a_tab_unmuted_after_silence_was_asked_for_stays_unmuted(cx: &mut TestAppContext) {
     let (browser, tab, mut visual, track) = volume_held_at(cx, 0.7);
     set(&mut visual, "Volume", 0.);
@@ -327,6 +341,24 @@ fn a_tab_unmuted_after_silence_was_asked_for_stays_unmuted(cx: &mut TestAppConte
     );
     let_go(&mut visual, at_level(track, 0.7));
     assert!(!tab_muted(&browser, &tab));
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_key_pressed_after_a_request_replaces_it(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.7);
+    set(&mut visual, "Volume", 0.);
+    assert!(tab_to(&browser, cx, "sidebar-player-volume"));
+    press(&browser, cx, "end");
+    press(&browser, cx, "home");
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.7, 1.0]);
+    let_go(&mut browser.visual(cx), at_level(track, 0.7));
+    assert!(tab_muted(&browser, &tab));
+    assert_eq!(
+        volumes_sent(&browser, &tab),
+        vec![0.7, 1.0],
+        "the older request never settles over the keys"
+    );
     crate::sidebar::motion_clock::run_freely();
 }
 

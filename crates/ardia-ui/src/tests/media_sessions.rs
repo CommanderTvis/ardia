@@ -353,7 +353,7 @@ fn many_sessions_cap_the_chips_and_the_stack(cx: &mut TestAppContext) {
     crate::sidebar::motion_clock::run_freely();
 }
 
-fn press(browser: &Browser, cx: &mut TestAppContext, key: &'static str) {
+pub(super) fn press(browser: &Browser, cx: &mut TestAppContext, key: &'static str) {
     let keystroke = gpui::Keystroke::parse(key).expect("a key");
     let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_event(gpui::KeyDownEvent {
@@ -382,7 +382,7 @@ fn ring_on(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -
         && width(ring) > width(target)
 }
 
-fn tab_to(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> bool {
+pub(super) fn tab_to(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> bool {
     for _ in 0..200 {
         tab_once(browser, cx);
         if ring_on(browser, cx, selector) {
