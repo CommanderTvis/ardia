@@ -40,7 +40,7 @@ use super::{
     ButtonOrScroll, ScrollDirection, X11Display, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
     XimHandler, button_or_scroll_from_event_detail, check_reply,
     clipboard::{self, Clipboard},
-    drop_target::{Request, Settled, Xdnd},
+    drop_target::{Request, Settled, Wait, Xdnd},
     get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
     pointer_icons::{self, PointerIcons},
     pressed_button_from_mask, xcb_flush,
@@ -667,7 +667,7 @@ pub(crate) struct X11Client(pub(crate) Rc<RefCell<X11ClientState>>);
 impl X11Client {
     fn limit_xdnd_wait(&self) {
         let state = self.0.borrow();
-        let Some(request) = state
+        let Some(wait) = state
             .xdnd_state
             .as_ref()
             .and_then(Xdnd::dropped_and_waiting)
@@ -676,25 +676,25 @@ impl X11Client {
         };
         let this = state.this.clone();
         let common = state.common.borrow();
-        let wait = common.background_executor.timer(XDND_WAIT_AFTER_DROP);
+        let timer = common.background_executor.timer(XDND_WAIT_AFTER_DROP);
         common
             .foreground_executor
             .spawn(async move {
-                wait.await;
+                timer.await;
                 if let Some(client) = this.get_client() {
-                    client.give_up_on_xdnd(request);
+                    client.give_up_on_xdnd(wait);
                 }
             })
             .detach();
     }
 
-    fn give_up_on_xdnd(&self, request: Request) -> Option<()> {
-        let window = self.get_window(request.window)?;
+    fn give_up_on_xdnd(&self, wait: Wait) -> Option<()> {
+        let window = self.get_window(wait.request.window)?;
         let mut state = self.0.borrow_mut();
-        if !state.xdnd_state.as_mut()?.takes(request, || None) {
+        if !state.xdnd_state.as_mut()?.gives_up(wait) {
             return None;
         }
-        log::warn!("a dropped drag never sent its {}", request.kind);
+        log::warn!("a dropped drag never sent its {}", wait.request.kind);
         let settled = xdnd_go_on(&mut state);
         drop(state);
         self.settle_xdnd(&window, settled);

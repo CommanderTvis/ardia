@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use gpui::{Pixels, Point};
 
 use crate::linux::external_drop::{DropReader, DroppedPayload};
@@ -9,6 +11,12 @@ pub(super) struct Request {
     pub(super) time: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Wait {
+    drag: u64,
+    pub(super) request: Request,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Settled {
     pub(super) entered: Option<DroppedPayload>,
@@ -18,6 +26,7 @@ pub(super) struct Settled {
 #[cfg_attr(test, derive(Clone))]
 #[derive(Debug)]
 pub(crate) struct Xdnd {
+    id: u64,
     pub(super) source: u32,
     pub(super) window: u32,
     pub(super) position: Point<Pixels>,
@@ -32,7 +41,9 @@ pub(crate) struct Xdnd {
 
 impl Xdnd {
     pub(super) fn new(source: u32, window: u32, offered: &[&str]) -> Self {
+        static DRAGS: AtomicU64 = AtomicU64::new(0);
         Self {
+            id: DRAGS.fetch_add(1, Ordering::Relaxed),
             source,
             window,
             position: Point::default(),
@@ -69,8 +80,16 @@ impl Xdnd {
         self.view_refuses = self.delivered && !taken;
     }
 
-    pub(super) fn dropped_and_waiting(&self) -> Option<Request> {
-        self.asked.filter(|_| self.dropped)
+    pub(super) fn dropped_and_waiting(&self) -> Option<Wait> {
+        let request = self.asked.filter(|_| self.dropped)?;
+        Some(Wait {
+            drag: self.id,
+            request,
+        })
+    }
+
+    pub(super) fn gives_up(&mut self, wait: Wait) -> bool {
+        self.id == wait.drag && self.takes(wait.request, || None)
     }
 
     pub(super) fn takes(&mut self, reply: Request, data: impl FnOnce() -> Option<Vec<u8>>) -> bool {
@@ -223,10 +242,12 @@ mod tests {
             let Some(xdnd) = &mut self.xdnd else {
                 return false;
             };
-            let Some(request) = xdnd.dropped_and_waiting() else {
+            let Some(wait) = xdnd.dropped_and_waiting() else {
                 return false;
             };
-            assert!(xdnd.takes(request, || None), "{order:?}");
+            let request = wait.request;
+            assert!(xdnd.gives_up(wait), "{order:?}");
+            assert!(!xdnd.gives_up(wait), "{order:?}: only once");
             assert!(!xdnd.takes(request, || panic!("a late reply")));
             let current = self.now();
             self.asked
@@ -363,14 +384,31 @@ mod tests {
         xdnd.drop_here(7);
         assert!(xdnd.takes(asked[0], || Some(b"# only a note".to_vec())));
         assert_eq!(xdnd.go_on(|request| note(&mut asked, request)), None);
-        assert_eq!(xdnd.dropped_and_waiting(), Some(asked[1]));
-        assert!(xdnd.takes(asked[1], || None), "it has waited long enough");
+        let wait = xdnd.dropped_and_waiting().unwrap();
+        assert_eq!(wait.request, asked[1]);
+        assert!(xdnd.gives_up(wait), "it has waited long enough");
         assert_eq!(xdnd.go_on(|request| note(&mut asked, request)), None);
         assert!(!xdnd.takes(asked[1], || panic!("too late")));
         assert!(xdnd.takes(asked[2], || Some(b"text".to_vec())));
         let kinds: Vec<_> = asked.iter().map(|request| request.kind).collect();
         assert_eq!(kinds, ["text/uri-list", "text/x-moz-url", "text/plain"]);
         assert_eq!(xdnd.go_on(|_| false).unwrap().finished, Some(true));
+    }
+
+    #[test]
+    fn a_wait_ends_only_its_own_drag_when_every_message_has_the_same_time() {
+        let dropped = || {
+            let mut xdnd = Xdnd::new(9, 1, &["text/uri-list"]);
+            xdnd.drop_here(0);
+            assert_eq!(xdnd.go_on(|_| true), None);
+            xdnd
+        };
+        let (earlier, mut later) = (dropped(), dropped());
+        let (old, own) = (earlier.dropped_and_waiting(), later.dropped_and_waiting());
+        let (old, own) = (old.unwrap(), own.unwrap());
+        assert_eq!(old.request, own.request, "nothing in X11 tells them apart");
+        assert!(!later.gives_up(old));
+        assert!(later.gives_up(own));
     }
 
     #[test]
