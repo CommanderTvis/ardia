@@ -10,3 +10,9 @@ pub use linux::{
 };
 #[cfg(feature = "wayland")]
 pub use linux::{WaylandShellSurfaces, wayland_shell_surfaces};
+
+static WINDOW_EFFECTS: parking_lot::Mutex<(bool, bool)> = parking_lot::Mutex::new((false, false));
+
+pub fn window_effects() -> (bool, bool) {
+    *WINDOW_EFFECTS.lock()
+}

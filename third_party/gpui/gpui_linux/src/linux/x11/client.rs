@@ -512,6 +512,10 @@ impl X11Connection {
         )
         .log_err();
         let compositor_present = check_compositor_present(&xcb_connection, root);
+        *crate::WINDOW_EFFECTS.lock() = (
+            compositor_present && super::window::has_alpha_visual(&xcb_connection, x_root_index),
+            false,
+        );
         let supported = supported_window_manager_atoms(&xcb_connection, &atoms, root);
         let gtk_frame_extents_supported = supported.contains(&atoms._GTK_FRAME_EXTENTS);
         let window_menu_supported = supported.contains(&atoms._GTK_SHOW_WINDOW_MENU);

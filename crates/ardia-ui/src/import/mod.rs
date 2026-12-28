@@ -124,7 +124,7 @@ impl ImportWindowView {
         );
         let host_link = HostLink::new(
             host.host_signal(),
-            HostTopics::IMPORT | HostTopics::FILE_ICONS,
+            HostTopics::IMPORT | HostTopics::FILE_ICONS | HostTopics::PLUGINS,
             window,
             cx,
             Self::on_progress,
@@ -315,7 +315,12 @@ impl ImportWindowView {
         browser.needs_keychain && (steps::needs_unlock(&self.kinds) || self.tabs_locked(browser))
     }
 
-    fn on_progress(&mut self, topics: HostTopics, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_progress(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if topics.contains(HostTopics::PLUGINS)
+            && !self.look.is_current(&self.state, "", window.appearance())
+        {
+            self.sync(Topics::ALL, window, cx);
+        }
         if !topics.intersects(HostTopics::IMPORT) {
             cx.notify();
             return;
@@ -1735,11 +1740,12 @@ fn footer_button(
 
 impl Render for ImportWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.backdrop.sync_window(&self.look, window);
         self.backdrop
             .place_lights(traffic_light_origin(lights::SETTINGS_CENTER), window);
         self.backdrop.apply(window, motion_clock::now());
         let p = self.look.p;
-        let canvas = window_fill(self.look.dark);
+        let canvas = self.look.content_background(window_fill(self.look.dark));
         let done = self
             .progress
             .clone()

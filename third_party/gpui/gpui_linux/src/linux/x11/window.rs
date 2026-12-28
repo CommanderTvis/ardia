@@ -178,6 +178,10 @@ struct VisualSet {
     black_pixel: u32,
 }
 
+pub(super) fn has_alpha_visual(xcb: &XCBConnection, screen_index: usize) -> bool {
+    find_visuals(xcb, screen_index).transparent.is_some()
+}
+
 fn find_visuals(xcb: &XCBConnection, screen_index: usize) -> VisualSet {
     let screen = &xcb.setup().roots[screen_index];
     let mut set = VisualSet {
