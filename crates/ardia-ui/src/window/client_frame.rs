@@ -130,7 +130,7 @@ fn open_edges(window: &Window, owns_server_frame: bool) -> Option<Tiling> {
     }
     match window.window_decorations() {
         Decorations::Client { tiling } => Some(tiling),
-        Decorations::Server if owns_server_frame => Some(Tiling::default()),
+        Decorations::Server if owns_server_frame => Some(window.window_tiling()),
         Decorations::Server => None,
     }
 }

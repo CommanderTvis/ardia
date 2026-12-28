@@ -191,6 +191,13 @@ impl LittleArdiaWindowView {
             }),
             cx.on_release(|this, cx| this.release(cx)),
         ];
+        cx.observe_global_in::<crate::look::DisplayOptions>(
+            window,
+            |view: &mut Self, window, cx| {
+                view.sync(Topics::SETTINGS, window, cx);
+            },
+        )
+        .detach();
         let store = StoreLink::new(
             host.store(),
             Interest::Topics(Topics::ALL),

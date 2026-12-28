@@ -948,3 +948,85 @@ fn the_tab_hover_card_repaints_a_new_theme_on_the_same_frame_as_the_window(
         "on that same frame the hover card wears the raster the window paints, not the old one"
     );
 }
+
+#[gpui::test]
+fn first_window_sync_discards_a_revoked_creation_material(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.update(cx, |view, window, _| {
+        for stale in [
+            WindowBackgroundAppearance::Blurred,
+            WindowBackgroundAppearance::Transparent,
+        ] {
+            window.set_background_appearance(stale);
+            BackdropDriver::default().sync_window(&view.look, window);
+            assert_eq!(
+                window.background_appearance(),
+                crate::window::chrome_background()
+            );
+        }
+    });
+}
+
+#[gpui::test]
+fn window_opacity_keeps_toolbar_and_split_gaps_clear(cx: &mut TestAppContext) {
+    use super::support::{SteppedClock, tab_selector};
+    let _clock = SteppedClock::start();
+    use ardia_state::model::Orientation;
+    for split in [
+        None,
+        Some(Orientation::Horizontal),
+        Some(Orientation::Vertical),
+    ] {
+        let browser = Browser::open(cx);
+        let first = browser.new_tab(cx, "https://first.example/");
+        let second = browser.new_tab(cx, "https://second.example/");
+        if let Some(orientation) = split {
+            browser.split_tabs(cx, vec![first.clone(), second.clone()], orientation);
+            browser.settle_split_motion(cx);
+        }
+        browser.update(cx, |view, _, cx| {
+            view.look.window.chrome_opacity = Some(0.);
+            view.look.p.card.a = 0.;
+            cx.notify();
+        });
+        browser.redraw(cx);
+        let card = browser.drawn(cx, "content-card");
+        let mut clear = vec![card];
+        let pages = if split.is_some() {
+            let upper = browser.drawn(cx, tab_selector("pane", &first));
+            let mut other = browser.drawn(cx, tab_selector("pane", &second));
+            if split == Some(Orientation::Vertical) {
+                let bar = browser.view(cx, |view| view.layout.unwrap().toolbar_row);
+                assert!(bar > 0.);
+                clear.push(other);
+                other.origin.y += px(bar);
+                other.size.height -= px(bar);
+            }
+            vec![upper, other]
+        } else {
+            vec![browser.drawn(cx, "page")]
+        };
+        browser.update(cx, |_, window, _| {
+            let scale = window.scale_factor();
+            let scene = window.rendered_scene().flatten_groups();
+            let opaque = |rect: Bounds<gpui::Pixels>| {
+                scene.quads.iter().any(|quad| {
+                    near(quad.bounds, rect.scale(scale))
+                        && quad
+                            .background
+                            .as_solid()
+                            .is_some_and(|solid| solid.a == 1.)
+                })
+            };
+            for region in clear {
+                assert!(
+                    !opaque(region),
+                    "opaque backing covers chrome at {region:?}"
+                );
+            }
+            for page in pages {
+                assert!(opaque(page), "missing page fill at {page:?}");
+            }
+        });
+    }
+}

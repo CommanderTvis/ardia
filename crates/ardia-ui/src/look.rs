@@ -543,7 +543,7 @@ impl Look {
             }
         });
         let mut p = Palette::new(&theme, &treatment, name);
-        let window = ardia_theme::plugin_overlay::window_style();
+        let window = crate::window::backdrop::material::window_style();
         let content_fill = window_fills(&theme, &mut p, window);
         if !state.settings.element_outlines {
             p.pinned_resting_stroke = gpui::transparent_black();
@@ -959,6 +959,48 @@ mod tests {
             app_appearance(Appearance::Dark),
             Some(WindowAppearance::Dark)
         );
+    }
+
+    #[test]
+    fn window_accessibility_overrides_translucent_plugins() {
+        use crate::window::backdrop::material::{accessible_style, background_for};
+        use ardia_theme::plugin_overlay::{WindowMaterial, WindowStyle};
+        let previous = DISPLAY_OPTIONS.get();
+        for increase_contrast in [true, false] {
+            for reduce_transparency in [true, false] {
+                DISPLAY_OPTIONS.set(DisplayOptions {
+                    increase_contrast,
+                    reduce_transparency,
+                });
+                let mut look = Look::new(&state(), "missing", WindowAppearance::Light);
+                for material in [
+                    None,
+                    Some(WindowMaterial::Transparent),
+                    Some(WindowMaterial::Blurred),
+                ] {
+                    let request = WindowStyle {
+                        material,
+                        backdrop_opacity: Some(0.),
+                        chrome_opacity: Some(0.),
+                    };
+                    let style = accessible_style(request, glass_permitted());
+                    let fill = window_fills(&look.theme, &mut look.p, style);
+                    if increase_contrast || reduce_transparency {
+                        assert_eq!(
+                            background_for(style),
+                            gpui::WindowBackgroundAppearance::Opaque
+                        );
+                        assert_eq!(style.backdrop_opacity, None);
+                        assert_eq!(look.p.card, fill);
+                    } else {
+                        assert_eq!(style, request);
+                        assert_eq!(look.p.card.a, 0.);
+                    }
+                    assert_eq!(fill.a, 1.);
+                }
+            }
+        }
+        DISPLAY_OPTIONS.set(previous);
     }
 
     #[test]

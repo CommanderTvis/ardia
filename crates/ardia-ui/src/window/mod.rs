@@ -225,7 +225,7 @@ pub fn looks_active_in(window: &gpui::Window, cx: &App) -> bool {
 }
 
 pub fn chrome_background() -> WindowBackgroundAppearance {
-    backdrop::material::background_for(ardia_theme::plugin_overlay::window_style())
+    backdrop::material::background_for(backdrop::material::window_style())
 }
 
 pub const fn floating_kind() -> gpui::WindowKind {

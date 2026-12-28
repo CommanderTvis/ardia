@@ -312,7 +312,8 @@ Omitted fields inherit from lower layers. The backdrop multiplier changes the ma
 under the theme tints. The chrome multiplier scales the card color independently. Web
 pages, split panes and utility content keep opaque backing. Clearing or disabling a plugin
 reveals lower layers. Safe Mode restores the platform defaults of Liquid Glass on macOS
-and opaque windows on Windows and Linux.
+and opaque windows on Windows and Linux. Reduce Transparency or Increase Contrast
+forces opaque backing and chrome while a plugin window override is active.
 
 `capabilities()` returns `{ windowMaterials: string[], nativeBlur: boolean }`. macOS and
 Windows offer all three materials. Wayland supports transparent windows and

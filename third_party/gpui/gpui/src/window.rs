@@ -5615,6 +5615,11 @@ impl Window {
         self.platform_window.window_decorations()
     }
 
+    #[allow(missing_docs)]
+    pub fn window_tiling(&self) -> crate::Tiling {
+        self.platform_window.window_tiling()
+    }
+
     /// Returns whether this window is resizable.
     pub fn is_resizable(&self) -> bool {
         self.is_resizable

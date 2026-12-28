@@ -1269,6 +1269,26 @@ fn niri_live_material_changes_keep_buttons_grips_and_rounding(cx: &mut TestAppCo
         assert_window_buttons(handle, cx, "native");
         let mut visual = VisualTestContext::from_window(handle, cx);
         assert!(visual.debug_bounds("resize-edge-bottom-right").is_some());
+        if material.is_some() {
+            for right in [true, false] {
+                cx.simulate_window_decorations_change(
+                    handle,
+                    gpui::Decorations::Client {
+                        tiling: gpui::Tiling {
+                            right,
+                            ..Default::default()
+                        },
+                    },
+                );
+                cx.simulate_window_decorations_change(handle, gpui::Decorations::Server);
+                let radius = if right { 0. } else { 16. };
+                assert_eq!(outer_corners(handle, cx), [16., radius, radius, 16.]);
+                assert_eq!(
+                    visual.debug_bounds("resize-edge-bottom-right").is_some(),
+                    !right
+                );
+            }
+        }
     }
 }
 

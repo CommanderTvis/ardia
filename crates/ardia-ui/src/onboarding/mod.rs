@@ -183,6 +183,13 @@ impl OnboardingWindowView {
         crate::scale::sync(&state, cx);
         crate::look::note_window_glass(window);
         let look = Look::new(&state, "", window.appearance());
+        cx.observe_global_in::<crate::look::DisplayOptions>(
+            window,
+            |view: &mut Self, window, cx| {
+                view.sync(Topics::SETTINGS, window, cx);
+            },
+        )
+        .detach();
         let store = StoreLink::new(
             host.store(),
             Interest::Topics(

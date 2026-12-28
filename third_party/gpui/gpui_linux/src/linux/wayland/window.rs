@@ -3321,6 +3321,10 @@ impl PlatformWindow for WaylandWindow {
         state.staged_native_view_input = Some(steps);
     }
 
+    fn window_tiling(&self) -> Tiling {
+        self.borrow().tiling
+    }
+
     fn window_decorations(&self) -> Decorations {
         let state = self.borrow();
         match state.decorations {

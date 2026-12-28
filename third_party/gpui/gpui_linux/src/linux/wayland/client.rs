@@ -377,6 +377,7 @@ pub struct Output {
 pub(crate) struct WaylandClientState {
     serial_tracker: SerialTracker,
     globals: Globals,
+    native_blur: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub gpu_context: GpuContext,
     pub compositor_gpu: Option<CompositorGpuHint>,
     seats: Seats<wl_seat::WlSeat>,
@@ -2219,6 +2220,12 @@ fn write_clipboard_through_host(
 }
 
 impl WaylandConnection {
+    pub(crate) fn window_effects(&self) -> crate::WindowEffects {
+        crate::WindowEffects::Wayland {
+            blur: self.0.borrow().native_blur.clone(),
+        }
+    }
+
     /// Connects to the Wayland compositor `environment` names, or through `inherited_socket` when
     /// given, and registers its event sources on `handle`.
     ///
@@ -2324,10 +2331,6 @@ impl WaylandConnection {
             frame_ping,
         )
         .context("failed to bind required Wayland globals")?;
-        *crate::WINDOW_EFFECTS.lock() = (
-            true,
-            globals.background_effects_manager.is_none() && globals.kde_blur_manager.is_some(),
-        );
         if host.is_some() {
             anyhow::ensure!(
                 globals.subcompositor.is_some(),
@@ -2351,6 +2354,9 @@ impl WaylandConnection {
 
         let state = Rc::new(RefCell::new(WaylandClientState {
             serial_tracker: SerialTracker::new(),
+            native_blur: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                globals.background_effects_manager.is_none() && globals.kde_blur_manager.is_some(),
+            )),
             globals,
             gpu_context,
             compositor_gpu,
@@ -3088,16 +3094,20 @@ impl Dispatch<ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1, ()
     for WaylandClientStatePtr
 {
     fn event(
-        _: &mut Self,
+        client: &mut Self,
         _: &ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
         event: ext_background_effect_manager_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let ext_background_effect_manager_v1::Event::Capabilities { flags } = event {
-            crate::WINDOW_EFFECTS.lock().1 =
-                u32::from(flags) & ext_background_effect_manager_v1::Capability::Blur.bits() != 0;
+        if let ext_background_effect_manager_v1::Event::Capabilities { flags } = event
+            && let Some(state) = client.0.upgrade()
+        {
+            state.borrow().native_blur.store(
+                u32::from(flags) & ext_background_effect_manager_v1::Capability::Blur.bits() != 0,
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }
     }
 }

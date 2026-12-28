@@ -19,7 +19,6 @@ const SWIPE_RASTER_LIMIT: usize = 32;
 #[derive(Default)]
 pub struct BackdropDriver {
     window_style: ardia_theme::plugin_overlay::WindowStyle,
-    native_opacity: Option<f32>,
     shown: Option<BackdropLayerSpec>,
     target: Option<BackdropLayerSpec>,
     fade: Option<(BackdropLayerSpec, BackdropGradients, Instant)>,
@@ -482,20 +481,10 @@ impl BackdropDriver {
             }
             None => ((target, self.gradients), false),
         };
-        let native_opacity =
-            if window.composites_visual_effects() && self.window_style.material.is_none() {
-                self.window_style.backdrop_opacity
-            } else {
-                None
-            };
+        spec.material_opacity = self.window_style.backdrop_opacity.unwrap_or(1.0);
         let gradients = self.gradient_override.unwrap_or(gradients);
-        let layer_changed = self.shown != Some(spec) || self.native_opacity != native_opacity;
+        let layer_changed = self.shown != Some(spec);
         self.shown = Some(spec);
-        self.native_opacity = native_opacity;
-        if let Some(opacity) = native_opacity {
-            spec.active_opacity *= opacity;
-            spec.inactive_opacity *= opacity;
-        }
         let gradients_changed = self.gradients_shown != Some(gradients);
         match (layer_changed, gradients_changed) {
             (true, true) => window.set_backdrop_with_gradients(Some(spec), gradients),

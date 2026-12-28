@@ -6,6 +6,24 @@ use super::{BackdropDriver, FallbackBackdrop};
 use crate::look::{Look, Palette};
 use crate::primitives::theme_bridge::hsla;
 
+pub(crate) fn window_style() -> WindowStyle {
+    accessible_style(
+        ardia_theme::plugin_overlay::window_style(),
+        crate::look::glass_permitted(),
+    )
+}
+
+pub(crate) fn accessible_style(style: WindowStyle, permitted: bool) -> WindowStyle {
+    if permitted || style == WindowStyle::default() {
+        style
+    } else {
+        WindowStyle {
+            material: Some(WindowMaterial::Opaque),
+            ..Default::default()
+        }
+    }
+}
+
 pub(crate) fn background_for(style: WindowStyle) -> WindowBackgroundAppearance {
     match style.material {
         None => crate::platform::current_chrome_background(),
@@ -22,22 +40,26 @@ pub(crate) fn window_fills(theme: &Theme, p: &mut Palette, window: WindowStyle) 
     };
     let card = hsla(theme.roles.card);
     if window != WindowStyle::default() {
-        p.card = card.opacity(window.chrome_opacity.unwrap_or(1.0));
+        p.card = if crate::look::glass_permitted() {
+            card.opacity(window.chrome_opacity.unwrap_or(1.0))
+        } else {
+            tint.blend(card)
+        };
     }
     tint.blend(card)
 }
 
+pub(crate) fn sync_background(look: &Look, window: &Window) {
+    let wanted = background_for(look.window);
+    if window.background_appearance() != wanted {
+        window.set_background_appearance(wanted);
+    }
+}
+
 impl BackdropDriver {
     pub fn sync_window(&mut self, look: &Look, window: &Window) {
-        let previous = self.window_style;
         self.window_style = look.window;
-        if previous.material.is_none() && look.window.material.is_none() {
-            return;
-        }
-        let wanted = background_for(look.window);
-        if window.background_appearance() != wanted {
-            window.set_background_appearance(wanted);
-        }
+        sync_background(look, window);
     }
 
     pub fn fallback_backdrop(&self, window: &Window) -> Option<FallbackBackdrop> {
