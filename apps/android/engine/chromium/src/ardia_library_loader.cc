@@ -6,7 +6,7 @@
 
 namespace {
 
-bool NativeInitializationHook(
+bool ArdiaNativeInitializationHook(
     base::android::LibraryProcessType library_process_type) {
   if (!content::android::OnJNIOnLoadInit()) {
     return false;
@@ -19,6 +19,6 @@ bool NativeInitializationHook(
 
 JNI_EXPORT jint JNI_OnLoad(JavaVM* vm, void* reserved) {
   base::android::InitVM(vm);
-  base::android::SetNativeInitializationHook(NativeInitializationHook);
+  base::android::SetNativeInitializationHook(ArdiaNativeInitializationHook);
   return JNI_VERSION_1_4;
 }
