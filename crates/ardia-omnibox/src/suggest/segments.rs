@@ -54,11 +54,11 @@ fn saved_without_anchor<'i>(index: &'i SuggestionIndex, url: &str) -> Option<&'i
 }
 
 pub(super) fn segment_of<'c>(q: &str, c: &'c Candidate) -> Option<(&'c str, Option<usize>, bool)> {
-    let typed = typed_end(&c.shown.display, q)?;
     let host_len = path_start(&c.shown.display).unwrap_or(0);
     if let Some(cut) = segment_end(q, c) {
         return Some((c.shown.display.get(host_len..cut)?, Some(cut), true));
     }
+    let typed = typed_end(&c.shown.display, q)?;
     let page_end = c
         .shown
         .display
