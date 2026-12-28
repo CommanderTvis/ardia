@@ -19,3 +19,12 @@ rule:
         has:
           field: value
           matches: spine-a11y-button
+    - has:
+        field: function
+        kind: generic_function
+        has:
+          field: function
+          kind: field_expression
+          has:
+            field: value
+            matches: spine-a11y-button
