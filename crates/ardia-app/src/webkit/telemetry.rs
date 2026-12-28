@@ -98,6 +98,7 @@ mod tests {
             }),
         ];
         let _started = crate::telemetry::test_client::start(true);
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = World::new(1);
         let consent = ardia_telemetry::consent_now();
         assert!(consent.is_some());
