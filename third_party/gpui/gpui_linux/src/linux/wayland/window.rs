@@ -3669,7 +3669,10 @@ mod held_frame_tests {
                 }
                 assert_eq!(frame.is_held(), prepare);
                 assert!(!frame.placements_shown(false));
-                assert_eq!(frame.placements_shown(true), commit || !(pending || prepare));
+                assert_eq!(
+                    frame.placements_shown(true),
+                    commit || !(pending || prepare)
+                );
             }
         }
     }
