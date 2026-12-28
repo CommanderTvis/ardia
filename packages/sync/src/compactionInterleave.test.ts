@@ -8,7 +8,7 @@ import { emptyScope, type Adapter, type Listing, type ScopeOptions, type ScopeSt
 const text = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
 test("the compaction model is wired to the on-demand checks and its mutation", () => {
-  const modelFiles = ["SnapshotPrune.tla", "SnapshotPrune.cfg", "SnapshotChain.cfg", "IdleRemovesSnapshots.cfg"];
+  const modelFiles = ["SnapshotPrune.tla", "SnapshotPrune.cfg", "SnapshotChain.cfg", "IdleRemovesEqualSnapshots.cfg"];
   const missing = modelFiles.filter((file) => !existsSync(new URL(`../model/${file}`, import.meta.url)));
   assert.deepEqual(missing, [], "sync compaction has no model check: these files are missing from packages/sync/model");
   const spec = text("../model/SnapshotPrune.tla");
@@ -16,7 +16,7 @@ test("the compaction model is wired to the on-demand checks and its mutation", (
   const scripts = (JSON.parse(text("../package.json")) as { scripts: Record<string, string> }).scripts;
   const configs = new Map([
     ["model", ["SnapshotPrune.cfg", "SnapshotChain.cfg"]],
-    ["model:mutation", ["IdleRemovesSnapshots.cfg"]],
+    ["model:mutation", ["IdleRemovesEqualSnapshots.cfg"]],
   ]);
   for (const [script, files] of configs) {
     for (const file of files) {
@@ -24,7 +24,7 @@ test("the compaction model is wired to the on-demand checks and its mutation", (
       const config = text(`../model/${file}`);
       assert.match(config, /^SPECIFICATION Spec$/m, file);
       for (const name of ["TypeOK", "Recoverable", "VectorsHonest"]) assert.match(config, new RegExp(`^\\s+${name}$`, "m"), `${file} checks ${name}`);
-      assert.match(config, new RegExp(`IdleRemovesSnapshots = ${script === "model" ? "FALSE" : "TRUE"}`), file);
+      assert.match(config, new RegExp(`IdleRemovesEqualSnapshots = ${script === "model" ? "FALSE" : "TRUE"}`), file);
     }
   }
   assert.match(scripts["model"] ?? "", /tla-ts@\d+\.\d+\.\d+/);

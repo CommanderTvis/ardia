@@ -1,15 +1,15 @@
 ---- MODULE SnapshotPrune ----
 EXTENDS Naturals, FiniteSets, TLC
 
-CONSTANTS Devices, MaxSeq, MaxSnaps, IdleRemovesSnapshots
+CONSTANTS Devices, MaxSeq, MaxSnaps, IdleRemovesEqualSnapshots
 
 ASSUME /\ MaxSeq \in Nat \ {0}
        /\ MaxSnaps \in Nat \ {0}
-       /\ IdleRemovesSnapshots \in BOOLEAN
+       /\ IdleRemovesEqualSnapshots \in BOOLEAN
 
-VARIABLES folder, published, written, vv, extra, taken, known, pending
+VARIABLES folder, gone, published, written, vv, extra, taken, known, pending
 
-vars == <<folder, published, written, vv, extra, taken, known, pending>>
+vars == <<folder, gone, published, written, vv, extra, taken, known, pending>>
 
 Seqs == 1 .. MaxSeq
 LogIds == Devices \X Seqs
@@ -41,20 +41,25 @@ Raised(v, ex, s) ==
 
 Dominates(v, w) == \A e \in Devices : w[e] <= v[e]
 
-RetiredBy(files, keep, v, withSnapshots) ==
+RetiredBy(files, keep, v) ==
   {f \in files :
      /\ f /= keep
      /\ \/ f.kind = "log" /\ f.n <= v[f.dev]
-        \/ withSnapshots /\ f.kind = "snap" /\ Dominates(v, f.vv)}
+        \/ f.kind = "snap" /\ Dominates(v, f.vv)}
 
-KnownSnapshots(d) == {f \in known[d] : f.kind = "snap"}
+CoversMore(s, f) ==
+  \/ f.kind = "log" /\ f.n <= s.vv[f.dev]
+  \/ /\ f.kind = "snap"
+     /\ f /= s
+     /\ Dominates(s.vv, f.vv)
+     /\ IdleRemovesEqualSnapshots \/ ~Dominates(f.vv, s.vv)
 
-OwnSnapshots(d) == {f \in KnownSnapshots(d) : f.dev = d}
-
-NewestOwn(d) == CHOOSE f \in OwnSnapshots(d) : \A g \in OwnSnapshots(d) : g.n <= f.n
+Superseded(files) ==
+  {f \in files : \E s \in files : s.kind = "snap" /\ CoversMore(s, f)}
 
 Init ==
   /\ folder = {}
+  /\ gone = {}
   /\ published = [d \in Devices |-> 0]
   /\ written = [d \in Devices |-> 0]
   /\ vv = [r \in Devices |-> NoVector]
@@ -74,7 +79,7 @@ Publish(d) ==
         /\ taken' = [taken EXCEPT ![d] = taken[d] \cup {<<d, s>>}]
         /\ vv' = [vv EXCEPT ![d][d] = m.vv]
         /\ extra' = [extra EXCEPT ![d][d] = m.extra]
-  /\ UNCHANGED <<written, pending>>
+  /\ UNCHANGED <<gone, written, pending>>
 
 IngestLog(d, f) ==
   LET m == Marked(vv[d][f.dev], extra[d][f.dev], f.n)
@@ -89,10 +94,10 @@ IngestSnapshot(d, f) ==
 
 Read(d) ==
   /\ pending[d] = {}
-  /\ \E f \in folder \ known[d] :
-       /\ known' = [known EXCEPT ![d] = (known[d] \cup {f}) \cap folder]
+  /\ \E f \in (folder \cup gone) \ known[d] :
+       /\ known' = [known EXCEPT ![d] = known[d] \cup {f}]
        /\ IF f.kind = "log" THEN IngestLog(d, f) ELSE IngestSnapshot(d, f)
-  /\ UNCHANGED <<folder, published, written, pending>>
+  /\ UNCHANGED <<folder, gone, published, written, pending>>
 
 WriteSnapshot(d) ==
   /\ pending[d] = {}
@@ -102,26 +107,26 @@ WriteSnapshot(d) ==
      IN /\ folder' = folder \cup {snap}
         /\ known' = [known EXCEPT ![d] = known[d] \cup {snap}]
         /\ written' = [written EXCEPT ![d] = n]
-        /\ pending' = [pending EXCEPT ![d] = RetiredBy(known[d], snap, vv[d], TRUE)]
-  /\ UNCHANGED <<published, vv, extra, taken>>
+        /\ pending' = [pending EXCEPT ![d] = RetiredBy(known[d], snap, vv[d])]
+  /\ UNCHANGED <<gone, published, vv, extra, taken>>
 
 PruneIdle(d) ==
   /\ pending[d] = {}
-  /\ OwnSnapshots(d) /= {}
-  /\ LET own == NewestOwn(d)
-     IN pending' = [pending EXCEPT ![d] = RetiredBy(known[d], own, own.vv, IdleRemovesSnapshots)]
-  /\ UNCHANGED <<folder, published, written, vv, extra, taken, known>>
+  /\ pending' = [pending EXCEPT ![d] = Superseded(known[d])]
+  /\ UNCHANGED <<folder, gone, published, written, vv, extra, taken, known>>
 
 RemoveOne(d) ==
   /\ \E f \in pending[d] :
        /\ folder' = folder \ {f}
+       /\ gone' = gone \cup (folder \cap {f})
+       /\ known' = [known EXCEPT ![d] = known[d] \ {f}]
        /\ pending' = [pending EXCEPT ![d] = pending[d] \ {f}]
-  /\ UNCHANGED <<published, written, vv, extra, taken, known>>
+  /\ UNCHANGED <<published, written, vv, extra, taken>>
 
 GiveUp(d) ==
   /\ pending[d] /= {}
   /\ pending' = [pending EXCEPT ![d] = {}]
-  /\ UNCHANGED <<folder, published, written, vv, extra, taken, known>>
+  /\ UNCHANGED <<folder, gone, published, written, vv, extra, taken, known>>
 
 Next == \E d \in Devices :
   \/ Publish(d)
@@ -139,6 +144,8 @@ Published == UNION {{<<d, s>> : s \in 1 .. published[d]} : d \in Devices}
 
 TypeOK ==
   /\ folder \subseteq Files
+  /\ gone \subseteq Files
+  /\ folder \cap gone = {}
   /\ published \in [Devices -> 0 .. MaxSeq]
   /\ written \in [Devices -> 0 .. MaxSnaps]
   /\ vv \in [Devices -> Vectors]
