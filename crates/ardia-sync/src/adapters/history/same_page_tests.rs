@@ -532,7 +532,7 @@ fn typed_redirects_go_exactly_when_the_closed_tab_goes_in_every_order() {
         let acting = Device::new(DEVICES[1], Version::Now, vec![docs_at(START)]);
         let mut devices = [listening, acting];
         let mut now = START;
-        let mut sync = |devices: &mut [Device; 2], device: usize, now: &mut i64| {
+        let sync = |devices: &mut [Device; 2], device: usize, now: &mut i64| {
             *now += STEP;
             devices[device].sync(&transport, *now);
             let tabs = devices[0].cx.host.state().closed.tabs.len();
