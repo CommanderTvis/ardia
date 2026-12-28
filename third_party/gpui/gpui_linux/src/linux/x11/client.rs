@@ -665,7 +665,44 @@ impl X11Connection {
 pub(crate) struct X11Client(pub(crate) Rc<RefCell<X11ClientState>>);
 
 impl X11Client {
+    fn limit_xdnd_wait(&self) {
+        let state = self.0.borrow();
+        let Some(request) = state
+            .xdnd_state
+            .as_ref()
+            .and_then(Xdnd::dropped_and_waiting)
+        else {
+            return;
+        };
+        let this = state.this.clone();
+        let common = state.common.borrow();
+        let wait = common.background_executor.timer(XDND_WAIT_AFTER_DROP);
+        common
+            .foreground_executor
+            .spawn(async move {
+                wait.await;
+                if let Some(client) = this.get_client() {
+                    client.give_up_on_xdnd(request);
+                }
+            })
+            .detach();
+    }
+
+    fn give_up_on_xdnd(&self, request: Request) -> Option<()> {
+        let window = self.get_window(request.window)?;
+        let mut state = self.0.borrow_mut();
+        if !state.xdnd_state.as_mut()?.takes(request, || None) {
+            return None;
+        }
+        log::warn!("a dropped drag never sent its {}", request.kind);
+        let settled = xdnd_go_on(&mut state);
+        drop(state);
+        self.settle_xdnd(&window, settled);
+        Some(())
+    }
+
     fn settle_xdnd(&self, window: &X11WindowStatePtr, settled: Option<Settled>) {
+        self.limit_xdnd_wait();
         let Some(Settled { entered, finished }) = settled else {
             return;
         };
@@ -3034,6 +3071,8 @@ fn supported_window_manager_atoms(
         .filter_map(|chunk| chunk.try_into().ok().map(u32::from_ne_bytes))
         .collect()
 }
+
+const XDND_WAIT_AFTER_DROP: Duration = Duration::from_secs(10);
 
 type XdndType = (&'static str, fn(&XcbAtoms) -> u32);
 

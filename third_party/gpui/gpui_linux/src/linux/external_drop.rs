@@ -31,6 +31,7 @@ impl DroppedPayload {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Debug, Default)]
 pub(crate) struct DropReader {
     left: VecDeque<&'static str>,

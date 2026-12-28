@@ -44,10 +44,17 @@ test("X11 moves, drops and leaves count only for the drag that sent them (#18950
 
 test("each kind of data has an X11 property of its own, and a Wayland drag has one deadline for all of them (#18950)", () => {
   const code = production(read(`${linux}/x11/client.rs`));
-  const properties = [...(code.match(/fn xdnd_property\([\s\S]*?\n\}/)?.[0] ?? "").matchAll(/=> atoms\.(\w+)/g)].map(([, name]) => name);
-  assert.equal(properties.length, 3);
-  assert.equal(new Set(properties).size, properties.length, "a sender that was refused can't write into the next request");
+  const dataAtoms = [...(code.match(/fn xdnd_property\([\s\S]*?\n\}/)?.[0] ?? "").matchAll(/=> atoms\.(\w+)/g)].map(([, name]) => name);
+  assert.equal(dataAtoms.length, 3);
+  assert.equal(new Set(dataAtoms).size, dataAtoms.length, "a sender that was refused can't write into the next request");
   const drag = production(read(`${linux}/wayland/client.rs`));
   assert.match(drag, /let until = Instant::now\(\) \+ PIPE_READ_TIMEOUT;\s*while still_here\(\)/);
   assert.match(drag, /read_fd_up_to\(\s*fd,\s*gpui::ExternalItems::MAX_BYTES,\s*until,?\s*\)/);
+});
+
+test("a dropped X11 drag never waits without a limit for a program that doesn't answer (#18950)", () => {
+  const code = production(read(`${linux}/x11/client.rs`));
+  const bodyOf = (name) => code.match(new RegExp(`fn ${name}\\([\\s\\S]*?\\n    \\}`))?.[0] ?? "";
+  assert.match(bodyOf("settle_xdnd"), /\{\s*self\.limit_xdnd_wait\(\);/, "every way to go on with a drag limits the next wait");
+  assert.match(bodyOf("limit_xdnd_wait"), /background_executor\s*\.timer\(XDND_WAIT_AFTER_DROP\)/, "in the packaged app Chromium runs the main loop, and a timer on GPUI's own loop doesn't wake it");
 });
