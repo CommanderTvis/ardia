@@ -323,11 +323,11 @@ $script:OptionalWindowsParts = @(
   "cldapi.dll", "dxcore.dll", "icu.dll", "icuin.dll", "icuuc.dll", "mf.dll", "mfplat.dll", "mfreadwrite.dll"
 )
 
-function Find-OptionalImports([object[]]$Files) {
+function Find-OptionalImports([string]$Root, [object[]]$Files) {
   foreach ($file in $Files) {
-    foreach ($name in $file.Image.Imports) {
-      if ($script:OptionalWindowsParts -notcontains $name.ToLowerInvariant()) { continue }
-      if (Test-Path -LiteralPath (Join-Path $file.Folder $name) -PathType Leaf) { continue }
+    foreach ($name in @($file.Image.Imports) + @($file.Image.Forwarded)) {
+      if ($script:OptionalWindowsParts -notcontains $name) { continue }
+      if (@($Root, $file.Folder | Where-Object { Test-Path -LiteralPath (Join-Path $_ $name) -PathType Leaf }).Count) { continue }
       [pscustomobject]@{ Name = $name.ToLowerInvariant(); By = $file.Relative }
     }
   }

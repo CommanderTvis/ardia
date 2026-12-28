@@ -134,8 +134,10 @@ try {
   Check "unmet: only the redist DLLs are marked as the Visual C++ runtime" @($true, $false, $true, $true, $true) @($unmet.VcRuntime)
   Write-Pe (Join-Path $scratch "optional" "App.dll") (New-PeBytes -Imports "KERNEL32.dll", "CLDAPI.dll", "icuuc.dll", "mfplat.dll" -Delayed "dxcore.dll")
   Write-Pe (Join-Path $scratch "optional" "mfplat.dll") (New-PeBytes -Imports "kernel32.dll")
-  $optional = @(Find-OptionalImports @(Get-PeFiles (Join-Path $scratch "optional")))
-  Check "an optional Windows part may be delay-loaded or shipped, never needed to start" @("App.dll cldapi.dll", "App.dll icuuc.dll") @($optional | ForEach-Object { "$($_.By) $($_.Name)" })
+  Write-Pe (Join-Path $scratch "optional" "Forwarder.dll") (New-PeBytes -Forwards "icu.u_strlen", "MFPLAT.MFStartup")
+  Write-Pe (Join-Path $scratch "optional" "Nested" "Plugin.dll") (New-PeBytes -Imports "mfplat.dll", "dxcore.dll")
+  $optional = @(Find-OptionalImports (Join-Path $scratch "optional") @(Get-PeFiles (Join-Path $scratch "optional")))
+  Check "an optional Windows part may be delay-loaded or shipped, never needed to start" @("App.dll cldapi.dll", "App.dll icuuc.dll", "Forwarder.dll icu.dll", "Nested$([IO.Path]::DirectorySeparatorChar)Plugin.dll dxcore.dll") @($optional | ForEach-Object { "$($_.By) $($_.Name)" } | Sort-Object)
   Check-Throws "the Visual C++ runtime can't be listed as part of Windows" "never count" { Find-UnmetDependencies $app @("kernel32.dll", "VCRUNTIME140.dll") }
   Check-Throws "an API set can't be listed as part of Windows" "never count" { Find-UnmetDependencies $app @("api-ms-win-core-file-l1-1-0.dll") }
 

@@ -36,7 +36,7 @@ if ($layoutProblems.Count) { exit 1 }
 
 $files = @(Get-PeFiles $root)
 if (-not $files.Count) { throw "'$App' holds no PE files" }
-$optional = @(Find-OptionalImports $files)
+$optional = @(Find-OptionalImports $root $files)
 foreach ($need in $optional) {
   Write-Host "::error::$($need.By) can't start without $($need.Name), which older, N and slimmed-down Windows lack; load it where it is used (LoadLibraryExW, or delay-load it) and do without it when it is missing"
 }
