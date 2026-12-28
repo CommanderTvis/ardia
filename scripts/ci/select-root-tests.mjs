@@ -175,6 +175,22 @@ const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|packages|apps|scripts
 const ENTRY_GUARDS_SCAN_PATTERN = /\.(?:[cm]?js|m?ts)$/;
 const CONTROL_START_SCAN_PATTERN = /^scripts\/.*\.(?:mjs|ps1)$/s;
 const END_GROUP_SCAN_PATTERN = /^scripts\/(?:.*\.(?:mjs|js|py|sh)|(?:.*\/)?[^./]+)$/s;
+const SCANNED_PATHS = new Map([
+  ["scripts/lib/ci-status-watchers.test.mjs", /^scripts\/.*(?:\.test|-fixtures)\.mjs$/s],
+  ["scripts/lib/scratch-git.test.mjs", /\.test\.(?:[cm]?js|ts)$|test.*\.py$/s],
+  ["scripts/lib/packages.test.mjs", /^(?:scripts|apps\/docs\/scripts|apps\/browser\/src|\.github|packages\/ardiacore\/tests)\/.*\.[cm]?js$|^engine\/.*\.mjs$/s],
+  ["scripts/linux/reauth-check.test.mjs", /^scripts\/.*\.[cm]?js$/s],
+  ["scripts/release-notes-paths.test.mjs", /^(?:scripts|\.agents\/skills\/release\/scripts|\.github\/workflows)\/.*\.(?:sh|[cm]?js|py|ya?ml)$/s],
+  ["scripts/lib/git-fetch.test.mjs", /^scripts\/agent\/film-[a-z-]+$/],
+  ["scripts/symbols/build-versions.test.mjs", /^(?:scripts|apps\/dashboard\/src)\/(?!.*\.test\.\w+$).*\.(?:tsx?|mjs)$/s],
+  ["scripts/ci/app-types.test.mjs", /^apps\/(?:site|dashboard)\/(?:[^/]+\.(?:ts|mjs)|(?:src|scripts)\/.*\.(?:tsx?|m?js|astro))$/s],
+]);
+const SCANNED_TEXT = new Map([
+  ["scripts/agent/run.test.mjs", [/^(?:scripts|infra|engine|packages|\.agents\/skills)\//, /gh auth (?:status)/]],
+  ["scripts/ci/metal-toolchain.test.mjs", [/^(?:\.github|scripts)\//, /-downloadComponent (?:MetalToolchain)/]],
+  ["scripts/lib/cargo-path.test.mjs", [/^(?:scripts|(?:apps|packages)\/[^/]+\/scripts)\/(?!.*\.test\.(?:[cm]?[jt]s|ps1)$)/s, /\.cargo\}?[\\/]bin|rustup(?:\.sh)?"?\s+target\s+add\b/i]],
+  ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.md$)/s, /generate_(?:keys|appcast)|sign_(?:update)/]],
+]);
 const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|packages|scripts\/windows\/engine)\/|^spec\/privacy\.md$|^apps\/browser\/official-plugins\.json$/;
 const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/linux/runtime_files.py", "scripts/linux/elf_fixture.py"]);
 const UBO_SOURCE_PATTERN = /^crates\/(?:ardia-app\/resources\/ubo\.sh|ardia-app\/src\/content_blocker\/|ardia-ui\/src\/settings\/data\.rs)/;
@@ -204,7 +220,20 @@ export function globToRegExp(glob) {
 
 export const PYTHON_SCRIPT_PATTERN = /\.py$|(?:^|\/)[^./]+$/s;
 
-export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
+function textOnDisk(file) {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function runsPython(file, textOf) {
+  if (file.startsWith("third_party/") || !PYTHON_SCRIPT_PATTERN.test(file)) return false;
+  return file.endsWith(".py") || /^#!.*python/.test(textOf(file) ?? "#!python");
+}
+
+export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles, textOf = textOnDisk }) {
   if (eventName !== "pull_request" || fullCi === "true") {
     return { full: true, globs: allGlobs };
   }
@@ -228,6 +257,9 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
     if (ENTRY_GUARDS_SCAN_PATTERN.test(file)) selected.add("scripts/lib/entry-guards.test.mjs");
     if (CONTROL_START_SCAN_PATTERN.test(file)) selected.add("scripts/lib/control-start.test.mjs");
     if (END_GROUP_SCAN_PATTERN.test(file)) selected.add("scripts/lib/end-group.test.mjs");
+    if (runsPython(file, textOf)) selected.add("scripts/engine/fetch-ci-engine.test.mjs");
+    for (const [testFile, paths] of SCANNED_PATHS) if (paths.test(file)) selected.add(testFile);
+    for (const [testFile, [paths, text]] of SCANNED_TEXT) if (paths.test(file) && text.test(textOf(file) ?? "")) selected.add(testFile);
     if (TEST_FILE_PATTERN.test(file)) {
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
