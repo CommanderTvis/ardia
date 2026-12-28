@@ -1,0 +1,17 @@
+#!/bin/bash
+# Start a GitHub workflow by hand, once no release holds the CI machines (scripts/agent/ci-lane).
+#
+#   scripts/agent/start-workflow WORKFLOW.yml [--ref BRANCH] [-f NAME=VALUE]...
+#   scripts/agent/start-workflow engine-ci.yml --ref my-branch
+#
+# Everything goes to `gh workflow run` as it is, and its answer and exit code come back. While a release holds the
+# machines this waits and says until when, four hours at most. ARDIA_CI_LANE=release starts a release's own builds at
+# once. When the switch can't be read, it goes on.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${1:-}" in
+  -h | --help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;;
+  "" | -*) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" >&2; exit 64 ;;
+esac
+(cd "$here" && ./ci-lane wait) || echo "start-workflow: couldn't check whether a release holds CI; going on" >&2
+exec gh workflow run "$@"
