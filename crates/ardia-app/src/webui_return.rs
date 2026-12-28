@@ -6,23 +6,27 @@ use ardia_shell_migration::{ChromiumReport, ChromiumStage, Faults, Layout, Outco
 
 const APP_FOLDER: &str = "Ardia";
 const WEBUI_FOLDER: &str = "Ardia WebUI";
-const USED_BY_THIS_APP: &str = "ardia.pipes";
 const TRIES: u64 = 5;
 const WAIT_FOR_ANOTHER_COPY: Duration = Duration::from_secs(600);
 const WAIT_FOR_A_CLOSING_APP: Duration = Duration::from_secs(30);
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
-fn number(data_dir: &Path, name: &str, field: &str) -> Option<u64> {
-    let bytes = crate::adopt::read_regular(data_dir, name).ok()?;
-    let report: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    report[field].as_u64()
+fn saved(data_dir: &Path, name: &str) -> serde_json::Value {
+    crate::adopt::read_regular(data_dir, name)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn half_swapped(progress: &serde_json::Value) -> bool {
+    let installed = progress["installed"].as_array();
+    installed.is_some_and(|names| !names.is_empty())
+        || (progress["mode"] == "replace" && progress["local_state"] == true)
 }
 
 fn finished(data_dir: &Path) -> bool {
-    crate::adopt::read_regular(data_dir, Direction::BackToApp.marker())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|marker| ardia_shell_migration::chromium::valid_chromium_marker(&marker))
+    let marker = saved(data_dir, Direction::BackToApp.marker());
+    ardia_shell_migration::chromium::valid_chromium_marker(&marker)
 }
 
 pub fn due(local: &Path) -> bool {
@@ -36,9 +40,12 @@ pub fn due(local: &Path) -> bool {
         return false;
     }
     let way = Direction::BackToApp;
-    there(way.progress())
-        || !there(USED_BY_THIS_APP)
-        || number(&data_dir, way.attempt(), "attempt").is_some_and(|tried| tried < TRIES)
+    let tried = saved(&data_dir, way.attempt())["attempt"]
+        .as_u64()
+        .unwrap_or_default();
+    let used = there(crate::instance::LOCK_FILE);
+    let begun = there(way.progress()) || there(way.attempt());
+    !used || (begun && tried < TRIES) || half_swapped(&saved(&data_dir, way.progress()))
 }
 
 pub fn bring_back(
@@ -46,10 +53,18 @@ pub fn bring_back(
     sealer: &dyn Sealer,
     mut sleep: impl FnMut(Duration),
 ) -> Option<ChromiumReport> {
+    if !due(local) {
+        return None;
+    }
     let layout = Layout::back_to_app(local, false);
     let mut waited = Duration::ZERO;
-    while due(local) {
-        let report = ardia_shell_migration::return_chromium(&layout, sealer, &Faults::default());
+    let mut look = ardia_shell_migration::return_chromium
+        as fn(&Layout, &dyn Sealer, &Faults) -> ChromiumReport;
+    loop {
+        let report = look(&layout, sealer, &Faults::default());
+        if report.failed_stage == Some(ChromiumStage::InUse) {
+            look = ardia_shell_migration::return_chromium_again;
+        }
         let limit = match report.failed_stage {
             Some(ChromiumStage::Lock) => WAIT_FOR_ANOTHER_COPY,
             _ => WAIT_FOR_A_CLOSING_APP,
@@ -60,7 +75,6 @@ pub fn bring_back(
         sleep(LOOK_AGAIN);
         waited += LOOK_AGAIN;
     }
-    None
 }
 
 pub fn returned_from(config: &crate::cli::LaunchConfig) -> Option<PathBuf> {
@@ -68,6 +82,25 @@ pub fn returned_from(config: &crate::cli::LaunchConfig) -> Option<PathBuf> {
         return None;
     }
     Some(config.data_dir.parent()?.join(WEBUI_FOLDER))
+}
+
+pub fn tries_documents(data_dir: &Path) -> bool {
+    let name = Direction::BackToApp.attempt();
+    let mut report = saved(data_dir, name);
+    let tried = report["documents"].as_u64().unwrap_or_default();
+    if tried >= TRIES {
+        return false;
+    }
+    if !report.is_object() {
+        report = serde_json::json!({});
+    }
+    report["documents"] = (tried + 1).into();
+    let private = ardia_fs::durable::Options::PLAIN.private();
+    let bytes = report.to_string().into_bytes();
+    if let Err(problem) = ardia_fs::durable::replace(&data_dir.join(name), &bytes, private) {
+        log::warn!("couldn't count a try to carry the earlier app's documents over: {problem}");
+    }
+    true
 }
 
 pub fn ready(local: &Path, sealer: &dyn Sealer) -> bool {

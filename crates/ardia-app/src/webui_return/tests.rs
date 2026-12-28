@@ -48,19 +48,33 @@ fn it_is_due_only_until_this_app_was_used_or_has_the_data() {
         due(local.path()),
         "0.2.47 left a session here, and it is older"
     );
-    write(&local.path().join("Ardia").join(USED_BY_THIS_APP), "");
+    write(
+        &local.path().join("Ardia").join(crate::instance::LOCK_FILE),
+        "",
+    );
     assert!(
         !due(local.path()),
         "what somebody did here since is never replaced"
     );
-    write(
-        &local
-            .path()
-            .join("Ardia")
-            .join(Direction::BackToApp.progress()),
-        "{}",
-    );
+    let kept = |name: &str, body: &str| write(&local.path().join("Ardia").join(name), body);
+    let way = Direction::BackToApp;
+    let progress = |mode, local_state, installed: &[&str]| {
+        serde_json::json!({ "mode": mode, "local_state": local_state, "installed": installed })
+            .to_string()
+    };
+    let whole = progress("replace", false, &[]);
+    kept(way.progress(), &whole);
     assert!(due(local.path()), "a stopped copy is finished");
+    kept(way.attempt(), &format!(r#"{{"attempt":{TRIES}}}"#));
+    for (left, again) in [
+        (whole, false),
+        (progress("restored", true, &[]), false),
+        (progress("replace", true, &[]), true),
+        (progress("restored", true, &["Default"]), true),
+    ] {
+        kept(way.progress(), &left);
+        assert_eq!(due(local.path()), again, "after {TRIES} tries: {left}");
+    }
     for missing in ["session.json", "Chromium/Local State"] {
         let local = earlier_app();
         std::fs::remove_file(local.path().join(WEBUI_FOLDER).join(missing)).unwrap();
@@ -71,7 +85,10 @@ fn it_is_due_only_until_this_app_was_used_or_has_the_data() {
 #[test]
 fn a_failed_copy_is_tried_again_a_few_starts_and_then_left_alone() {
     let local = earlier_app();
-    write(&local.path().join("Ardia").join(USED_BY_THIS_APP), "");
+    write(
+        &local.path().join("Ardia").join(crate::instance::LOCK_FILE),
+        "",
+    );
     let attempt = local
         .path()
         .join("Ardia")
@@ -142,6 +159,41 @@ fn a_start_beside_a_running_copy_waits_and_never_goes_on_forever() {
     );
 }
 
+fn normal_start(data_dir: &Path) -> crate::cli::LaunchConfig {
+    let folder = data_dir.to_string_lossy().into_owned();
+    let args = ["ardia", "--data-dir", &folder].map(std::ffi::OsString::from);
+    let crate::cli::CliOutcome::Run(parsed) = crate::cli::parse(args, &|_| None) else {
+        panic!("a normal start");
+    };
+    crate::cli::LaunchConfig {
+        scratch: false,
+        data_dir_from_env: false,
+        kept_engine_dir: None,
+        ..*parsed
+    }
+}
+
+#[test]
+fn documents_that_keep_failing_never_replace_later_work() {
+    for (failures, comes) in [(TRIES - 1, true), (TRIES, false)] {
+        let local = earlier_app();
+        let earlier = local.path().join(WEBUI_FOLDER).join("session.json");
+        let data_dir = local.path().join(APP_FOLDER);
+        let config = normal_start(&data_dir);
+        assert!(ready(local.path(), &Plain));
+        write(&earlier, "unreadable");
+        write(&data_dir.join("session.json"), "work since");
+        for _ in 0..failures {
+            crate::webui_import::import_for_start(&config).unwrap();
+        }
+        let session = crate::webui_import::tests::session(Some(11));
+        write(&earlier, &session);
+        crate::webui_import::import_for_start(&config).unwrap();
+        let now = std::fs::read_to_string(data_dir.join("session.json")).unwrap();
+        assert_eq!(now == session, comes, "after {failures} failures");
+    }
+}
+
 #[test]
 fn the_documents_follow_only_once_the_profile_is_there() {
     let local = earlier_app();
@@ -152,16 +204,10 @@ fn the_documents_follow_only_once_the_profile_is_there() {
     );
     let data_dir = local.path().join(APP_FOLDER);
     write(&data_dir.join("session.json"), "from 0.2.47");
-    let folder = data_dir.to_string_lossy().into_owned();
-    let args = ["ardia", "--data-dir", &folder].map(std::ffi::OsString::from);
-    let crate::cli::CliOutcome::Run(parsed) = crate::cli::parse(args, &|_| None) else {
-        panic!("a normal start");
-    };
     let config = |scratch, data_dir_from_env| crate::cli::LaunchConfig {
         scratch,
         data_dir_from_env,
-        kept_engine_dir: None,
-        ..(*parsed).clone()
+        ..normal_start(&data_dir)
     };
     let start = |config| {
         crate::webui_import::import_for_start(&config).unwrap();
@@ -174,4 +220,64 @@ fn the_documents_follow_only_once_the_profile_is_there() {
     assert_eq!(start(config(false, false)), session);
     write(&data_dir.join("session.json"), "used since");
     assert_eq!(start(config(false, false)), "used since");
+}
+
+fn hold_open(local: &Path) -> std::fs::File {
+    let mut options = std::fs::File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    options
+        .open(local.join(WEBUI_FOLDER).join("Chromium/lockfile"))
+        .unwrap()
+}
+
+#[test]
+fn a_start_beside_the_open_earlier_app_is_one_try() {
+    let local = earlier_app();
+    let attempt = || {
+        let attempt = Direction::BackToApp.attempt();
+        saved(&local.path().join(APP_FOLDER), attempt)["attempt"].as_u64()
+    };
+    let mut open = Some(hold_open(local.path()));
+    for start in 1..=TRIES {
+        assert!(due(local.path()), "start {start}");
+        let mut waited = Duration::ZERO;
+        let report = bring_back(local.path(), &Plain, |time| waited += time).unwrap();
+        assert_eq!(report.failed_stage, Some(ChromiumStage::InUse));
+        assert_eq!(waited, WAIT_FOR_A_CLOSING_APP, "start {start}");
+        assert_eq!(attempt(), Some(start));
+        let used = local
+            .path()
+            .join(APP_FOLDER)
+            .join(crate::instance::LOCK_FILE);
+        write(&used, "");
+    }
+    assert!(!due(local.path()), "it gives up after {TRIES} starts");
+    let tried = local
+        .path()
+        .join(APP_FOLDER)
+        .join(Direction::BackToApp.attempt());
+    std::fs::remove_file(tried).unwrap();
+    std::fs::remove_file(
+        local
+            .path()
+            .join(APP_FOLDER)
+            .join(crate::instance::LOCK_FILE),
+    )
+    .unwrap();
+    let mut looks = 0;
+    let report = bring_back(local.path(), &Plain, |_| {
+        looks += 1;
+        if looks == 3 {
+            drop(open.take());
+            std::fs::remove_file(local.path().join(WEBUI_FOLDER).join("Chromium/lockfile"))
+                .unwrap();
+        }
+    });
+    assert!(matches!(
+        report.unwrap().outcome,
+        Outcome::Migrated | Outcome::MigratedWithSkips
+    ));
+    assert_eq!(history(local.path()).as_deref(), Some("web history"));
 }

@@ -57,9 +57,12 @@ Those versions kept everything in `%LOCALAPPDATA%\Ardia WebUI`. The first normal
 - **Documents**: tabs, bookmarks, settings, the sync key and connected accounts follow through the import Linux uses
   (`webui_import.rs`, `scripts/linux/linux-port.md`), once the profile is there. The marker is
   `windows-webui-imported.json`, and what was in the way goes to `Backups\before-windows-webui-import-<ms>`.
-- `Ardia WebUI` is only read, so an older version still finds its data.
-- Someone who already used the GPUI app (`ardia.pipes` exists) keeps what they have: nothing is taken over by itself.
-- A copy that fails is tried on at most 5 starts, and Ardia opens without the data each time.
+- Nothing in `Ardia WebUI` is changed, so an older version still finds its data. While the profile is copied, Ardia holds
+  that folder's `lockfile`, so the older version can't start in between.
+- Someone who already used the GPUI app (`ardia.lock` exists) keeps what they have: nothing is taken over by itself.
+- A copy that fails, or waits 30 seconds for an earlier Ardia that is still open, is tried on at most 5 starts, and Ardia
+  opens without the data each time. What was done in between is kept aside too once the copy works. Only a copy that
+  stopped with a profile half swapped goes on after that. The documents have the same limit.
 
 ## Updates (GPUI)
 
