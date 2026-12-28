@@ -5,7 +5,10 @@ valid:
   - "fn t() { while 0 < app.poll_parked() { app.pump(); } }"
   - "fn t() { app.poll_parked(); assert_eq!(app.queued_jobs(), 1); }"
   - "fn t() { assert!(poll_until(|| { app.poll_parked(); done() }), \"never\"); }"
+  - "fn t() { assert!(poll_until(|| app.poll_parked() == 0), \"never\"); }"
 invalid:
+  - "fn t() { assert!(poll_until(|| app.poll_parked() == others)); }"
+  - "fn t() { act(); assert!(app.poll_parked() == 0); }"
   - "fn t() { let others = app.poll_parked(); act(); }"
   - "fn t() { act(); assert_eq!(world.app.poll_parked(), 1); }"
   - "fn t() { act(); assert!(app.poll_parked() <= others, \"nothing is left\"); }"

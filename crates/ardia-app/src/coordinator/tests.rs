@@ -210,7 +210,7 @@ fn a_search_remembers_the_text_field_before_it_takes_the_focus_away() {
 }
 
 #[test]
-fn work_set_aside_can_end_without_changing_what_still_waits() {
+fn a_parked_counter_leaves_out_earlier_work_and_counts_all_that_started_since() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, _) = plain_app();
     drop(app.parked_from_here());
@@ -218,16 +218,31 @@ fn work_set_aside_can_end_without_changing_what_still_waits() {
     app.spawn_uncounted(async move {
         let _ = earlier.await;
     });
-    let parked = app.parked_from_here();
-    assert_eq!(parked.waiting(), 0);
+    let mut parked = app.parked_from_here();
+    assert_eq!((parked.poll_earlier(), parked.waiting()), (1, 0));
     let (mine_ends, mine) = futures::channel::oneshot::channel::<()>();
     app.spawn_uncounted(async move {
         let _ = mine.await;
     });
     assert_eq!(parked.waiting(), 1, "only what started since");
     earlier_ends.send(()).expect("it still waits, set aside");
-    assert_eq!(parked.waiting(), 1, "earlier work that ends is not counted");
+    assert_eq!(parked.poll_earlier(), 0, "the earlier work ended");
+    assert_eq!(parked.waiting(), 1, "which changes nothing here");
     mine_ends.send(()).expect("it still waits");
+    assert_eq!(parked.waiting(), 0);
+    let weak = app.weak();
+    let (next_ends, next) = futures::channel::oneshot::channel::<()>();
+    let (first_ends, first) = futures::channel::oneshot::channel::<()>();
+    app.spawn_uncounted(async move {
+        let _ = first.await;
+        let app = weak.upgrade().expect("the app is open");
+        app.spawn_uncounted(async move {
+            let _ = next.await;
+        });
+    });
+    first_ends.send(()).expect("it still waits");
+    assert_eq!(parked.waiting(), 1, "work that ending work started counts");
+    next_ends.send(()).expect("it still waits");
     assert_eq!(parked.waiting(), 0);
 }
 
