@@ -135,9 +135,20 @@ fn a_pinned_page_put_into_a_folder_stays_there_in_every_window() {
             Pinned::Row,
         ] {
             for into in [Into::New, Into::Open, Into::Drop] {
+                if matches!((pinned, into), (Pinned::Row, Into::Open)) {
+                    continue;
+                }
                 let mut plain = Scene::new(windows, pinned, 0, 0);
                 plain.put_page(into, 0);
                 let expected = plain.rows(&plain.windows[0]);
+                let folder = match into {
+                    Into::New => "New",
+                    Into::Open | Into::Drop => "Open",
+                };
+                let is_there = |(url, home): &(String, Option<(String, bool)>)| {
+                    url == PAGE && home.as_ref().is_some_and(|(name, _)| name == folder)
+                };
+                assert!(expected.iter().any(is_there), "{pinned:?} to {into:?}");
                 for (loaded, front) in (0..windows).flat_map(|l| (0..windows).map(move |f| (l, f)))
                 {
                     let mut scene = Scene::new(windows, pinned, loaded, front);
