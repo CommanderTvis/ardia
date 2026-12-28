@@ -120,7 +120,7 @@ fn with_callback<S, C: ?Sized, R>(
 mod tests;
 
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, runtime::NSObject, sel};
-use objc2_app_kit::{NSApplication, NSImage, NSMenu, NSMenuItem};
+use objc2_app_kit::{NSApplication, NSEvent, NSImage, NSMenu, NSMenuItem, NSWindow};
 use objc2_foundation::{NSPoint, NSString};
 use std::cell::Cell;
 
@@ -157,6 +157,26 @@ pub fn present_popup(menu: &NSMenu, bounds: gpui::Bounds<gpui::Pixels>, selected
     );
     menu.setMinimumWidth(f64::from(f32::from(bounds.size.width)));
     menu.popUpMenuPositioningItem_atLocation_inView(item.as_deref(), point, Some(&view));
+}
+
+pub fn present_popup_at_pointer(menu: &NSMenu) {
+    let app = NSApplication::sharedApplication(menu.mtm());
+    let pointer = NSEvent::mouseLocation();
+    let under_pointer =
+        NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(pointer, 0, menu.mtm());
+    let anchor = app
+        .windowWithWindowNumber(under_pointer)
+        .or_else(|| app.keyWindow().filter(|window| window.isOnActiveSpace()))
+        .and_then(|window| {
+            let view = window.contentView()?;
+            let location = view.convertPoint_fromView(window.convertPointFromScreen(pointer), None);
+            Some((view, location))
+        });
+    let (view, location) = match anchor {
+        Some((view, location)) => (Some(view), location),
+        None => (None, pointer),
+    };
+    menu.popUpMenuPositioningItem_atLocation_inView(None, location, view.as_deref());
 }
 
 #[test]
