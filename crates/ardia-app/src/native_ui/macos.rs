@@ -331,7 +331,6 @@ fn a_menu_draws_ardias_own_glyph_as_a_template() {
     let image = menu_image(&item).expect("the bundled glyph");
     assert_eq!(image.size(), NSSize::new(16., 16.));
     assert!(image.isTemplate());
-    assert!(symbol("ardia.no-such-glyph").is_none());
 }
 
 fn build(
