@@ -567,7 +567,7 @@ impl RenderOnce for ActionTile {
             .aria_disabled(!enabled)
             .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
             .when_some(self.state.selected, |this, selected| {
-                this.aria_selected(selected)
+                this.a11y_toggled(selected)
             })
             .when(self.state.open, |this| this.aria_expanded(true))
             .when_some(self.selector.take(), |this, name| {
