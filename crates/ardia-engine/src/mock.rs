@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 mod backend;
 mod capture_fixtures;
+mod chosen_files;
 mod downloads;
 mod extension_tabs;
 mod leaving;
@@ -892,16 +893,6 @@ impl MockBrowserEngine {
 
     pub fn refuse_download_answers(&self, refuse: bool) {
         self.state.lock().refuses_download_answers = refuse;
-    }
-
-    pub fn hold_chosen_files(&self) -> crate::Responder<Vec<PathBuf>> {
-        let (answer, reply) = Reply::channel();
-        self.state.lock().held_files = Some(reply);
-        answer
-    }
-
-    pub fn set_chosen_files(&self, paths: impl IntoIterator<Item = PathBuf>) {
-        self.state.lock().chosen_files = paths.into_iter().collect();
     }
 
     pub fn emit(&self, event: EngineEvent) {
@@ -2490,10 +2481,7 @@ impl BrowserEngine for MockBrowserEngine {
             return Reply::err(error);
         }
         state.calls.push(MockCall::ChooseFilesToOpen(window));
-        if let Some(held) = state.held_files.take() {
-            return held;
-        }
-        Reply::ok(std::mem::take(&mut state.chosen_files))
+        state.answer_chosen_files()
     }
 
     fn enter_pip(&self, tab: EngineTabId, click_time: f64) -> Reply<PipEntry> {
