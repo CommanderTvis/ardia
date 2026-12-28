@@ -561,7 +561,7 @@ jobs:
             signed) set -- scripts/release/signed-carryover.test.mjs ;;
             tools)
               set -- scripts/{agent/{build-folders,film-flow-visible,locked,reclaim-folders,remote-check,run,warm-main},lib/{app-copy,cargo-path,ci-status-watchers,pid,worktree-deps},symbols/symbols,test-lab/test-lab}.test.mjs \
-                scripts/benchmarks/desktop/{acmark,pgo-train,quick-gate,speedometer,stable-gate}.test.mjs ;;
+                scripts/benchmarks/desktop/{acmark,pgo-train,quick-gate,rival-stop,speedometer,stable-gate}.test.mjs ;;
             desktop)
               set -- scripts/ci/{select-root-tests,workflow-paths,promises}.test.mjs \
                 scripts/{build-gpui-macos,dev-hot,gpui-ux-invariants,native-popover,symbolicate-crash,verify-packaged-features}.test.mjs \
