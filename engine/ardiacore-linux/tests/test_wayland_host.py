@@ -109,7 +109,10 @@ class WaylandHostTests(unittest.TestCase):
             self.assertLess(restore.index('hooks.create_browser.Run('), restore.index(start))
         method = patched_function(PATCH.read_text(), 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc',
                                   'void WaylandHostedWindow::InheritViewport(')
+        surface = added_lines(PATCH.read_text(), 'ui/ozone/platform/wayland/host/wayland_surface.h')
+        start = surface.index('  float InheritPreferredScale(')
         with tempfile.TemporaryDirectory() as directory:
+            pathlib.Path(directory, 'inherit_scale.inc').write_text(surface[start:surface.index('\n  }', start) + 4])
             pathlib.Path(directory, 'inherit_viewport.inc').write_text(method)
             output = compile_and_run(self, 'restore-viewport', [ROOT / 'tests/fixtures/restore_viewport.cc'],
                                      extra_includes=[directory])
