@@ -139,7 +139,7 @@
  
 +#if BUILDFLAG(IS_LINUX)
 +    if (g_ardia_linux_hosts_normal_windows && GetIsNormalType() &&
-+        IsReservedCommand(entry.command_id)) {
++        entry.modifiers != ui::EF_NONE && IsReservedCommand(entry.command_id)) {
 +      continue;
 +    }
 +#endif

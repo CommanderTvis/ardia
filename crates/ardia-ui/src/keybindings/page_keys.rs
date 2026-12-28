@@ -1,7 +1,8 @@
 use ardia_state::BrowserState;
+use ardia_state::shortcuts::{ShiftLayer, Shortcut};
 
 use super::{
-    PageKeyReach, Platform, SAFE_MODE_COMMAND, bound_in_window, default_sources, hint_layer,
+    PageKeyReach, Platform, SAFE_MODE_COMMAND, default_sources, hint_layer, keystrokes_on,
     page_command_on, resolve_bindings_on, safe_mode_keys_on,
 };
 
@@ -24,52 +25,61 @@ pub fn page_command_for_keys_on(
     }
     let sources = default_sources(platform, &state.profile_order);
     let map = resolve_bindings_on(&sources, &state.settings.shortcuts, &hint_layer(platform));
-    let bound = |reach| page_command_on(platform, &sources, &map, keys, little_ardia, reach);
-    bound(reach).or_else(|| {
-        let fixed = keys
-            .iter()
-            .find_map(|pressed| linux_fixed_page_key(pressed))?;
-        let free = platform == Platform::Linux && bound(PageKeyReach::Unhandled).is_none();
-        (free && bound_in_window(platform, fixed, little_ardia)).then(|| fixed.to_owned())
+    page_command_on(platform, &sources, &map, keys, little_ardia, reach).or_else(|| {
+        let closes = platform == Platform::Linux
+            && keys
+                .iter()
+                .any(|pressed| matches!(pressed.as_str(), "ctrl-f4" | "alt-f4"));
+        let yours = || {
+            sources
+                .iter()
+                .flat_map(|source| map.bindings(&source.id))
+                .any(|shortcut| types_one_of(platform, shortcut, map.layer(), keys))
+        };
+        (closes && !yours()).then(|| "closeTab".to_owned())
     })
 }
 
-fn linux_fixed_page_key(pressed: &str) -> Option<&'static str> {
-    match pressed {
-        "ctrl-f4" | "alt-f4" | "close" => Some("closeTab"),
-        "new" => Some("newTab"),
-        _ => None,
-    }
+pub fn is_default_key_on(platform: Platform, id: &str, keys: &[String]) -> bool {
+    let layer = hint_layer(platform);
+    default_sources(platform, &[])
+        .iter()
+        .filter(|source| source.id == id)
+        .flat_map(|source| &source.keys)
+        .any(|shortcut| types_one_of(platform, shortcut, &layer, keys))
+}
+
+fn types_one_of(
+    platform: Platform,
+    shortcut: &Shortcut,
+    layer: &ShiftLayer,
+    keys: &[String],
+) -> bool {
+    keystrokes_on(platform, shortcut, layer)
+        .iter()
+        .any(|typed| keys.contains(typed))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ardia_state::shortcuts::Shortcut;
 
     #[test]
-    fn keys_only_chromium_had_on_linux_still_close_and_open_unless_you_use_them() {
+    fn f4_keys_only_chromium_had_on_linux_still_close_the_page_unless_you_use_them() {
         let mut state = BrowserState::default();
         let command = |state: &BrowserState, platform, keys: &str, little, reach| {
             page_command_for_keys_on(platform, state, &[keys.to_owned()], little, reach)
         };
         for reach in [PageKeyReach::Reserved, PageKeyReach::Unhandled] {
-            for (keys, id, little) in [
-                ("ctrl-f4", "closeTab", true),
-                ("alt-f4", "closeTab", true),
-                ("close", "closeTab", true),
-                ("new", "newTab", false),
-            ] {
+            for keys in ["ctrl-f4", "alt-f4"] {
                 let on = |platform, little| command(&state, platform, keys, little, reach);
-                assert_eq!(on(Platform::Linux, false).as_deref(), Some(id), "{keys}");
-                assert_eq!(
-                    on(Platform::Linux, true).as_deref(),
-                    little.then_some(id),
-                    "{keys} in Little Ardia"
-                );
+                for little in [false, true] {
+                    let ran = on(Platform::Linux, little);
+                    assert_eq!(ran.as_deref(), Some("closeTab"), "{keys}");
+                }
                 assert_eq!(on(Platform::Windows, false), None, "{keys} on Windows");
             }
-            for keys in ["ctrl-shift-f4", "f4", "alt-shift-f4"] {
+            for keys in ["ctrl-shift-f4", "f4", "alt-shift-f4", "close", "new"] {
                 let ran = command(&state, Platform::Linux, keys, false, reach);
                 assert_eq!(ran, None, "{keys}");
             }
@@ -88,5 +98,26 @@ mod tests {
             own(PageKeyReach::Unhandled).as_deref(),
             Some("duplicateTab")
         );
+        for (id, little) in [("std:copy:", false), ("duplicateTab", true)] {
+            let mut state = BrowserState::default();
+            let keys = Shortcut::parse_glyphs("⌘F4").expect("a shortcut");
+            std::sync::Arc::make_mut(&mut state.settings)
+                .shortcuts
+                .insert(id.to_owned(), keys.to_stored());
+            for reach in [PageKeyReach::Reserved, PageKeyReach::Unhandled] {
+                let ran = command(&state, Platform::Linux, "ctrl-f4", little, reach);
+                assert_eq!(ran, None, "{id} has the key, so no tab closes");
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_knows_its_own_default_keys() {
+        let default = |id, keys: &str| is_default_key_on(Platform::Linux, id, &[keys.to_owned()]);
+        assert!(default("print", "ctrl-p"));
+        assert!(default("findInPage", "ctrl-f"));
+        assert!(!default("print", "ctrl-t"));
+        assert!(!default("print", "ctrl-f"));
+        assert!(!default("nope", "ctrl-p"));
     }
 }

@@ -451,7 +451,7 @@ impl AppCoordinator {
             return true;
         }
         if reach == PageKeyReach::Unhandled
-            && crate::linux_page_keys::chromium_keeps_unhandled(&command)
+            && crate::linux_page_keys::chromium_keeps_unhandled(&command, &keys)
         {
             return false;
         }

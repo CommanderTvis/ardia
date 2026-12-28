@@ -110,9 +110,6 @@ pub fn dispatch_page_shortcut(
     cx.defer(move |cx| step(HoldStep::Finish, cx));
 }
 
-const KEY_NEW: u16 = 0xEB;
-const KEY_CLOSE: u16 = 0xEC;
-
 fn named_key(key_code: u16) -> Option<String> {
     Some(match key_code {
         0x41..=0x5A => char::from(key_code as u8 + 32).to_string(),
@@ -149,8 +146,6 @@ fn named_key(key_code: u16) -> Option<String> {
         0xDC => "\\".to_owned(),
         0xDD => "]".to_owned(),
         0xDE => "'".to_owned(),
-        KEY_NEW => "new".to_owned(),
-        KEY_CLOSE => "close".to_owned(),
         _ => return None,
     })
 }
@@ -217,7 +212,7 @@ pub fn keystrokes(event: &KeyEvent) -> Vec<String> {
         return Vec::new();
     }
     let modifiers = event.modifiers;
-    if !matches!(event.key_code, 0x70..=0x87 | KEY_NEW | KEY_CLOSE)
+    if !(0x70..=0x87).contains(&event.key_code)
         && modifiers.intersection(Modifiers::CONTROL | Modifiers::OPTION | Modifiers::COMMAND)
             == Modifiers::NONE
     {
@@ -273,7 +268,6 @@ pub fn chromium_reserves(event: &KeyEvent) -> bool {
             _ => false,
         },
         (false, true, false) => event.key_code == F4 && !shift,
-        (false, false, false) => matches!(event.key_code, KEY_NEW | KEY_CLOSE) && !shift,
         _ => false,
     }
 }
@@ -331,9 +325,15 @@ pub const CHROMIUM_RUNS_ON_LINUX_PAGES: &[&str] = &[
     "caretBrowsing",
 ];
 
-pub fn chromium_keeps_unhandled(command: &str) -> bool {
-    CHROMIUM_FINDS_IN_LINUX_PAGES.contains(&command)
-        || CHROMIUM_RUNS_ON_LINUX_PAGES.contains(&command)
+pub fn chromium_keeps_unhandled(command: &str, keys: &[String]) -> bool {
+    let its_own = CHROMIUM_FINDS_IN_LINUX_PAGES.contains(&command)
+        || CHROMIUM_RUNS_ON_LINUX_PAGES.contains(&command);
+    its_own
+        && ardia_ui::keybindings::page_keys::is_default_key_on(
+            ardia_state::shortcuts::Platform::Linux,
+            command,
+            keys,
+        )
 }
 
 #[cfg(test)]
@@ -380,8 +380,6 @@ mod tests {
     fn bare_and_shifted_function_keys_can_be_rebound_to_reserved_commands() {
         assert_eq!(keystrokes(&press(0x75, "", Modifiers::NONE)), ["f6"]);
         assert_eq!(keystrokes(&press(0x74, "", Modifiers::SHIFT)), ["shift-f5"]);
-        assert_eq!(keystrokes(&press(0xEC, "", Modifiers::NONE)), ["close"]);
-        assert_eq!(keystrokes(&press(0xEB, "", Modifiers::NONE)), ["new"]);
         assert_eq!(
             keystrokes(&press(0x4A, "j", Modifiers::CONTROL)),
             ["ctrl-j"]
@@ -391,6 +389,22 @@ mod tests {
         let mut released = press(0x75, "", Modifiers::NONE);
         released.kind = KeyEventKind::Up;
         assert!(keystrokes(&released).is_empty());
+    }
+
+    #[test]
+    fn chromium_runs_its_own_commands_only_on_the_keys_it_knows() {
+        let keeps = |command, keys: &str| chromium_keeps_unhandled(command, &[keys.to_owned()]);
+        for (command, keys) in [
+            ("print", "ctrl-p"),
+            ("findInPage", "ctrl-f"),
+            ("findNext", "f3"),
+            ("caretBrowsing", "f7"),
+        ] {
+            assert!(keeps(command, keys), "{command}");
+            assert!(!keeps(command, "ctrl-t"), "{command} moved to Ctrl+T");
+        }
+        assert!(!keeps("reload", "ctrl-r"));
+        assert!(!keeps("savePage", "ctrl-t"));
     }
 
     #[test]
