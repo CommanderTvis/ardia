@@ -359,13 +359,26 @@ impl UiHost for AppCoordinator {
         if self.backend != EngineBackend::Mac {
             return None;
         }
-        self.tab_views(tab_id)?;
+        let unpainted = self.awaits_first_paint(tab_id);
+        if unpainted {
+            self.tab_views(tab_id)?;
+        }
         let engine_tab = self.engine_tab(tab_id)?;
         let side = self.side.get()?;
         let engine = self.engine()?;
-        let side = side.borrow();
-        let view = side.views.get(&engine_tab)?;
-        engine.page_frame(view).ok()
+        let frame = {
+            let side = side.borrow();
+            let view = side.views.get(&engine_tab)?;
+            engine.page_frame(view).ok()?
+        };
+        if !unpainted {
+            return Some(frame);
+        }
+        self.ask_for_first_paint(tab_id);
+        Some(ardia_engine::PageFrame {
+            mark: 0,
+            widget_hidden: true,
+        })
     }
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {

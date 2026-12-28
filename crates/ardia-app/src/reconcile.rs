@@ -3558,17 +3558,27 @@ mod little_frame_tests {
         );
     }
 
-    #[test]
-    fn a_links_new_tab_on_the_mac_says_its_page_frame_before_the_window_takes_its_view() {
-        let _scope = crate::control_scope::ControlScope::isolated();
-        let (app, engine) = coordinator_with_backend(EngineBackend::Mac);
-        let settle = |app: &AppCoordinator| {
-            for _ in 0..12 {
-                if app.pump().rounds == 0 && app.poll_parked() == 0 {
-                    break;
-                }
+    fn settle_app(app: &AppCoordinator) {
+        for _ in 0..12 {
+            if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                break;
             }
-        };
+        }
+    }
+
+    struct MacLinkTab {
+        app: Arc<AppCoordinator>,
+        engine: Arc<ardia_engine::MockBrowserEngine>,
+        opener: TabId,
+        tab: TabId,
+        now: Arc<parking_lot::Mutex<std::time::Instant>>,
+    }
+
+    fn mac_link_tab() -> MacLinkTab {
+        let (app, engine) = coordinator_with_backend(EngineBackend::Mac);
+        let now = Arc::new(parking_lot::Mutex::new(std::time::Instant::now()));
+        let reading = now.clone();
+        app.set_clock(move || *reading.lock());
         let window = app.store().snapshot().window_order[0].clone();
         app.attach_app_window(
             &window,
@@ -3576,7 +3586,7 @@ mod little_frame_tests {
             Rect::new(240.0, 45.0, 700.0, 560.0),
         );
         let opener = new_tab(&app, &window, "https://opener.test/", None);
-        settle(&app);
+        settle_app(&app);
         let engine_window = app
             .engine_window(&window)
             .expect("the window has a Browser");
@@ -3595,7 +3605,7 @@ mod little_frame_tests {
             window: engine_window,
             tab: link,
         });
-        settle(&app);
+        settle_app(&app);
         let tab = app.state_tab(link).expect("the link's tab is listed");
         assert_eq!(
             app.store()
@@ -3605,10 +3615,81 @@ mod little_frame_tests {
             Some(tab.clone()),
             "the link's tab comes to the front"
         );
-        assert!(
-            ardia_ui::UiHost::page_frame(&*app, &tab).is_some(),
-            "the window can't ask whether the new tab has drawn, so it can't keep the opener's page up until it does"
-        );
+        MacLinkTab {
+            app,
+            engine,
+            opener,
+            tab,
+            now,
+        }
+    }
+
+    fn reads_undrawn(app: &AppCoordinator, tab: &TabId) -> Option<bool> {
+        ardia_ui::UiHost::page_frame(app, tab).map(|frame| frame.widget_hidden)
+    }
+
+    #[test]
+    fn a_links_new_tab_on_the_mac_reads_as_undrawn_until_its_page_paints() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let MacLinkTab {
+            app,
+            engine,
+            opener,
+            tab,
+            ..
+        } = mac_link_tab();
+        let painted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let answers = painted.clone();
+        engine.set_evaluator(move |_, _| {
+            let painted = answers.load(std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(serde_json::Value::Bool(painted)))
+        });
+        for _ in 0..3 {
+            assert_eq!(
+                reads_undrawn(&app, &tab),
+                Some(true),
+                "the window takes the link's new tab for drawn before its page painted"
+            );
+            settle_app(&app);
+        }
+        assert_ne!(reads_undrawn(&app, &opener), Some(true));
+        painted.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(reads_undrawn(&app, &tab), Some(true));
+        settle_app(&app);
+        assert_eq!(reads_undrawn(&app, &tab), Some(false));
+    }
+
+    #[test]
+    fn a_links_new_tab_that_never_paints_is_asked_once_at_a_time_and_only_for_the_hold() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let MacLinkTab {
+            app,
+            engine,
+            tab,
+            now,
+            ..
+        } = mac_link_tab();
+        engine
+            .gate()
+            .hold(|kind| matches!(kind, ardia_engine::mock_gate::HeldKind::Evaluate { .. }));
+        let asked = || {
+            engine
+                .calls()
+                .iter()
+                .filter(|call| {
+                    matches!(call, MockCall::Evaluate(_, code) if code.contains("first-contentful-paint"))
+                })
+                .count()
+        };
+        let before = asked();
+        for _ in 0..3 {
+            assert_eq!(reads_undrawn(&app, &tab), Some(true));
+            app.poll_parked();
+        }
+        assert_eq!(asked(), before + 1);
+        *now.lock() += ardia_ui::window::switch_hold::SWITCH_HOLD_TIMEOUT;
+        assert_eq!(reads_undrawn(&app, &tab), Some(false));
+        assert_eq!(asked(), before + 1);
     }
 
     #[test]
