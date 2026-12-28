@@ -76,8 +76,11 @@ if [ "${PUBLISH_PACKAGES_CHECKED:-0}" != 1 ]; then
   if git -C "$root" rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
     pins="$work/official-plugins.json"
     git -C "$root" show "refs/tags/v$version:apps/browser/official-plugins.json" > "$pins" || die "couldn't read the plugins v$version pins"
-  elif git -C "$root" ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
-    die "v$version is on origin but not here: run git fetch origin tag v$version, so the plugin history is checked against the commit it releases"
+  else
+    origin_answer=0
+    git -C "$root" ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1 || origin_answer=$?
+    [ "$origin_answer" != 0 ] || die "v$version is on origin but not here: run git fetch origin tag v$version, so the plugin history is checked against the commit it releases"
+    [ "$origin_answer" = 2 ] || die "couldn't ask origin whether v$version is tagged: check the connection, then publish again"
   fi
   history="$(python3 -I "$root/scripts/release/official-plugins.py" --pin "$pins" history-check --upcoming "v$version")" \
     || die "add v$version's pinned plugins to apps/browser/official-plugins-history.json and commit it (the release skill's bump checklist), then publish"

@@ -44,7 +44,7 @@ const git = `#!/usr/bin/env bash
 for arg in "$@"; do
   case "$arg" in
     push) exit 0 ;;
-    ls-remote) [ -n "\${STUB_TAG:-}" ] && exit 0; exit 2 ;;
+    ls-remote) [ -n "\${STUB_TAG:-}" ] && exit 0; exit "\${STUB_NO_TAG_STATUS:-2}" ;;
     hash-object | commit-tree) echo 0123456789abcdef0123456789abcdef01234567; exit 0 ;;
   esac
 done
@@ -555,6 +555,9 @@ test("publish.sh asks for a release tag it lacks, and before the tag exists chec
   const unfetched = run(["--dry-run"]);
   assert.equal(unfetched.status, 1, unfetched.out);
   assert.match(unfetched.err, /git fetch origin tag v9\.9\.9-nightly\.1/);
+  const unanswered = run(["--dry-run"], { STUB_TAG: "", STUB_NO_TAG_STATUS: "128" });
+  assert.equal(unanswered.status, 1, unanswered.out);
+  assert.match(unanswered.err, /couldn't ask origin/);
   const untagged = run(["--dry-run"], { STUB_TAG: "" });
   assert.equal(untagged.status, 0, untagged.err + untagged.out);
   assert.match(untagged.out, /matches the pinned plugins for v9\.9\.9-nightly\.1/);
