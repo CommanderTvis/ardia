@@ -10,7 +10,13 @@ import "../lib/scratch-git.mjs";
 const REPO = join(import.meta.dirname, "../..");
 const STUCK = 180_000;
 const RELEASES = ["release", "arch", "deploy", "ios-release"];
-const plainStarts = (text) => [...text.matchAll(/gh workflow run\b((?:\\\n|[^\n`;|&)])*)/g)].map(([, rest]) => /(?:^|[\s"'])([\w./-]+)\.ya?ml(?![\w.-])/.exec(rest)?.[1]).filter((name) => name && !RELEASES.includes(name)).map((name) => `${name}.yml`);
+const TAKES_A_VALUE = /^(?:-[fFrR]|--(?:field|raw-field|ref|repo))$/;
+const startedBy = (command) => {
+  const words = (command.match(/(?:"[^"]*"|'[^']*'|[^\s"'\\])+/g) ?? []).map((word) => word.replace(/["']/g, ""));
+  const workflow = words.find((word, at) => !word.startsWith("-") && !TAKES_A_VALUE.test(words[at - 1] ?? ""));
+  return /^([\w./-]+)\.ya?ml[.,:]?$/.exec(workflow ?? "")?.[1];
+};
+const plainStarts = (text) => [...text.matchAll(/gh workflow run\b((?:\\\n|[^\n`;|&)])*)/g)].map(([, rest]) => startedBy(rest)).filter((name) => name && !RELEASES.includes(name)).map((name) => `${name}.yml`);
 
 function checkout(t) {
   const root = mkdtempSync(join(tmpdir(), "start-workflow-"));
@@ -25,7 +31,7 @@ function checkout(t) {
   for (const name of ["start-workflow", "ci-lane.mjs"]) copyFileSync(join(REPO, "scripts/agent", name), join(agent, name));
   const bin = join(root, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "gh"), '#!/bin/bash\nprintf "gh" >> "$EVENTS"\nprintf " <%s>" "$@" >> "$EVENTS"\necho >> "$EVENTS"\necho "https://run"\nexit "${GH_EXIT:-0}"\n');
+  writeFileSync(join(bin, "gh"), '#!/bin/bash\nprintf "gh" >> "$EVENTS"\nprintf " <%s>" "$@" >> "$EVENTS"\necho >> "$EVENTS"\necho "https://run"\n[ -z "$GH_SIGNAL" ] || kill -s "$GH_SIGNAL" $$\nexit "${GH_EXIT:-0}"\n');
   for (const path of [join(bin, "gh"), join(agent, "start-workflow")]) chmodSync(path, 0o755);
   const events = join(root, "events");
   const command = join(agent, "start-workflow");
@@ -52,6 +58,14 @@ test("a workflow starts in the checkout's own repository, with the arguments, th
   const done = start(ENGINE, { GH_EXIT: "7" }, root);
   assert.deepEqual([done.status, done.stdout, done.stderr], [7, "https://run\n", ""]);
   assert.equal(seen(), `${STARTED} <-R> <theirs/ardia>\n`);
+});
+
+test("a signal that ends gh ends the command the same way, not with an exit code", (t) => {
+  const { start } = checkout(t);
+  for (const signal of ["TERM", "INT"]) {
+    const done = start(ENGINE, { GH_SIGNAL: signal });
+    assert.deepEqual([done.status, done.signal], [null, `SIG${signal}`], done.stderr);
+  }
 });
 
 test("a lane that can't be read doesn't stop a workflow", (t) => {
@@ -110,5 +124,8 @@ test("the rule tells a plain start from a waiting one and from a release's own",
     assert.deepEqual(plainStarts(`(gh workflow run ${command})`), ["linux.yml"], command);
   }
   assert.deepEqual(plainStarts("gh workflow run --ref main release.yml"), []);
+  assert.deepEqual(plainStarts("gh workflow run --ref release.yml engine-ci.yml"), ["engine-ci.yml"], "a branch may be named like a workflow");
+  assert.deepEqual(plainStarts("gh workflow run --ref engine-ci.yml release.yml"), []);
+  assert.deepEqual(plainStarts("gh workflow run -f 'file=a b.yml' -R o/r engine-ci.yml"), ["engine-ci.yml"]);
   assert.deepEqual(plainStarts("scripts/agent/start-workflow engine-ci.yml; gh workflow run release.yml -f a=b; plain `gh workflow run` skips it"), []);
 });
