@@ -188,22 +188,26 @@ fn keep_split_logins_whole(
     if split.is_empty() {
         return;
     }
-    let belongs = |key: &str| {
-        split
+    let within = |domains: &HashSet<String>, key: &str| {
+        domains
             .iter()
             .any(|domain| same_login(domain_of_key(key), domain))
     };
     let mut kept = Vec::new();
     merged.put.retain(|(key, cookie)| {
         let replaces = dest.get(key).is_some_and(|own| own.value != cookie.value);
-        let stays = replaces && !source_wins.overrides(cookie) && belongs(key);
+        let stays = replaces && !source_wins.overrides(cookie) && within(&split, key);
         if stays {
             kept.push(key.clone());
         }
         !stays
     });
+    let switched: HashSet<String> = kept
+        .iter()
+        .map(|key| domain_of_key(key).to_owned())
+        .collect();
     merged.drop.retain(|(key, _)| {
-        let stays = belongs(key);
+        let stays = within(&switched, key);
         if stays {
             kept.push(key.clone());
         }
@@ -398,23 +402,26 @@ mod tests {
     }
 
     #[test]
-    fn a_carry_never_leaves_half_of_one_login_and_half_of_another() {
+    fn a_split_login_never_mixes_with_another_and_still_signs_out() {
         let base = cookie_map(&login("first", 0), 1.0)
             .iter()
             .map(|(key, cookie)| (key.clone(), cookie_fingerprint(cookie)))
             .collect::<Base>();
+        let second = login("second", 0);
         let mut broken = Vec::new();
-        let mut checked = 0;
-        for rotated in 0..8 {
-            for (other, other_name) in [
-                (login("second", 0), "second login"),
-                (Vec::new(), "signed out"),
-            ] {
+        for rotated in 0..8usize {
+            for present in 0..8usize {
+                let source: Vec<_> = second
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, _)| (present >> at) & 1 == 1)
+                    .map(|(_, cookie)| cookie.clone())
+                    .collect();
                 for to in [PageEngine::Chromium, PageEngine::Webkit] {
                     for wins in [false, true] {
                         let dest = login("first", rotated);
                         let merged = merge_site_cookies(
-                            &other,
+                            &source,
                             &dest,
                             &base,
                             &mut BTreeMap::new(),
@@ -428,9 +435,12 @@ mod tests {
                             .iter()
                             .filter_map(|value| value.split(':').next())
                             .collect();
-                        checked += 1;
-                        if sessions.len() > 1 || !matches!(jar.len(), 0 | 3) {
-                            broken.push(format!("{other_name} into {to:?}, rotated {rotated:03b}, newer {wins}: {jar:?}"));
+                        let signs_out = present == 0;
+                        let left = jar.iter().filter(|value| *value == "first:0").count();
+                        if sessions.len() > 1 || (signs_out && left > 0) {
+                            broken.push(format!(
+                                "source {present:03b} into {to:?}, rotated {rotated:03b}, newer {wins}: {jar:?}"
+                            ));
                         }
                     }
                 }
@@ -438,7 +448,7 @@ mod tests {
         }
         assert!(
             broken.is_empty(),
-            "{} of {checked} broken:\n{}",
+            "{} broken:\n{}",
             broken.len(),
             broken.join("\n")
         );
