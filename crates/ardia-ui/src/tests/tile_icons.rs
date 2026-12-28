@@ -51,7 +51,7 @@ fn an_icon_picked_for_a_letter_tile_is_drawn_in_the_sidebar_and_the_top_strip(
     pick(&browser, cx, &tile, "star");
     let state = browser.state();
     let icon = state.tab(tile.as_str()).unwrap().custom_icon.clone();
-    assert_eq!(icon.as_deref(), Some("symbol:star"), "the choice is saved");
+    assert_eq!(icon.as_deref(), Some("\u{2b50}"), "the choice is saved");
     assert_eq!(drawn(&browser, cx, &tile, "M"), [true, false], "sidebar");
     browser.keys(cx, "shift-cmd-s");
     browser.redraw(cx);
