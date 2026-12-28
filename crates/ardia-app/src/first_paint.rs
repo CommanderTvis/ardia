@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use ardia_engine::EngineBackend;
+use ardia_engine::{EngineBackend, PageFrame};
 use ardia_state::TabId;
 use ardia_ui::window::switch_hold::SWITCH_HOLD_TIMEOUT;
 use serde_json::Value;
@@ -46,7 +46,18 @@ impl AppCoordinator {
             .is_some_and(|wait| wait.lasts_at(now))
     }
 
-    pub(crate) fn ask_for_first_paint(&self, tab: &TabId) {
+    pub(crate) fn undrawn_until_first_paint(&self, tab: &TabId, frame: PageFrame) -> PageFrame {
+        if !self.awaits_first_paint(tab) {
+            return frame;
+        }
+        self.ask_for_first_paint(tab);
+        PageFrame {
+            mark: 0,
+            widget_hidden: true,
+        }
+    }
+
+    fn ask_for_first_paint(&self, tab: &TabId) {
         match self.bridge.lock().first_paint_waits.get_mut(tab) {
             Some(wait) if !wait.asking => wait.asking = true,
             _ => return,
