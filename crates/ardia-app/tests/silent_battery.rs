@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(all(unix, not(target_vendor = "apple")))]
 
 use std::process::Command;
 use std::sync::Arc;
@@ -42,11 +42,20 @@ fn a_battery_that_never_answers_is_warned_about() {
     loop {
         assert!(started.client.persist_now(GIVE_UP));
         let days = std::fs::read_dir(started.folder().join("Telemetry/local"));
-        let warned = days.into_iter().flatten().flatten().any(|day| {
-            std::fs::read_to_string(day.path())
-                .is_ok_and(|lines| lines.contains("A battery read hasn't returned"))
-        });
-        if warned {
+        let warning = days
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|day| std::fs::read_to_string(day.path()).ok())
+            .find_map(|lines| {
+                lines
+                    .lines()
+                    .find(|line| line.contains("A battery read hasn't returned"))
+                    .map(serde_json::from_str::<serde_json::Value>)
+            });
+        if let Some(warning) = warning {
+            let warning = warning.expect("a local telemetry line");
+            assert_eq!(warning["sent"], true, "the warning wasn't sent: {warning}");
             return;
         }
         app.pump();
