@@ -418,7 +418,9 @@ everything. A job that reads a new `needs.plan.outputs` value needs it in `JOBS`
 
 `kani.yml` and `linux-engine-fixtures.yml` follow the same rules through `scripts/ci/matrix-reuse.mjs`, which takes passed jobs
 out of the matrix. Kani drops each job on its own. Fixture shards are dropped together or not at all, since which test runs in
-which shard depends on the number of shards. Fixtures that waited for `land` haven't run yet, so `land` runs them all.
+which shard depends on the number of shards. A pull request that edits a file under `engine/` that starts the workflow, other
+than a `.md`, runs every fixture at once: a fixture that slices the text of an engine file breaks with it (#18667, #18697). Any
+other change that can't be scoped to a few fixtures waits for `land` or `full-ci`, which then runs them all.
 
 `rust.yml` follows them through `scripts/ci/rust-reuse.mjs`. Its jobs pass nothing to each other, so each is kept or run again
 on its own. The scope is what the path filter answered: without an answer, everything runs. The labels aren't part of it,

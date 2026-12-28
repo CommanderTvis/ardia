@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { REPO, scope, suiteFiles, triggered, triggerGlobs } from "./linux-fixture-scope.mjs";
+import { editsEngine, REPO, scope, suiteFiles, triggered, triggerGlobs } from "./linux-fixture-scope.mjs";
 
 const fake = new Map([
   ["engine/ardiacore-linux/tests/test_keys.py", "(REPO / 'crates/ardia-ui/src/keybindings.rs').read_text()"],
@@ -493,7 +493,37 @@ test("linux-fixtures.sh --pure-python passes only for AST-verified pure-Python t
   assert.match(workflow, /name: Stock Chromium\n {8}if: steps\.shard-needs\.outputs\.need_apt == 'true'/);
 });
 
-test("patch docs are checked before land, since a patch change runs no fixture until then", () => {
+test("only a change to engine sources runs every fixture before land", () => {
+  const globs = triggerGlobs();
+  for (const path of [
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_hardware.cc",
+    "engine/ardiacore-linux/tests/support.py",
+    "engine/ardiacore-linux/apply.sh",
+    "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_media_policy.h",
+    "engine/ardiacore/src/ardia/core/ac_browser.h",
+    "engine/chromium/src/chrome/browser/ardia/pip/ac_pip_linux.cc",
+    "engine/patches/series",
+  ]) {
+    assert.equal(editsEngine(["spec/notes.md", path], globs), true, path);
+  }
+  for (const path of [
+    "engine/ardiacore-linux/README.md",
+    "engine/ardiacore/tests/test_power_reads.py",
+    "crates/ardia-ui/src/window/browser_window.rs",
+    "packages/sync/src/index.ts",
+    "packages/core-rs/Cargo.lock",
+    "scripts/linux/package.py",
+    "scripts/windows/engine/series-win",
+    "spec/engine/build.md",
+    "pnpm-lock.yaml",
+    ".github/workflows/linux-engine-fixtures.yml",
+  ]) {
+    assert.equal(editsEngine([path], globs), false, path);
+  }
+  assert.equal(editsEngine([], globs), false, "an unknown diff waits for land");
+});
+
+test("patch docs are checked in Conventions on every pull request, whatever the fixtures run", () => {
   assert.equal(scope(["engine/patches/series", "spec/engine/build.md"], suiteFiles(), triggerGlobs()), null);
   const conventions = readFileSync(join(REPO, ".github/workflows/conventions.yml"), "utf8");
   assert.match(conventions, /^ {2}pull_request:$/m);
