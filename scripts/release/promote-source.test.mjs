@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { requirePackage } from "../lib/packages.cjs";
 import { SCRATCH_GIT_CONFIG } from "../lib/scratch-git.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -19,7 +20,7 @@ const { jobs } = workflow;
 const SOURCE = "a".repeat(40);
 const HEAD = "b".repeat(40);
 const macArtifacts = ["release", "release-zip", "release-dmg", "release-symbols"];
-const passedJobs = ["preflight", "build", "gpui-smoke", "gpui-update-smoke", "publish"];
+const passedJobs = ["preflight", "build", "gpui-smoke", "gpui-smoke-rn", "gpui-update-smoke", "publish"];
 
 const sandbox = mkdtempSync(join(tmpdir(), "promote-source-"));
 process.on("exit", () => rmSync(sandbox, { recursive: true, force: true }));
@@ -274,7 +275,7 @@ test("promoting skips every build, sign and smoke job and still runs publish, ar
   const results = simulate(promotedInputs, promotedOutputs);
   const ran = Object.keys(results).filter((name) => results[name] === "success").sort();
   assert.deepEqual(ran, ["arch", "aur", "iphone", "preflight", "publish", "site-downloads"]);
-  for (const name of ["checks", "checks-macos", "build", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-update-smoke", "intel-build", "intel-sign-package", "intel-appcast-deltas", "intel-launch", "linux", "linux-arm64", "linux-arm64-flatpak", "linux-arm64-sign", "linux-sign", "linux-rpm-sign", "windows", "windows-sign"]) {
+  for (const name of ["checks", "checks-macos", "build", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-smoke-rn", "gpui-update-smoke", "intel-build", "intel-sign-package", "intel-appcast-deltas", "intel-launch", "linux", "linux-arm64", "linux-arm64-flatpak", "linux-arm64-sign", "linux-sign", "linux-rpm-sign", "windows", "windows-sign"]) {
     assert.equal(results[name], "skipped", name);
   }
   const nightly = simulate({ ...promotedInputs, version: "0.2.52-nightly.4" }, promotedOutputs);
@@ -317,7 +318,7 @@ test("site downloads follow the primary publication even if Intel later fails", 
 test("without from_run every build, sign and smoke job runs and publish waits for them", () => {
   const plain = { promoted: "false", source_run_id: "", tag_sha: HEAD };
   const results = simulate({ ...promotedInputs, from_run: "" }, plain);
-  for (const name of ["checks", "checks-macos", "build", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-update-smoke", "intel-build", "intel-sign-package", "intel-appcast-deltas", "intel-launch", "linux", "linux-arm64-flatpak", "linux-sign", "windows", "windows-sign", "publish", "arch", "aur"]) {
+  for (const name of ["checks", "checks-macos", "build", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-smoke-rn", "gpui-update-smoke", "intel-build", "intel-sign-package", "intel-appcast-deltas", "intel-launch", "linux", "linux-arm64-flatpak", "linux-sign", "windows", "windows-sign", "publish", "arch", "aur"]) {
     assert.equal(results[name], "success", name);
   }
   const dry = simulate({ ...promotedInputs, from_run: "", dry_run: true }, plain);
@@ -393,6 +394,18 @@ test("the tag step tags a promoted commit the shallow checkout lacks", (t) => {
   const result = spawnSync("bash", ["-c", tag.run], { cwd: clone, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG, VERSION: "0.2.52", TAG_SHA: built } });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(git(origin, "rev-parse", "v0.2.52^{commit}"), built);
+});
+
+test("the tag step pushes again when GitHub rejects the tag, and gives up after four tries", (t) => {
+  const dir = testFolder("promote-tag-retry-");
+  const tag = jobs.publish.steps.find((step) => step.name === "Tag");
+  for (const [failures, status, tries] of [[0, 0, 1], [1, 0, 2], [3, 0, 4], [4, 1, 4]]) {
+    const log = join(dir, `pushes-${failures}`);
+    const stub = `sleep() { :; }\ngit() { [ "$1" = push ] || return 0; echo push >> "$LOG"; [ "$(wc -l < "$LOG")" -gt "$FAILURES" ]; }\n`;
+    const result = spawnSync("bash", ["-c", stub + tag.run], { encoding: "utf8", env: { ...process.env, LOG: log, FAILURES: String(failures), VERSION: "0.2.52", TAG_SHA: "a".repeat(40) } });
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(readFileSync(log, "utf8").split("\n").length - 1, tries);
+  }
 });
 
 test("non-owner actors and reruns skip preflight and every downstream release job", () => {
