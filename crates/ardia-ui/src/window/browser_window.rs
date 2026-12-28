@@ -1829,8 +1829,11 @@ impl BrowserWindowView {
                     self.resize_sidebar(width, window, cx);
                     self.spring_edge_back(width, window, cx);
                     cx.notify();
+                } else {
+                    self.let_go_of_edge(cx);
                 }
             }
+            Msg::SidebarEdgeHeld(width) => self.hold_edge(width, cx),
             Msg::SplitDrag {
                 split,
                 handle,
@@ -5403,6 +5406,7 @@ impl BrowserWindowView {
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
         let menu_bar_shown = self.menu_bar_shown(window, page_full);
+        self.settle_edge_spring(window, now, cx);
         let mut layout = self.compute_layout(window, now, menu_bar_shown);
         layout.collapse_empty_header(self, private);
         let (removed, kept_by_menu_bar) =
@@ -5620,7 +5624,7 @@ impl BrowserWindowView {
             || panel_motion.moving
             || share_moving
             || toolbar_moving
-            || edge_springing
+            || edge_springing && self.edge_spring.is_some_and(|spring| spring.moving())
         {
             if dock_moving {
                 window.hold_interactive_motion();

@@ -2,6 +2,7 @@ use ardia_theme::layout::{SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH};
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
 
 use super::support::{Browser, FRAME, SteppedClock};
+use crate::sidebar::resize::{rubber_band, unstretch};
 
 fn width(browser: &Browser, cx: &mut TestAppContext) -> f32 {
     f32::from(browser.drawn(cx, "sidebar").size.width)
@@ -110,10 +111,13 @@ fn a_second_grab_catches_the_edge_where_it_is(cx: &mut TestAppContext) {
                 (width(&browser, cx) - caught).abs() < 0.5,
                 "{side}, frame {frames}: the press holds the edge"
             );
-            let to = drag(&browser, cx, from, -by.signum());
+            let to = drag(&browser, cx, from, by.signum() * 20.0);
+            let pulled = unstretch(caught, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH) - 20.0;
+            let expected = rubber_band(pulled, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+            let dragged = width(&browser, cx);
             assert!(
-                (width(&browser, cx) - caught).abs() < 1.5,
-                "{side}, frame {frames}: the drag goes on from {caught}"
+                (dragged - expected).abs() < 0.5,
+                "{side}, frame {frames}: a drag from {caught} went to {dragged}, not {expected}"
             );
             release(&browser, cx, to);
         }
@@ -158,4 +162,59 @@ fn a_width_set_while_the_edge_springs_back_shows_at_once(cx: &mut TestAppContext
     );
     browser.redraw(cx);
     assert_eq!(width(&browser, cx), 240.0);
+    browser.patch(
+        cx,
+        ardia_state::settings::SettingsPatch::new()
+            .set("sidebarWidth", f64::from(SIDEBAR_MIN_WIDTH)),
+    );
+    browser.redraw(cx);
+    assert_eq!(
+        width(&browser, cx),
+        SIDEBAR_MIN_WIDTH,
+        "going back to the limit doesn't bring the spring back"
+    );
+}
+
+#[gpui::test]
+fn a_click_on_the_springing_edge_saves_nothing_and_lets_it_go_on(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for (side, by) in [("left", -120.0), ("right", 120.0)] {
+        for frames in 1..=14 {
+            let browser = Browser::open(cx);
+            browser.settle_rows(cx);
+            put_on(&browser, cx, side);
+            let from = press(&browser, cx);
+            let to = drag(&browser, cx, from, by);
+            release(&browser, cx, to);
+            for _ in 0..frames {
+                step(&browser, cx);
+            }
+            let at = press(&browser, cx);
+            release(&browser, cx, at);
+            assert_eq!(saved(&browser), SIDEBAR_MIN_WIDTH, "{side}, frame {frames}");
+            for _ in 0..60 {
+                step(&browser, cx);
+            }
+            assert_eq!(
+                width(&browser, cx),
+                SIDEBAR_MIN_WIDTH,
+                "{side}, frame {frames}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn turning_on_reduce_motion_ends_the_spring(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    browser.settle_rows(cx);
+    let from = press(&browser, cx);
+    let to = drag(&browser, cx, from, -120.0);
+    release(&browser, cx, to);
+    step(&browser, cx);
+    assert!(width(&browser, cx) < SIDEBAR_MIN_WIDTH - 1.0);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    browser.redraw(cx);
+    assert_eq!(width(&browser, cx), SIDEBAR_MIN_WIDTH);
 }

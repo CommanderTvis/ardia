@@ -49,6 +49,7 @@ pub struct EdgeSpring {
     start: Instant,
     lasts: Duration,
     curve: SpringCurve,
+    held: bool,
 }
 
 impl EdgeSpring {
@@ -66,12 +67,36 @@ impl EdgeSpring {
                 curve.settling_time(f64::from(SETTLED_WITHIN / stretch)),
             ),
             curve,
+            held: false,
         })
     }
 
+    pub fn hold(&mut self, at: f32) {
+        self.from = at;
+        self.held = true;
+    }
+
+    pub fn let_go(self, now: Instant) -> Option<Self> {
+        if self.held {
+            Self::back(self.from, self.to, now)
+        } else {
+            Some(self)
+        }
+    }
+
+    pub fn moving(&self) -> bool {
+        !self.held
+    }
+
     pub fn width(&self, saved: f32, now: Instant) -> Option<f32> {
+        if (saved - self.to).abs() >= 0.5 {
+            return None;
+        }
+        if self.held {
+            return Some(self.from);
+        }
         let elapsed = now.saturating_duration_since(self.start);
-        if elapsed >= self.lasts || (saved - self.to).abs() >= 0.5 {
+        if elapsed >= self.lasts {
             return None;
         }
         let moved = self.curve.value(elapsed.as_secs_f64(), 0.0) as f32;
@@ -158,7 +183,7 @@ pub fn resize_handle(emit: &Emit, spec: HandleSpec) -> AnyElement {
                 let pulled =
                     unstretch(sidebar_width, ardia_theme::layout::SIDEBAR_MIN_WIDTH, limit);
                 from_edge -= pulled - sidebar_width;
-                down_emit.send(Msg::SidebarWidth(pulled), window, cx);
+                down_emit.send(Msg::SidebarEdgeHeld(sidebar_width), window, cx);
             }
             GRABS.with(|g| g.borrow_mut().insert(down_key.clone(), Grab { from_edge }));
         })
