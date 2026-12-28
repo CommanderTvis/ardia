@@ -2241,8 +2241,8 @@ mod tests {
         let routed = suggest_from("example.com/al", vec![route, team], mark());
         assert_eq!(routed.completion, "pine/");
 
-        let mut marks = mark();
-        marks.insert(0, saved("https://example.com/alpha#top", "Top", None));
+        let anchored = saved("https://example.com/alpha#top", "Top", None);
+        let marks = [anchored].into_iter().chain(mark()).collect();
         let routed = suggest_from("example.com/al", vec![route, team], marks);
         assert_eq!(routed.completion, "pine/");
 
