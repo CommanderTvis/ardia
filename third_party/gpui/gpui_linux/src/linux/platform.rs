@@ -68,22 +68,28 @@ const FILE_PICKER_STOPPED: &str =
 async fn unless_the_portal_stops<T>(
     request: impl Future<Output = Result<T, ashpd::Error>>,
 ) -> Result<T> {
-    let stops = async {
-        if let Err(problem) = portal_stopped().await {
+    let watch = async {
+        let stops = portal_stops().await.inspect_err(|problem| {
             log::warn!("can't tell when the file dialog's service stops: {problem}");
-            std::future::pending::<()>().await;
+        });
+        async move {
+            match stops {
+                Ok(stops) => stops.await,
+                Err(_) => std::future::pending().await,
+            }
         }
     };
-    unless(request, stops).await
+    ask_once_watched(watch, request).await
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
-async fn unless<T>(
+async fn ask_once_watched<T>(
+    watch: impl Future<Output = impl Future<Output = ()>>,
     request: impl Future<Output = Result<T, ashpd::Error>>,
-    stops: impl Future<Output = ()>,
 ) -> Result<T> {
     use futures::future::{Either, select};
 
+    let stops = watch.await;
     match select(std::pin::pin!(request), std::pin::pin!(stops)).await {
         Either::Left((answer, _)) => answer.map_err(file_picker_problem),
         Either::Right(_) => Err(anyhow!(FILE_PICKER_STOPPED)),
@@ -91,7 +97,7 @@ async fn unless<T>(
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
-async fn portal_stopped() -> ashpd::zbus::Result<()> {
+async fn portal_stops() -> ashpd::zbus::Result<impl Future<Output = ()>> {
     use futures::StreamExt as _;
 
     let bus = ashpd::zbus::Connection::session().await?;
@@ -99,8 +105,9 @@ async fn portal_stopped() -> ashpd::zbus::Result<()> {
         .await?
         .receive_name_owner_changed_with_args(&[(0, "org.freedesktop.portal.Desktop"), (2, "")])
         .await?;
-    leaves.next().await;
-    Ok(())
+    Ok(async move {
+        leaves.next().await;
+    })
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -2235,9 +2242,9 @@ mod tests {
         let (answer, answered) = oneshot::channel::<u8>();
         let (stop, stopped) = oneshot::channel::<()>();
         let asked = |answered: oneshot::Receiver<u8>, stopped: oneshot::Receiver<()>| {
-            Box::pin(unless(
+            Box::pin(ask_once_watched(
+                std::future::ready(stopped.map(|_| ())),
                 answered.map(|answer| Ok(answer.unwrap())),
-                stopped.map(|_| ()),
             ))
         };
         let mut dialog = asked(answered, stopped);
@@ -2253,6 +2260,28 @@ mod tests {
         stop.send(()).unwrap();
         let problem = dialog.now_or_never().unwrap().unwrap_err();
         assert_eq!(problem.to_string(), FILE_PICKER_STOPPED);
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_file_dialog_is_asked_for_only_once_its_service_is_watched() {
+        use futures::{FutureExt as _, channel::oneshot};
+
+        let (watch, watching) = oneshot::channel::<std::future::Ready<()>>();
+        let asked = std::cell::Cell::new(false);
+        let mut dialog = Box::pin(ask_once_watched(
+            watching.map(|stops| stops.unwrap()),
+            async {
+                asked.set(true);
+                std::future::pending::<Result<(), ashpd::Error>>().await
+            },
+        ));
+        assert!(dialog.as_mut().now_or_never().is_none());
+        assert!(!asked.get(), "a service that stops now would go unseen");
+        watch.send(std::future::ready(())).unwrap();
+        let problem = dialog.now_or_never().unwrap().unwrap_err();
+        assert_eq!(problem.to_string(), FILE_PICKER_STOPPED);
+        assert!(asked.get());
     }
 
     #[cfg(any(feature = "wayland", feature = "x11"))]
