@@ -1,3 +1,4 @@
+import gzip
 import os
 import pathlib
 import shutil
@@ -6,7 +7,9 @@ import tarfile
 import zlib
 
 MAC_METADATA = b"\x00\x05\x16\x07"
-PROBLEMS = (tarfile.TarError, zlib.error, EOFError, OSError, ValueError, RecursionError)
+LONGEST_PATH = 4096
+LARGEST_ENTRY = 8 << 20
+PROBLEMS = (tarfile.TarError, zlib.error, EOFError, OSError, ValueError)
 
 
 class Refused(tarfile.TarError):
@@ -23,24 +26,42 @@ class Room:
         if self.left < 0:
             raise Refused(f"the artifacts of one run unpack to more than {self.megabytes} MB")
 
-
-    def count(self, members):
-        known = {}
-        for member in members:
-            *folders, last = [part for part in member.name.split("/") if part not in ("", ".")] or ["."]
-            inside, new = known, 1
-            for folder in folders:
-                new += folder not in inside
-                inside = inside.setdefault(folder, {})
-            inside.setdefault(last, {})
-            self.files_left -= new
+    def checked(self, member, into):
+        member = checked(member, into)
+        path = os.path.join(into, member.name)
+        while not os.path.lexists(path):
+            self.files_left -= 1
             if self.files_left < 0:
                 raise Refused(f"the artifacts of one run hold more than {self.files} files and folders")
-            yield member
+            path = os.path.dirname(path)
+        return member
+
+
+class Unzipped(gzip.GzipFile):
+    entries_left = 0
+    entry_left = None
+
+    def read(self, size=-1):
+        if self.entry_left is not None:
+            if not 0 <= size <= min(self.entries_left, self.entry_left):
+                raise Refused("its list of files is too large")
+            self.entries_left -= size
+            self.entry_left -= size
+        return super().read(size)
 
 
 class Archive(tarfile.TarFile):
     room = None
+
+    def next(self):
+        self.fileobj.entry_left = LARGEST_ENTRY
+        try:
+            member = super().next()
+        finally:
+            self.fileobj.entry_left = None
+        if self.pax_headers:
+            raise Refused("it sets something for every entry, which tar never does")
+        return member
 
     def makefile(self, tarinfo, targetpath):
         self.room.take(tarinfo.size)
@@ -48,6 +69,8 @@ class Archive(tarfile.TarFile):
 
 
 def checked(member, into):
+    if len(member.name) > LONGEST_PATH:
+        raise Refused(f"a path in it is longer than {LONGEST_PATH} characters")
     if member.size < 0:
         raise Refused(f"{member.name!r} has a negative size")
     pieces = member.sparse or ()
@@ -93,9 +116,11 @@ def unpack(packed, name, room):
     remove(opened)
     opened.mkdir()
     try:
-        with Archive.open(packed, "r:gz") as archive:
-            archive.room = room
-            archive.extractall(opened, room.count(archive), filter=checked)
+        with Unzipped(packed) as unzipped:
+            unzipped.entries_left = room.files << 10
+            with Archive(fileobj=unzipped) as archive:
+                archive.room = room
+                archive.extractall(opened, filter=room.checked)
         drop_mac_metadata(opened)
         if os.path.lexists(opened / packed.name):
             undo()

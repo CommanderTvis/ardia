@@ -68,13 +68,13 @@ function craft(dir, name, members) {
   mkdirSync(downloaded(dir, name), { recursive: true });
   const python = `import io, json, sys, tarfile
 with tarfile.open(sys.argv[1], "w:gz") as made:
-    for name, kind, value, *pax in json.load(sys.stdin):
+    for name, kind, value, *pax in json.load(open(sys.argv[2], encoding="utf-8")):
         size = pax[0].pop("negative", None) if pax else None
         member = tarfile.TarInfo(name)
         member.pax_headers = pax[0] if pax else {}
         member.type = getattr(tarfile, kind)
-        text = value.encode() if kind == "REGTYPE" else b""
-        member.linkname = "" if kind == "REGTYPE" else value
+        text = value.encode() if kind in ("REGTYPE", "XGLTYPE") else b""
+        member.linkname = "" if text else value
         member.size = len(text)
         if size:
             member.size = size
@@ -82,7 +82,9 @@ with tarfile.open(sys.argv[1], "w:gz") as made:
             made.offset += tarfile.BLOCKSIZE
         else:
             made.addfile(member, io.BytesIO(text))`;
-  execFileSync(windows ? "python" : "python3", ["-I", "-c", python, join(downloaded(dir, name), "artifact.tgz")], { input: JSON.stringify(members) });
+  const list = join(dir, "members.json");
+  writeFileSync(list, JSON.stringify(members));
+  execFileSync(windows ? "python" : "python3", ["-I", "-c", python, join(downloaded(dir, name), "artifact.tgz"), list], { timeout: STUCK });
 }
 
 test("the unpack step runs the workflow's own script before the command, only when something was downloaded", () => {
@@ -287,6 +289,13 @@ test("folders that an archive only implies count too, each of them once", real, 
   assert.match(said, /::error::couldn't unpack 31\/agent-check-1: the artifacts of one run hold more than 3 files and folders/);
   assert.deepEqual(readdirSync(downloaded(dir, "31/agent-check-1")), ["artifact.tgz"]);
   assert.deepEqual(readdirSync(join(downloaded(dir, "31/agent-check-2"), "a")).toSorted(), ["one", "two"]);
+  const exact = runner(t);
+  craft(exact, "31/agent-check-3", [[".", "DIRTYPE", ""], ["./a", "DIRTYPE", ""], ...empty("./a/b.txt")]);
+  craft(exact, "31/agent-check-4", [...empty("c/d"), ["c", "DIRTYPE", ""], ...empty("c/d")]);
+  craft(exact, "31/agent-check-5", empty("e\\f"));
+  const kept = run(exact, { files: "5" });
+  assert.equal(kept.status, windows ? 1 : 0, kept.said);
+  assert.equal(kept.said.includes("::error::couldn't unpack 31/agent-check-5"), windows, "only Windows makes a folder of it");
 });
 
 test("when the files can't be moved into place, the archive is still where it was and the next one has its room", real, (t) => {
@@ -333,6 +342,37 @@ test("names no file can have fail the step, and what was unpacked before them is
   }
   assert.deepEqual(readdirSync(downloaded(dir, "32")).toSorted(), ["agent-check-deep", "agent-check-link"]);
   assert.ok(existsSync(join(downloaded(dir, "33/agent-check-good"), "first")));
+});
+
+test("an archive whose list of files would fill the memory is refused before it is read", real, (t) => {
+  const dir = runner(t);
+  const first = ["first", "REGTYPE", "x"];
+  craft(dir, "35/agent-check-long", [first, ["file", "REGTYPE", "", { path: "x".repeat(9 << 20) }]]);
+  craft(dir, "35/agent-check-many", [first, ...["a", "b"].map((name) => [name, "REGTYPE", "", { comment: "x".repeat(60_000) }])]);
+  craft(dir, "35/agent-check-negative", [["header", "XHDTYPE", "", { negative: -512 }]]);
+  craft(dir, "36/agent-check-good", [first]);
+  const { status, said } = run(dir, { files: "100" });
+  const roomy = runner(t);
+  craft(roomy, "35/agent-check-long", [first, ["file", "REGTYPE", "", { path: "x".repeat(9 << 20) }]]);
+  assert.match(run(roomy).said, /its list of files is too large/, "one entry has its own limit");
+  assert.equal(status, 1, said);
+  for (const name of ["long", "many", "negative"]) {
+    assert.ok(said.includes(`::error::couldn't unpack 35/agent-check-${name}: `), said);
+    assert.deepEqual(readdirSync(downloaded(dir, `35/agent-check-${name}`)), ["artifact.tgz"]);
+  }
+  for (const name of ["long", "many"]) assert.ok(said.includes(`35/agent-check-${name}: its list of files is too large`), said);
+  assert.ok(existsSync(join(downloaded(dir, "36/agent-check-good"), "first")));
+});
+
+test("a path no system can hold, and settings for every entry, are refused", real, (t) => {
+  const dir = runner(t);
+  craft(dir, "37/agent-check-deep", [[`${"d/".repeat(2048)}f`, "REGTYPE", ""]]);
+  craft(dir, "37/agent-check-global", [["ignored", "XGLTYPE", "19 comment=a value\n"], ["file", "REGTYPE", "x"]]);
+  const { status, said } = run(dir);
+  assert.equal(status, 1, said);
+  assert.match(said, /37\/agent-check-deep: a path in it is longer than 4096 characters/);
+  assert.match(said, /37\/agent-check-global: it sets something for every entry/);
+  for (const name of ["deep", "global"]) assert.deepEqual(readdirSync(downloaded(dir, `37/agent-check-${name}`)), ["artifact.tgz"]);
 });
 
 test("an unexpected error still removes what was unpacked", real, (t) => {
