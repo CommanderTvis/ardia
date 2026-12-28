@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { endSoon } from "../lib/end-soon.mjs";
 import { BUILT_BROWSER, CONTROL_PROTOCOL, PACKAGED_BROWSER, RUN_MARKER, SOCKET_NAME, XVFB_ARGS, XVFB_SCREEN, captureX11Frame, checkLayout, clickX11, encodePng, isTransientStartupTimeout, keysX11, markedEnvirons, recorderCommand, recordingSlot, resolveAppLayout, seedSession, startRecorder, statusReady, tryConnectUnix, unpackPackage, watchProcessFamily, xDisplayOf } from "./smoke-gpui.mjs";
 
 const USAGE = `usage: node scripts/linux/reauth-check.mjs (--app DIR | --package FILE) --out DIR [--no-sandbox] [--record] [--allow-lost-answer]
@@ -257,7 +258,7 @@ export async function runCheck(options, env = process.env) {
   })());
   const terminated = (signal) => {
     results.push(`FAIL  stopped by ${signal}`);
-    finish().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
+    finish().finally(() => endSoon(signal === "SIGINT" ? 130 : 143));
   };
   process.once("SIGTERM", terminated);
   process.once("SIGINT", terminated);
@@ -478,17 +479,19 @@ export async function runCheck(options, env = process.env) {
   }
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+async function main() {
   let options;
   try {
     options = parseArgs(process.argv.slice(2));
   } catch (error) {
     const help = process.argv.includes("--help") || process.argv.includes("-h");
     console[help ? "log" : "error"](help ? USAGE : `reauth-check.mjs: ${error.message}\n\n${USAGE}`);
-    process.exit(help ? 0 : 64);
+    process.exitCode = help ? 0 : 64;
+    return;
   }
   await runCheck(options).catch((error) => {
-    console.error(`reauth-check.mjs: ${error.message}`);
-    process.exit(1);
+    if (endSoon(1)) console.error(`reauth-check.mjs: ${error.message}`);
   });
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await main();

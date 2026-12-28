@@ -13,6 +13,7 @@ import { deflateSync } from "node:zlib";
 import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFeatureChecks } from "../verify-packaged-features.mjs";
 import { blockerSeedProblems } from "../ubo/seed.mjs";
 import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
+import { endSoon } from "../lib/end-soon.mjs";
 import { checkLaunchWork, skipReason } from "./launch-work.mjs";
 import { browserProcess, noBrowserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
 import { mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
@@ -2503,7 +2504,7 @@ export async function runSmoke(options) {
     if (interrupted) return;
     interrupted = true;
     results.push(`FAIL  interrupted by ${signal}`);
-    teardown().finally(() => process.exit(128 + osConstants.signals[signal]));
+    teardown().finally(() => endSoon(128 + osConstants.signals[signal]));
   };
   const trackFamily = (watched) => {
     family = watched;
@@ -2987,7 +2988,8 @@ async function main() {
     options = parseArgs(process.argv.slice(2));
   } catch (error) {
     console.error(`smoke-gpui.mjs: ${error.message}\n\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) {
     console.log(USAGE);
@@ -2996,8 +2998,7 @@ async function main() {
   try {
     await runSmoke({ ...options, launchWork: true });
   } catch (error) {
-    console.error(`smoke-gpui.mjs: ${error.message}`);
-    process.exit(1);
+    if (endSoon(1)) console.error(`smoke-gpui.mjs: ${error.message}`);
   }
 }
 
