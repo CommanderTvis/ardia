@@ -64,7 +64,7 @@
 #include "url/gurl.h"
 
 namespace content {
-bool ArdiaControlMediaPlayer(WebContents* contents,
+void ArdiaControlMediaPlayer(WebContents* contents,
                              const MediaPlayerId& id,
                              std::optional<double> volume,
                              std::optional<double> rate);
@@ -754,11 +754,14 @@ bool ControlHeardPlayer(content::WebContents* contents,
   if (!player) {
     return false;
   }
-  return plan.operation == desktop_media::DesktopMediaCommandOp::kVolume
-             ? content::ArdiaControlMediaPlayer(contents, *player, plan.seconds,
-                                                std::nullopt)
-             : content::ArdiaControlMediaPlayer(contents, *player, std::nullopt,
-                                                plan.seconds);
+  if (plan.operation == desktop_media::DesktopMediaCommandOp::kVolume) {
+    content::ArdiaControlMediaPlayer(contents, *player, plan.seconds,
+                                     std::nullopt);
+  } else {
+    content::ArdiaControlMediaPlayer(contents, *player, std::nullopt,
+                                     plan.seconds);
+  }
+  return true;
 }
 
 bool TryHandleDesktopMediaCommand(content::WebContents* contents,

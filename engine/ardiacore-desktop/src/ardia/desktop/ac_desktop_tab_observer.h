@@ -123,7 +123,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   void set_frozen(bool frozen) { frozen_ = frozen; }
   bool media_session_active() const { return media_session_sample_.active; }
   std::optional<content::MediaPlayerId> heard_player() const {
-    return player_volumes_.HeardPlayer();
+    return heard_player_;
   }
   bool media_session_playing() const {
     return media_session_sample_.active && media_session_sample_.playing;
@@ -292,6 +292,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   desktop_media::DesktopMediaSessionSample media_session_sample_;
   std::optional<media_session::MediaPosition> media_position_;
   desktop_media::DesktopPlayerVolumes<content::MediaPlayerId> player_volumes_;
+  std::optional<content::MediaPlayerId> heard_player_;
   base::OneShotTimer volume_timer_;
   std::optional<desktop_media::DesktopNowPlaying> last_now_playing_;
   std::string last_visible_url_;

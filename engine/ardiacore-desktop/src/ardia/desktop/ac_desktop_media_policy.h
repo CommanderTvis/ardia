@@ -232,8 +232,9 @@ class DesktopPlayerVolumes {
   auto FindHeard() const {
     auto heard = players_.end();
     for (auto it = players_.begin(); it != players_.end(); ++it) {
-      if (it->second.started && it->second.has_audio &&
-          (heard == players_.end() || Rank(it->second) > Rank(heard->second))) {
+      const Player& player = it->second;
+      if (player.volume && player.started && player.has_audio &&
+          (heard == players_.end() || Rank(player) > Rank(heard->second))) {
         heard = it;
       }
     }

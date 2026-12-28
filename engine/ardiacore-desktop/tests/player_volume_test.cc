@@ -21,7 +21,7 @@ struct Player {
 const Player* Latest(const std::map<int, Player>& players, auto accepts) {
   const Player* latest = nullptr;
   for (const auto& [id, player] : players) {
-    if (player.started && player.has_audio && accepts(player) && (!latest || player.order > latest->order)) latest = &player;
+    if (player.volume && player.started && player.has_audio && accepts(player) && (!latest || player.order > latest->order)) latest = &player;
   }
   return latest;
 }
@@ -72,7 +72,7 @@ void Walk(size_t order, size_t length) {
         players.erase(id);
         break;
     }
-    const Player* expected = Latest(players, [](const Player& player) { return player.playing && player.volume.value_or(0) > 0; });
+    const Player* expected = Latest(players, [](const Player& player) { return player.playing && *player.volume > 0; });
     if (!expected) expected = Latest(players, [](const Player& player) { return player.playing; });
     if (!expected) expected = Latest(players, [](const Player&) { return true; });
     assert(volumes.Heard() == (expected ? expected->volume : std::nullopt));
@@ -111,6 +111,8 @@ int main() {
   pair.Stop(1);
   pair.Stop(2);
   pair.Note(2, 0.5);
+  assert(pair.HeardPlayer() == 1);
+  pair.Start(3, true);
   assert(pair.HeardPlayer() == 1);
 
   media::DesktopMediaSessionSample sample;

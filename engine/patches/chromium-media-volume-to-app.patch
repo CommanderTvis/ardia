@@ -30,20 +30,20 @@ ArdiaControlMediaPlayer, also of one that isn't in the page. A script in the pag
      OnMediaMetadataChanged(bool has_audio,
                             bool has_video,
                             media::MediaContentType media_content_type) {
-@@ -705,6 +717,25 @@
+@@ -705,6 +717,24 @@
  mojo::AssociatedRemote<media::mojom::MediaPlayer>&
  MediaWebContentsObserver::GetMediaPlayerRemote(const MediaPlayerId& player_id) {
    return media_player_remotes_.at(player_id);
 +}
 +
-+bool ArdiaControlMediaPlayer(WebContents* contents,
++void ArdiaControlMediaPlayer(WebContents* contents,
 +                             const MediaPlayerId& id,
 +                             std::optional<double> volume,
 +                             std::optional<double> rate) {
 +  MediaWebContentsObserver* observer =
 +      static_cast<WebContentsImpl*>(contents)->media_web_contents_observer();
 +  if (!observer || !observer->IsMediaPlayerRemoteAvailable(id)) {
-+    return false;
++    return;
 +  }
 +  auto& player = observer->GetMediaPlayerRemote(id);
 +  if (volume) {
@@ -52,7 +52,6 @@ ArdiaControlMediaPlayer, also of one that isn't in the page. A script in the pag
 +  if (rate) {
 +    player->ArdiaSetPlaybackRate(*rate);
 +  }
-+  return true;
  }
  
  void MediaWebContentsObserver::OnMediaPlayerObserverDisconnected(
@@ -161,3 +160,14 @@ ArdiaControlMediaPlayer, also of one that isn't in the page. A script in the pag
    void SetVolumeMultiplier(double multiplier) override;
    void SetPersistentState(bool persistent) override {}
    void SetPowerExperimentState(bool enabled) override;
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.h
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.h
+@@ -190,6 +190,8 @@
+   void RequestEnterPictureInPicture(
+       const std::optional<gfx::Size>& min_size) override {}
+   void RequestMute(bool mute) override {}
++  void ArdiaSetVolume(double volume) override {}
++  void ArdiaSetPlaybackRate(double rate) override {}
+   void SetVolumeMultiplier(double multiplier) override;
+   void SetPersistentState(bool persistent) override {}
+   void SetPowerExperimentState(bool enabled) override {}

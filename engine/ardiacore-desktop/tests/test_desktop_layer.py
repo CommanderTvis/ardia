@@ -3988,12 +3988,10 @@ MediaSession* MediaSession::GetIfExists(WebContents* tab) { return tab->session;
 struct Told { int player; std::optional<double> volume, rate; };
 std::vector<Told> told;
 std::optional<int> heard;
-bool alive = true;
 namespace content {
 using MediaPlayerId = int;
-bool ArdiaControlMediaPlayer(WebContents*, const MediaPlayerId& id, std::optional<double> volume, std::optional<double> rate) {
-  if (alive) told.push_back({id, volume, rate});
-  return alive;
+void ArdiaControlMediaPlayer(WebContents*, const MediaPlayerId& id, std::optional<double> volume, std::optional<double> rate) {
+  told.push_back({id, volume, rate});
 }
 }
 
@@ -4204,13 +4202,9 @@ void ControlOnlyThePlayerYouHear() {
     run({"rate", 17});
     assert(told.size() == 4 && child.calls == 0 && tab.main.calls == 0);
   }
-  alive = false;
-  run({"volume", 0.25});
-  assert(told.size() == 4 && child.calls + tab.main.calls == 2);
   heard.reset();
-  alive = true;
   run({"volume", 0.25});
-  assert(told.size() == 4 && child.calls + tab.main.calls == 4 && session.operations == 0);
+  assert(told.size() == 4 && child.calls + tab.main.calls == 2 && session.operations == 0);
 }
 
 int main(int argc, char** argv) {
@@ -4353,10 +4347,13 @@ class MediaPolicyTests(unittest.TestCase):
         volume = body('void HTMLMediaElement::ArdiaSetVolume(')
         self.assertLess(volume.index('setVolume(volume, IGNORE_EXCEPTION);'), volume.index('if (volume > 0 && muted()) {\n    setMuted(false);'))
         self.assertIn('setPlaybackRate(rate, IGNORE_EXCEPTION);', body('void HTMLMediaElement::ArdiaSetPlaybackRate('))
-        control = body('bool ArdiaControlMediaPlayer(')
+        control = body('void ArdiaControlMediaPlayer(')
         self.assertLess(control.index('IsMediaPlayerRemoteAvailable(id)'), control.index('GetMediaPlayerRemote(id)'))
         self.assertIn('player->ArdiaSetVolume(*volume);', control)
         self.assertIn('player->ArdiaSetPlaybackRate(*rate);', control)
+        web_audio = patch.split('+++ b/third_party/blink/renderer/modules/webaudio/audio_context.h', 1)[1]
+        for method in ('ArdiaSetVolume(double volume)', 'ArdiaSetPlaybackRate(double rate)'):
+            self.assertIn(f'void {method} override {{}}', web_audio)
 
     def test_every_change_of_a_players_volume_reaches_the_app(self):
         name = 'chromium-media-volume-to-app.patch'

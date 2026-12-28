@@ -2425,9 +2425,8 @@ WebContents* pip_handler = nullptr;
 WebContents* pip_source = nullptr;
 int requested_player = -1;
 std::string controlled_player;
-bool ArdiaControlMediaPlayer(WebContents*, const MediaPlayerId& id, std::optional<double> volume, std::optional<double> rate) {
+void ArdiaControlMediaPlayer(WebContents*, const MediaPlayerId& id, std::optional<double> volume, std::optional<double> rate) {
   controlled_player = std::to_string(id.player_id) + (volume ? " volume " + std::to_string(*volume) : "") + (rate ? " rate " + std::to_string(*rate) : "");
-  return true;
 }
 bool ArdiaMainFrameHandlesEnterPictureInPicture(WebContents* tab) { return tab == pip_handler; }
 std::vector<ArdiaLinuxPictureInPictureCandidate> ArdiaLinuxPictureInPictureCandidates(WebContents* tab) {
@@ -4462,8 +4461,10 @@ void TestThePagesVolumeReachesTheApp() {
 
   observer->MediaStartedPlaying({true, true}, advert);
   content::g_ardia_media_volume(wc.get(), advert, 0.25);
+  assert(volume() == "0" && tab->heard_player()->frame_routing_id == song.frame_routing_id);
   assert(fire() && sent.size() == 6 && volume() == "0.25");
   observer->MediaDestroyed(advert);
+  assert(volume() == "0.25" && tab->heard_player()->frame_routing_id == advert.frame_routing_id);
   assert(fire() && sent.size() == 7 && volume() == "0");
   assert(tab->heard_player()->frame_routing_id == song.frame_routing_id);
 
