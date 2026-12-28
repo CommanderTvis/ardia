@@ -336,17 +336,18 @@ function parseArgs(argv) {
   return options;
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+async function main() {
   let options;
   try {
     options = parseArgs(process.argv.slice(2));
   } catch (error) {
     console.error(`error: ${error.message}\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) {
     console.log(USAGE);
-    process.exit(0);
+    return;
   }
   const started = Date.now();
   const { results, ok } = await preflight(options);
@@ -359,7 +360,10 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   if (!ok) {
     console.error(`preflight: ${options.version} can't be released (${options.mode}, ${seconds} s)`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   console.log(`preflight: ${options.version} is clear (${options.mode}, ${seconds} s)`);
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await main();
