@@ -150,8 +150,8 @@ fn only_supported_document_names_are_importable() {
     ] {
         assert!(!importable(name), "{name}");
     }
-    assert_eq!(target_name(WEBUI_SESSION), SESSION);
-    assert_eq!(target_name("onboarding.json"), "onboarding.json");
+    assert_eq!(LINUX.target_name(WEBUI_SESSION), SESSION);
+    assert_eq!(LINUX.target_name("onboarding.json"), "onboarding.json");
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn a_crash_or_failure_at_any_step_loses_nothing_and_the_next_start_finishes_the_
                 Err(std::io::Error::other("the disk filled"))
             };
             let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                import_with(engine.path(), data.path(), 21, &hook)
+                import_with(&LINUX, engine.path(), data.path(), 21, &hook)
             }));
             let case = format!("step {step}, crash {crashes}");
             match stopped {
@@ -501,7 +501,7 @@ fn a_retry_that_cant_stage_after_documents_moved_stops_the_start_until_it_finish
         Ok(())
     };
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        import_with(engine.path(), data.path(), 31, &crash)
+        import_with(&LINUX, engine.path(), data.path(), 31, &crash)
     }));
     assert!(crashed.is_err());
     assert!(data.path().join(MOVING_FILE).is_file());
@@ -610,4 +610,112 @@ fn only_a_valid_import_marker_counts_as_adopted_on_the_next_start() {
         crate::adopt::decide(data.path(), true),
         crate::adopt::Prepared::Needed(_)
     ));
+}
+
+fn windows_profile() -> (tempfile::TempDir, String) {
+    let earlier = tempfile::tempdir().unwrap();
+    let current = session(Some(11));
+    for (name, body) in [
+        ("session.json", current.as_str()),
+        ("bookmarks-cache.json", r#"{"trees":{}}"#),
+        ("sync.json", r#"{"device":"d"}"#),
+        ("window-placement.txt", "0 0 1024 720 0"),
+        ("linux-session.json", "{}"),
+        ("rnw-migration.json", "{}"),
+        ("Sync/sync-key-x64.dpapi", "sealed key"),
+        ("Sync/notes.txt", "not a key"),
+        ("Secrets/account-x61.dpapi", "sealed account"),
+    ] {
+        let path = earlier.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    (earlier, current)
+}
+
+const FROM_WINDOWS: [&str; 5] = [
+    "session.json",
+    "bookmarks-cache.json",
+    "sync.json",
+    "Sync/sync-key-x64.dpapi",
+    "Secrets/account-x61.dpapi",
+];
+
+#[test]
+fn the_earlier_windows_app_gives_its_documents_and_sealed_keys() {
+    let (earlier, current) = windows_profile();
+    let before = snapshot(earlier.path());
+    let data = tempfile::tempdir().unwrap();
+    std::fs::create_dir(data.path().join("Sync")).unwrap();
+    std::fs::write(data.path().join("Sync/sync-key-x64.dpapi"), "older key").unwrap();
+    std::fs::write(data.path().join("session.json"), "older session").unwrap();
+    let done = import_with(&WINDOWS, earlier.path(), data.path(), 7, &|_| Ok(())).unwrap();
+    let Imported::Done {
+        files: 5,
+        kept_aside: Some(aside),
+    } = done
+    else {
+        panic!("{done:?}");
+    };
+    assert_eq!(read(data.path(), SESSION), current);
+    for name in &FROM_WINDOWS[1..] {
+        assert_eq!(
+            read(data.path(), name),
+            read(earlier.path(), name),
+            "{name}"
+        );
+    }
+    assert_eq!(read(&aside, "Sync/sync-key-x64.dpapi"), "older key");
+    assert_eq!(read(&aside, SESSION), "older session");
+    for left in [
+        "window-placement.txt",
+        "linux-session.json",
+        "rnw-migration.json",
+        "Sync/notes.txt",
+    ] {
+        assert!(!data.path().join(left).exists(), "{left} was carried");
+    }
+    assert!(WINDOWS.has_valid_marker(data.path()) && !LINUX.has_valid_marker(data.path()));
+    assert_eq!(
+        snapshot(earlier.path()),
+        before,
+        "the earlier folder stays as it was"
+    );
+}
+
+#[test]
+fn a_stop_at_any_step_of_the_windows_import_is_finished_by_the_next_start() {
+    let mut stops = 0;
+    for at in 1.. {
+        let (earlier, current) = windows_profile();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join("session.json"), "older session").unwrap();
+        let stop = |step| match step == at {
+            true => Err(std::io::Error::other("stopped")),
+            false => Ok(()),
+        };
+        let stopped = import_with(&WINDOWS, earlier.path(), data.path(), 7, &stop).is_err();
+        stops += usize::from(stopped);
+        let finished = import_with(&WINDOWS, earlier.path(), data.path(), 8, &|_| Ok(()));
+        assert!(finished.is_ok(), "stop {at}: {finished:?}");
+        assert_eq!(read(data.path(), SESSION), current, "stop {at}");
+        for name in &FROM_WINDOWS[1..] {
+            assert_eq!(
+                read(data.path(), name),
+                read(earlier.path(), name),
+                "stop {at}: {name}"
+            );
+        }
+        let older = [7, 8].iter().any(|stamp| {
+            let aside = data
+                .path()
+                .join(format!("Backups/{}{stamp}", WINDOWS.kept_aside));
+            std::fs::read_to_string(aside.join(SESSION)).is_ok_and(|text| text == "older session")
+        });
+        assert!(older, "stop {at}: the older session is kept aside");
+        if !stopped {
+            break;
+        }
+    }
+    assert!(stops >= 6, "only {stops} steps were stopped");
 }
