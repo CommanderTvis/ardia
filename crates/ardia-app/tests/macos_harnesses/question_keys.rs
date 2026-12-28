@@ -80,28 +80,11 @@ mod macos {
             );
             return;
         }
-        std::panic::set_hook(Box::new(|info| {
-            let text = info.to_string().replace('\n', "%0A");
-            println!("\n::error title=question_keys::{text}");
-        }));
         let main_thread = MainThreadMarker::new().expect("main thread");
         let app = NSApplication::sharedApplication(main_thread);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         let started = ardia_telemetry::test_client::start_isolated(true);
         ardia_app::question_keys::install(Weak::new());
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let record = {
-            let seen = seen.clone();
-            block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
-                let event_ref = unsafe { event.as_ref() };
-                seen.borrow_mut()
-                    .push((event_ref.windowNumber(), event_ref.keyCode()));
-                event.as_ptr()
-            })
-        };
-        let _monitor: Option<Retained<objc2::runtime::AnyObject>> = unsafe {
-            objc2::msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: 1u64 << 10, handler: &*record]
-        };
         let behind = window(main_thread);
         let question = window(main_thread);
         let allowed = NSPanel::initWithContentRect_styleMask_backing_defer(
@@ -134,13 +117,6 @@ mod macos {
             window.orderOut(None);
         }
 
-        println!(
-            "\n::notice title=question_keys_seen::behind={} question={} allowed={} seen={:?}",
-            behind.windowNumber(),
-            question.windowNumber(),
-            allowed.windowNumber(),
-            seen.borrow()
-        );
         assert!(started.client.persist_now(Duration::from_secs(60)));
         let local = started.folder().join("Telemetry").join("local");
         let warnings: Vec<Value> = std::fs::read_dir(local)
@@ -161,6 +137,6 @@ mod macos {
             (&attributes["window_kind"], &attributes["key"]),
             (&json!("other"), &json!("return"))
         );
-        println!("\n::notice title=question_keys::passed");
+        println!("a key press behind a question is warned about");
     }
 }
