@@ -2557,6 +2557,35 @@ test("a late hero load or video readiness refreshes a stable picture once after 
   }
 });
 
+test("rapid hero readiness events share a time limit and the final frame still refreshes", () => {
+  const { env, settle } = scrollingPage();
+  const hero = new env.sandbox.HTMLElement({ localName: "img" });
+  hero.getBoundingClientRect = () => ({ left: 0, right: 1280, top: 0, bottom: 400, width: 1280, height: 400 });
+  env.document.elementsFromPoint = () => [hero, env.document.body, env.document.documentElement];
+  env.sandbox.dispatchEvent(new env.sandbox.Event("resize"));
+  settle(500);
+  const captures = () => env.messages.filter((m) => m.kind === "theme" && m.data.picture).length;
+  assert.equal(captures(), 1);
+  const load = () => {
+    env.dispatchAlong([env.sandbox, env.document, hero], new env.sandbox.Event("load", { target: hero }));
+    settle(0);
+  };
+  load();
+  assert.equal(captures(), 2);
+  for (let i = 0; i < 3; i++) {
+    for (let ms = 1; ms < 250; ms++) {
+      settle(1);
+      hero.currentSrc = `https://example.test/hero-${ms}`;
+      load();
+      assert.equal(captures(), 2 + i);
+    }
+    settle(1);
+    assert.equal(captures(), 3 + i);
+  }
+  settle(2000);
+  assert.equal(captures(), 5);
+});
+
 test("the first presented video frame replaces the poster even if loadeddata preceded sampling", () => {
   for (const loadedEarly of [false, true]) {
     const page = bandPage();
@@ -2576,6 +2605,7 @@ test("the first presented video frame replaces the poster even if loadeddata pre
     assert.equal(frames.length, 1);
     const sent = page.themes().length;
     frames.shift()();
+    env.flushTimers();
     env.runFrames();
     page.settle();
     assert.equal(page.themes().length, sent + 1);

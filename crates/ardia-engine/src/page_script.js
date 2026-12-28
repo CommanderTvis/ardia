@@ -2881,14 +2881,20 @@
   addEventListener("load", scheduleTheme);
   const startedVideos = new WeakSet();
   const inTopBand = (target) => sampledBandElements.has(target) && window.scrollY === 0;
+  const PICTURE_REFRESH_GAP_MS = 250;
+  let nextPictureRefresh = 0;
   let pictureRefreshQueued = false;
   const refreshPictureAfterPaint = () => {
     if (pictureRefreshQueued) return;
     pictureRefreshQueued = true;
-    nextFrame(() => nextFrame(() => {
+    const run = () => nextFrame(() => nextFrame(() => {
       pictureRefreshQueued = false;
+      nextPictureRefresh = bandNow() + PICTURE_REFRESH_GAP_MS;
       reportTheme(true);
     }));
+    const wait = nextPictureRefresh - bandNow();
+    if (wait > 0) after(run, Math.ceil(wait));
+    else run();
   };
   const pictureReady = guard((event) => {
     const target = event.target;
