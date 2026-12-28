@@ -603,8 +603,10 @@ mod tests {
         assert_eq!(TabFace::tile(&row).tile_letter(), "G");
 
         let letters = Settings::default();
-        let mut logos = Settings::default();
-        logos.minimalism_pinned_icons = MinimalismPinnedIcons::Logos;
+        let logos = Settings {
+            minimalism_pinned_icons: MinimalismPinnedIcons::Logos,
+            ..Settings::default()
+        };
         let shown = |icon: serde_json::Value, settings: &Settings| {
             let mut tile = home.clone();
             tile["icon"] = icon;
