@@ -1,0 +1,51 @@
+wait 5
+control devtools.attach {"tab":"radio"}
+control devtools.send {"session": 1, "method": "Runtime.evaluate", "params": {"expression": "(async()=>{const tone=f=>{const n=160000,b=new ArrayBuffer(44+n),v=new DataView(b),t=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));t(0,'RIFF');v.setUint32(4,36+n,true);t(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,8000,true);v.setUint16(32,1,true);v.setUint16(34,8,true);t(36,'data');v.setUint32(40,n,true);for(let i=0;i<n;i++)v.setUint8(44+i,128+60*Math.sin(2*Math.PI*f*i/8000));return URL.createObjectURL(new Blob([b],{type:'audio/wav'}))};window.tone=tone;window.name1=title=>navigator.mediaSession.metadata=new MediaMetadata({title,artist:'The Test Tones'});const add=(f,v)=>{const p=document.createElement('audio');p.src=tone(f);p.loop=true;p.volume=v;document.body.append(p);return p};window.one=add(330,0);window.two=add(440,.35);await one.play();await two.play();name1('Two players');window.levels=()=>'silent one '+Math.round((one.muted?0:one.volume)*100)+'%, the one you hear '+Math.round((two.muted?0:two.volume)*100)+'%';return levels()})()", "awaitPromise": true, "userGesture": true, "returnByValue": true}}
+wait 2
+open https://www.iana.org/
+wait 5
+move 103,664
+wait 1
+move 37,664
+wait 1
+control devtools.send {"session": 1, "method": "Runtime.evaluate", "params": {"expression": "levels()", "awaitPromise": true, "userGesture": true, "returnByValue": true}}
+control media.list {}
+shot two-start
+move 106,664
+wait 0.3
+click 126,664
+wait 1.5
+control devtools.send {"session": 1, "method": "Runtime.evaluate", "params": {"expression": "levels()", "awaitPromise": true, "userGesture": true, "returnByValue": true}}
+control media.list {}
+shot two-right
+move 55,664
+wait 0.3
+click 75,664
+wait 1.5
+control devtools.send {"session": 1, "method": "Runtime.evaluate", "params": {"expression": "levels()", "awaitPromise": true, "userGesture": true, "returnByValue": true}}
+control media.list {}
+shot two-left
+move 600,400
+control devtools.send {"session": 1, "method": "Runtime.evaluate", "params": {"expression": "(async()=>{one.pause();two.pause();one.remove();two.remove();window.made=new Audio(tone(440));made.loop=true;made.volume=.35;await made.play();name1('One player');window.levels=()=>'new Audio() '+Math.round((made.muted?0:made.volume)*100)+'%';return levels()})()", "awaitPromise": true, "userGesture": true, "returnByValue": true}}
+wait 2
+move 103,664
+wait 1
+move 37,664
+wait 1
+control devtools.send {"session": 1, "method": "Runtime.evaluate", "params": {"expression": "levels()", "awaitPromise": true, "userGesture": true, "returnByValue": true}}
+shot alone-start
+move 106,664
+wait 0.3
+click 126,664
+wait 1.5
+control devtools.send {"session": 1, "method": "Runtime.evaluate", "params": {"expression": "levels()", "awaitPromise": true, "userGesture": true, "returnByValue": true}}
+control media.list {}
+shot alone-right
+move 55,664
+wait 0.3
+click 75,664
+wait 1.5
+control devtools.send {"session": 1, "method": "Runtime.evaluate", "params": {"expression": "levels()", "awaitPromise": true, "userGesture": true, "returnByValue": true}}
+control media.list {}
+shot alone-left
+state end
