@@ -334,6 +334,28 @@ impl Harness {
         self.pump();
     }
 
+    fn starts_reloading(&self, tab: &TabId) {
+        {
+            let mut page = self.page.lock();
+            page.lang = "";
+            page.parts.clear();
+        }
+        self.loading(tab, true);
+    }
+
+    fn settings_file_excludes(&self, tab: &TabId, excluded: bool) {
+        let state = self.app.store().snapshot();
+        let profile = &state.tab(tab.as_str()).unwrap().profile_id;
+        let hosts: &[&str] = if excluded { &["lemonde.fr"] } else { &[] };
+        let sites = json!({ profile.as_str(): hosts });
+        self.app
+            .dispatch_action(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("neverTranslateSites", sites),
+                from_sync: false,
+            })
+            .unwrap();
+    }
+
     fn shows(&self, lang: &'static str, parts: &[&str]) {
         let mut page = self.page.lock();
         page.lang = lang;
@@ -620,22 +642,64 @@ fn a_site_that_is_never_translated_still_waits_when_asked_and_a_switch_back_revi
 }
 
 #[test]
-fn a_site_excluded_in_the_settings_file_ends_the_wait() {
+fn a_reload_without_text_yet_translates_from_the_language_that_was_waited_for() {
     let h = Harness::new(false);
     let pass = h.hold_clock();
     let waiting = waiting_for_languages(&h);
-    let state = h.app.store().snapshot();
-    let profile = state.tab(waiting.tab.as_str()).unwrap();
-    let sites = json!({ profile.profile_id.as_str(): ["lemonde.fr"] });
+    h.starts_reloading(&waiting.tab);
+    h.model.downloading.store(false, Ordering::SeqCst);
+    pass(GAP);
+    assert!(h.app.translate_view(&waiting.tab).translated);
+    assert_eq!(h.toasts().last().unwrap(), "Translated to English");
+}
+
+#[test]
+fn a_site_excluded_in_the_settings_file_ends_the_wait_even_if_it_is_allowed_again() {
+    for allowed_again in [false, true] {
+        let h = Harness::new(false);
+        let pass = h.hold_clock();
+        let waiting = waiting_for_languages(&h);
+        h.settings_file_excludes(&waiting.tab, true);
+        if allowed_again {
+            h.settings_file_excludes(&waiting.tab, false);
+        }
+        h.model.downloading.store(false, Ordering::SeqCst);
+        pass(GAP);
+        waiting.untouched("the exclusion ended the wait");
+    }
+}
+
+#[test]
+fn a_request_on_an_excluded_site_outlives_other_settings_changes() {
+    let h = Harness::new(false);
+    let pass = h.hold_clock();
+    let waiting = waiting_for_languages(&h);
+    h.settings_file_excludes(&waiting.tab, true);
+    h.pump();
+    waiting.ask();
     h.app
         .dispatch_action(Action::UpdateSettings {
-            patch: SettingsPatch::new().set("neverTranslateSites", sites),
+            patch: SettingsPatch::new().set("hideToolbarWhileScrolling", true),
             from_sync: false,
         })
         .unwrap();
+    h.pump();
     h.model.downloading.store(false, Ordering::SeqCst);
     pass(GAP);
-    waiting.untouched("the site is excluded now");
+    assert!(h.app.translate_view(&waiting.tab).translated);
+}
+
+#[test]
+fn a_request_made_after_an_exclusion_came_and_went_is_kept() {
+    let h = Harness::new(false);
+    let pass = h.hold_clock();
+    let waiting = waiting_for_languages(&h);
+    h.settings_file_excludes(&waiting.tab, true);
+    h.settings_file_excludes(&waiting.tab, false);
+    waiting.ask();
+    h.model.downloading.store(false, Ordering::SeqCst);
+    pass(GAP);
+    assert!(h.app.translate_view(&waiting.tab).translated);
 }
 
 #[test]
