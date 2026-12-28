@@ -58,17 +58,8 @@ inline bool HoldBack(NSString *command) {
   return true;
 }
 
-inline bool TextFieldKeeps(NSWindow *page, NSEvent *event, bool (^edits)(NSResponder *)) {
-  NSWindow *from = event.window ?: page;
-  const bool dialog = from != page && [NSStringFromClass(from.class) hasPrefix:@"NativeWidgetMac"];
-  if (dialog) [PageDialogs() addObject:from];
-  const NSEventModifierFlags chord =
-      event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
-  if (chord != NSEventModifierFlagCommand || !MovesOrDeletesText(event)) return false;
-  const unichar key = [event.charactersIgnoringModifiers characterAtIndex:0];
-  if (!dialog && key != NSLeftArrowFunctionKey && key != NSRightArrowFunctionKey) return false;
-  NSResponder *responder = (dialog ? from : page).firstResponder;
-  return [responder isKindOfClass:NSText.class] || edits(responder);
+inline void NotePageDialog(NSWindow *page, NSWindow *from) {
+  if (from && from != page && [NSStringFromClass(from.class) hasPrefix:@"NativeWidgetMac"]) [PageDialogs() addObject:from];
 }
 
 }

@@ -1819,9 +1819,20 @@ static void RevealInsertedTab(ArdiaCoreWindow *window, ArdiaCoreTab *tab, ArdiaC
 }
 
 - (BOOL)window:(ArdiaCoreWindow *)window handleKeyEvent:(NSEvent *)event {
-  if (ardia_dialog_keys::TextFieldKeeps(window.window, event, ^bool(NSResponder *responder) {
-        return [PageViewClass() isEditingText:(NSView *)responder];
-      })) return YES;
+  ardia_dialog_keys::NotePageDialog(window.window, event.window);
+  const NSEventModifierFlags chord = event.modifierFlags &
+      (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
+  if (chord == NSEventModifierFlagCommand) {
+    NSString *key = event.charactersIgnoringModifiers;
+    if (key.length == 1) {
+      const unichar character = [key characterAtIndex:0];
+      if (character == NSLeftArrowFunctionKey || character == NSRightArrowFunctionKey) {
+        NSResponder *responder = window.window.firstResponder;
+        if ([responder isKindOfClass:NSText.class] ||
+            [PageViewClass() isEditingText:(NSView *)responder]) return YES;
+      }
+    }
+  }
   return Decide(WithKeyEvent(@{@"question" : @"handleKey", @"window" : @(WindowIdent(window))}, event), false);
 }
 
