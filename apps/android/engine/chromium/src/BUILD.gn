@@ -6,6 +6,13 @@ import("//tools/grit/repack.gni")
 
 ardia_manifest = "$target_gen_dir/ardia_chromium_manifest/AndroidManifest.xml"
 
+group("all") {
+  deps = [
+    ":ardia_chromium_aar",
+    ":ardia_chromium_apk",
+  ]
+}
+
 generate_jni("ardia_jni_headers") {
   sources = [ "java/src/org/chromium/ardia/ArdiaTabManager.java" ]
 }
