@@ -12,7 +12,7 @@ const STUCK = 180_000;
 const RELEASES = ["release", "arch", "deploy", "ios-release"];
 const TAKES_A_VALUE = /^(?:-[fFrR]|--(?:field|raw-field|ref|repo))$/;
 const startedBy = (command) => {
-  const words = (command.match(/(?:"[^"]*"|'[^']*'|[^\s"'\\])+/g) ?? []).map((word) => word.replace(/["']/g, ""));
+  const words = (command.match(/(?:"[^"]*"|'[^']*'|\\[^\n]|[^\s"'\\])+/g) ?? []).map((word) => word.replace(/\\(.)|["']/g, "$1"));
   const workflow = words.find((word, at) => !word.startsWith("-") && !TAKES_A_VALUE.test(words[at - 1] ?? ""));
   return /^([\w./-]+)\.ya?ml[.,:]?$/.exec(workflow ?? "")?.[1];
 };
@@ -127,5 +127,7 @@ test("the rule tells a plain start from a waiting one and from a release's own",
   assert.deepEqual(plainStarts("gh workflow run --ref release.yml engine-ci.yml"), ["engine-ci.yml"], "a branch may be named like a workflow");
   assert.deepEqual(plainStarts("gh workflow run --ref engine-ci.yml release.yml"), []);
   assert.deepEqual(plainStarts("gh workflow run -f 'file=a b.yml' -R o/r engine-ci.yml"), ["engine-ci.yml"]);
+  assert.deepEqual(plainStarts("gh workflow run -f note=hello\\ world engine-ci.yml"), ["engine-ci.yml"], "an escaped space stays in the value");
+  assert.deepEqual(plainStarts("gh workflow run -f note=a\\ linux.yml release.yml"), []);
   assert.deepEqual(plainStarts("scripts/agent/start-workflow engine-ci.yml; gh workflow run release.yml -f a=b; plain `gh workflow run` skips it"), []);
 });
