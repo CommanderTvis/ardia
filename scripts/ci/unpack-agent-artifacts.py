@@ -4,12 +4,10 @@ import pathlib
 import shutil
 import sys
 import tarfile
-import zlib
 
 MAC_METADATA = b"\x00\x05\x16\x07"
 LONGEST_PATH = 4096
 LARGEST_ENTRY = 8 << 20
-PROBLEMS = (tarfile.TarError, zlib.error, EOFError, OSError, ValueError)
 
 
 class Refused(tarfile.TarError):
@@ -20,6 +18,7 @@ class Room:
     def __init__(self, megabytes, files):
         self.megabytes, self.files = megabytes, files
         self.left, self.files_left = megabytes << 20, files
+        self.counted = None
 
     def take(self, size):
         self.left -= size
@@ -28,7 +27,10 @@ class Room:
 
     def checked(self, member, into):
         member = checked(member, into)
-        path = os.path.join(into, member.name)
+        path = os.path.join(into, member.name.rstrip("/"))
+        if path == self.counted:
+            return member
+        self.counted = path
         while not os.path.lexists(path):
             self.files_left -= 1
             if self.files_left < 0:
@@ -131,7 +133,7 @@ def unpack(packed, name, room):
     except BaseException as problem:
         try:
             undo()
-        except OSError as left:
+        except (OSError, RecursionError) as left:
             raise Refused(f"{problem}; some of its files couldn't be removed: {left}") from problem
         raise
     return f"{name} unpacked"
@@ -144,9 +146,9 @@ def main(downloads):
         name = packed.parent.relative_to(downloads).as_posix()
         try:
             print(unpack(packed, name, room))
-        except PROBLEMS as problem:
+        except Exception as problem:
             failed = True
-            print(f"::error::couldn't unpack {name}: {problem}")
+            print(f"::error::couldn't unpack {name}: {str(problem) or type(problem).__name__}")
     return failed
 
 

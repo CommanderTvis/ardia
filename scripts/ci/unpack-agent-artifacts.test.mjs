@@ -73,7 +73,7 @@ with tarfile.open(sys.argv[1], "w:gz") as made:
         member = tarfile.TarInfo(name)
         member.pax_headers = pax[0] if pax else {}
         member.type = getattr(tarfile, kind)
-        text = value.encode() if kind in ("REGTYPE", "XGLTYPE") else b""
+        text = value.encode() if kind in ("REGTYPE", "XGLTYPE", "GNUTYPE_LONGNAME") else b""
         member.linkname = "" if text else value
         member.size = len(text)
         if size:
@@ -228,7 +228,7 @@ test("where links can't be made, a copy is counted once", real, (t) => {
   const dir = runner(t);
   const file = ["a", "REGTYPE", "0".repeat(1 << 20)];
   craft(dir, "24/agent-check-fits", [file, ["b", "SYMTYPE", "a"]]);
-  const fits = run(dir, { megabytes: "2", broken: WITHOUT_LINKS });
+  const fits = run(dir, { megabytes: "2", files: "2", broken: WITHOUT_LINKS });
   assert.equal(fits.status, 0, fits.said);
   assert.equal(readFileSync(join(downloaded(dir, "24/agent-check-fits"), "b")).length, 1 << 20);
   rmSync(downloaded(dir, "24"), { recursive: true });
@@ -292,6 +292,10 @@ test("folders that an archive only implies count too, each of them once", real, 
   const exact = runner(t);
   craft(exact, "31/agent-check-3", [[".", "DIRTYPE", ""], ["./a", "DIRTYPE", ""], ...empty("./a/b.txt")]);
   craft(exact, "31/agent-check-4", [...empty("c/d"), ["c", "DIRTYPE", ""], ...empty("c/d")]);
+  const slashes = runner(t);
+  craft(slashes, "31/agent-check-6", empty("foo/"));
+  const one = run(slashes, { files: "1" });
+  assert.equal(one.status, 0, one.said);
   craft(exact, "31/agent-check-5", empty("e\\f"));
   const kept = run(exact, { files: "5" });
   assert.equal(kept.status, windows ? 1 : 0, kept.said);
@@ -373,6 +377,24 @@ test("a path no system can hold, and settings for every entry, are refused", rea
   assert.match(said, /37\/agent-check-deep: a path in it is longer than 4096 characters/);
   assert.match(said, /37\/agent-check-global: it sets something for every entry/);
   for (const name of ["deep", "global"]) assert.deepEqual(readdirSync(downloaded(dir, `37/agent-check-${name}`)), ["artifact.tgz"]);
+});
+
+test("an archive that breaks Python's own reader is reported, and the next ones still unpack", real, (t) => {
+  const dir = runner(t);
+  const first = ["first", "REGTYPE", "x"];
+  craft(dir, "38/agent-check-nested", [first, [`${"a/".repeat(1100)}f`, "REGTYPE", ""]]);
+  craft(dir, "38/agent-check-names", [first, ...Array.from({ length: 1500 }, () => ["name", "GNUTYPE_LONGNAME", "long"])]);
+  craft(dir, "38/agent-check-nowhere", [first, ["link", "LNKTYPE", "missing"]]);
+  craft(dir, "39/agent-check-good", [first]);
+  const { status, said } = run(dir);
+  assert.equal(status, 1, said);
+  assert.doesNotMatch(said, /Traceback/);
+  for (const name of ["nested", "names", "nowhere"]) {
+    assert.match(said, new RegExp(`::error::couldn't unpack 38/agent-check-${name}: \\S`));
+    assert.deepEqual(readdirSync(downloaded(dir, `38/agent-check-${name}`)), ["artifact.tgz"]);
+  }
+  assert.deepEqual(readdirSync(downloaded(dir, "38")).length, 3);
+  assert.ok(existsSync(join(downloaded(dir, "39/agent-check-good"), "first")));
 });
 
 test("an unexpected error still removes what was unpacked", real, (t) => {
