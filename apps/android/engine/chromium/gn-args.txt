@@ -41,7 +41,6 @@ enable_spellcheck=false
 enable_web_speech=false
 enable_paint_preview=false
 enable_screen_ai_service=false
-build_with_tflite_lib=false
 enable_plugins=false
 enable_widevine=false
 enable_library_cdms=false

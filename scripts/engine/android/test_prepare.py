@@ -41,7 +41,6 @@ class AndroidPatchesTest(unittest.TestCase):
                 "enable_reporting=false",
                 "enable_pdf=false",
                 "enable_remoting=false",
-                "build_with_tflite_lib=false",
                 "enable_spellcheck=false",
                 "enable_libaom=false",
                 "v8_enable_debugging_features=false",
@@ -56,7 +55,7 @@ class AndroidPatchesTest(unittest.TestCase):
 
     def test_depot_bootstrap_and_interpreter_run_before_sync(self):
         script = Path(__file__).with_name("build.sh").read_text()
-        self.assertIn("gn check out/Ardia //ardia/android:*", script)
+        self.assertIn('gn check out/Ardia --root-target="//ardia/android:all" "//ardia/android:*"', script)
         bootstrap = script.split("  fi\n", 1)[1].split("  mkdir -p \"$tree/chromium\"", 1)[0]
         with tempfile.TemporaryDirectory() as folder:
             depot = Path(folder, "depot_tools")
