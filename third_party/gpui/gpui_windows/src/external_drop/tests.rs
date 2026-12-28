@@ -141,6 +141,14 @@ fn an_older_links_address_is_read_in_this_computers_encoding() {
     ] {
         assert_eq!(text_in(code_page, bytes), page, "{code_page}");
     }
+    for blank in ["", " \t", "\0https://example.com/hidden"] {
+        let link = (*ANSI_URL, b"https://example.com/".to_vec());
+        assert_eq!(
+            dropped(&[(*WIDE_URL, wide(blank)), link]),
+            items(Some("https://example.com/"), None),
+            "{blank:?}"
+        );
+    }
     let bytes = b"https://example.com/\xc3\xa9";
     let here = text_in(unsafe { GetACP() }, bytes);
     let link = (*ANSI_URL, bytes.to_vec());

@@ -84,6 +84,7 @@ fn files(data: &IDataObject) -> Option<ExternalPaths> {
 
 fn items(data: &IDataObject) -> Option<ExternalItems> {
     let url = Medium::text(data, *WIDE_URL, wide_text)
+        .filter(|url| !url.trim().is_empty())
         .or_else(|| Medium::text(data, *ANSI_URL, ansi_text));
     let text =
         Medium::text(data, CF_UNICODETEXT.0, wide_text).map(|text| text.replace("\r\n", "\n"));
