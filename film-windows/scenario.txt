@@ -1,0 +1,35 @@
+control new_tab {"url": "data:text/html;charset=utf-8,%3Ctitle%3ERadio%3C%2Ftitle%3E%3Cbody%20style%3D%22font%3A30px%20sans-serif%3Bmargin%3A40px%22%3E%3Ch1%3ERadio%3C%2Fh1%3E%3Cp%20id%3Ds%3EClick%20to%20play%3C%2Fp%3E%3Cscript%3Elet%20a%3Bconst%20tone%3D%28f%29%3D%3E%7Bconst%20n%3D8000%2A20%2Cb%3Dnew%20ArrayBuffer%2844%2Bn%29%2Cv%3Dnew%20DataView%28b%29%2Ct%3D%28o%2Cs%29%3D%3E%5B...s%5D.forEach%28%28c%2Ci%29%3D%3Ev.setUint8%28o%2Bi%2Cc.charCodeAt%280%29%29%29%3Bt%280%2C%22RIFF%22%29%3Bv.setUint32%284%2C36%2Bn%2Ctrue%29%3Bt%288%2C%22WAVEfmt%20%22%29%3Bv.setUint32%2816%2C16%2Ctrue%29%3Bv.setUint16%2820%2C1%2Ctrue%29%3Bv.setUint16%2822%2C1%2Ctrue%29%3Bv.setUint32%2824%2C8000%2Ctrue%29%3Bv.setUint32%2828%2C8000%2Ctrue%29%3Bv.setUint16%2832%2C1%2Ctrue%29%3Bv.setUint16%2834%2C8%2Ctrue%29%3Bt%2836%2C%22data%22%29%3Bv.setUint32%2840%2Cn%2Ctrue%29%3Bfor%28let%20i%3D0%3Bi%3Cn%3Bi%2B%2B%29v.setUint8%2844%2Bi%2C128%2B60%2AMath.sin%282%2AMath.PI%2Af%2Ai%2F8000%29%29%3Breturn%20URL.createObjectURL%28new%20Blob%28%5Bb%5D%2C%7Btype%3A%22audio%2Fwav%22%7D%29%29%7D%3Bonclick%3Dasync%28%29%3D%3E%7Bif%28a%29return%3Ba%3Dnew%20Audio%28tone%28330%29%29%3Ba.loop%3Dtrue%3Ba.volume%3D.5%3Bawait%20a.play%28%29%3Bnavigator.mediaSession.metadata%3Dnew%20MediaMetadata%28%7Btitle%3A%22First%20song%22%2Cartist%3A%22The%20Test%20Tones%22%7D%29%3Bs.textContent%3D%22Playing%22%7D%3C%2Fscript%3E"}
+wait 4
+click page:300,300
+wait 3
+control media.list {}
+shot page
+open https://example.com/
+wait 4
+control media.list {}
+shot card
+move window:95,660
+wait 1.2
+shot open
+move window:31,661
+wait 1
+shot speaker
+click window:31,661
+wait 0.4
+control media.list {}
+wait 3
+control media.list {}
+shot muted
+move window:600,400
+wait 1.5
+shot folded
+move window:95,660
+wait 1
+move window:31,661
+wait 1
+click window:31,661
+wait 2
+control media.list {}
+shot unmuted
+control tabs.list {}
+state end
