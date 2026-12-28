@@ -259,3 +259,101 @@ fn both_directions_name_profiles_the_other_way_round() {
         assert_eq!(Direction::BackToApp.profile_folder(never), None, "{never}");
     }
 }
+
+fn staged(case: &Case) -> bool {
+    fs::read(case.layout.webui_data.join(Direction::BackToApp.progress()))
+        .is_ok_and(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap()["staged"] == json!(true))
+}
+
+type Opened = (Vec<Option<String>>, Option<bool>);
+
+fn opened(case: &Case) -> Opened {
+    let state = case.target.join(names::LOCAL_STATE);
+    let has_web_key = state.exists().then(|| key_of(&case.target) == json!(case.key));
+    let folders = ["Default", "Ardia p-work", "Ardia p-old"];
+    (folders.map(|folder| says(&case.target, folder)).to_vec(), has_web_key)
+}
+
+#[test]
+fn a_stopped_copy_is_finished_without_reading_the_web_versions_folder_again() {
+    let everything = [Older::Nothing, Older::OwnKey, Older::SameKey];
+    for (older, gone) in everything
+        .into_iter()
+        .flat_map(|older| ["Ardia WebUI/Chromium/Ardia p-work", "Ardia WebUI"].map(|gone| (older, gone)))
+    {
+        let mut resumed = 0;
+        for at in 1.. {
+            let case = case(&format!("return-unreadable-{older:?}-{}-{at}", gone.len()), older);
+            let faults = Faults {
+                crash_at_commit: Some(at),
+                ..Faults::default()
+            };
+            let stopped = return_chromium(&case.layout, &case.sealer, &faults);
+            if stopped.outcome == Outcome::Migrated {
+                break;
+            }
+            if !staged(&case) {
+                continue;
+            }
+            resumed += 1;
+            fs::remove_dir_all(case.layout.rnw_data.parent().unwrap().join(gone)).unwrap();
+            let finished = return_chromium(&case.layout, &case.sealer, &Faults::default());
+            assert_eq!(
+                finished.outcome,
+                Outcome::Migrated,
+                "{older:?} without {gone}, stop {at}: {}",
+                finished.to_json()
+            );
+            for (folder, text) in [("Default", "web default"), ("Ardia p-work", "web work")] {
+                assert_eq!(
+                    says(&case.target, folder).as_deref(),
+                    Some(text),
+                    "{older:?} without {gone}, stop {at}"
+                );
+            }
+        }
+        assert!(resumed >= 3, "only {resumed} copies were resumed");
+    }
+}
+
+#[test]
+fn a_failed_resume_opens_everything_from_before_the_copy_or_everything_after_it() {
+    for older in [Older::Nothing, Older::OwnKey, Older::SameKey] {
+        let before = opened(&case(&format!("return-before-{older:?}"), older));
+        let whole = case(&format!("return-after-{older:?}"), older);
+        return_chromium(&whole.layout, &whole.sealer, &Faults::default());
+        let after = opened(&whole);
+        let (mut put_back, mut brought_over) = (0, 0);
+        for stop in 0..16 {
+            for fail in 1..16 {
+                let case = case(&format!("return-whole-{older:?}-{stop}-{fail}"), older);
+                if stop > 0 {
+                    let faults = Faults {
+                        crash_at_commit: Some(stop),
+                        ..Faults::default()
+                    };
+                    return_chromium(&case.layout, &case.sealer, &faults);
+                }
+                let faults = Faults {
+                    fail_at_commit: Some(fail),
+                    ..Faults::default()
+                };
+                let failed = return_chromium(&case.layout, &case.sealer, &faults);
+                let now = opened(&case);
+                put_back += usize::from(now == before);
+                brought_over += usize::from(now == after);
+                assert!(
+                    now == before || now == after,
+                    "{older:?}, stop {stop}, then failure {fail}: {now:?} {}",
+                    failed.to_json()
+                );
+                let finished = return_chromium(&case.layout, &case.sealer, &Faults::default());
+                assert_eq!(opened(&case), after, "{older:?} {stop} {fail}: {}", finished.to_json());
+            }
+        }
+        assert!(
+            put_back > 0 && brought_over > 0,
+            "{older:?}: {put_back} put back, {brought_over} brought over"
+        );
+    }
+}
