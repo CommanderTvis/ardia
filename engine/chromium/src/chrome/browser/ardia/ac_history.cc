@@ -140,7 +140,9 @@ class Watcher : public ProfileState, public history::HistoryServiceObserver {
 
   void OnHistoryDeletions(history::HistoryService*,
                           const history::DeletionInfo& info) override {
-    if (info.time_range().IsValid() || info.IsAllHistory()) {
+    const bool some_pages =
+        info.restrict_urls() && !info.restrict_urls()->empty();
+    if (!some_pages && (info.time_range().IsValid() || info.IsAllHistory())) {
       Add(base::DictValue()
               .Set("kind", "deleted")
               .Set("all", true)
@@ -437,6 +439,31 @@ AC_PROFILE_CALL(ac_history_delete_urls) {
   }
   service->DeleteURLs(urls);
   call.TakeReply().Ok();
+}
+
+AC_PROFILE_CALL(ac_history_delete_visits) {
+  history::HistoryService* service = ardia::HistoryFor(call.profile());
+  if (!service) {
+    return call.TakeReply().Error("no history");
+  }
+  history::ExpireHistoryArgs visits;
+  const base::ListValue* list = call.args().FindList("urls");
+  for (const base::Value& value : list ? *list : ardia::EmptyList()) {
+    if (value.is_string() && GURL(value.GetString()).is_valid()) {
+      visits.urls.emplace(value.GetString());
+    }
+  }
+  visits.begin_time =
+      base::Time::FromMillisecondsSinceUnixEpoch(call.Double("since", 0));
+  visits.end_time =
+      base::Time::FromMillisecondsSinceUnixEpoch(call.Double("until", 0));
+  if (visits.urls.empty() || visits.begin_time >= visits.end_time) {
+    return call.TakeReply().Error("no pages or no time range");
+  }
+  service->ExpireHistory(
+      {std::move(visits)},
+      base::BindOnce([](Reply reply) { reply.Ok(); }, call.TakeReply()),
+      &ardia::Tracker());
 }
 
 AC_PROFILE_CALL(ac_history_watch) {
