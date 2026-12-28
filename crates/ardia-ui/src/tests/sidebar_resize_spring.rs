@@ -110,7 +110,7 @@ fn a_second_grab_catches_the_edge_where_it_is(cx: &mut TestAppContext) {
                 (width(&browser, cx) - caught).abs() < 0.5,
                 "{side}, frame {frames}: the press holds the edge"
             );
-            let to = drag(&browser, cx, from, by.signum() * -1.0);
+            let to = drag(&browser, cx, from, -by.signum());
             assert!(
                 (width(&browser, cx) - caught).abs() < 1.5,
                 "{side}, frame {frames}: the drag goes on from {caught}"
