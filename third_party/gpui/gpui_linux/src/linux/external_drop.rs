@@ -58,10 +58,6 @@ impl DropReader {
         None
     }
 
-    pub(crate) fn reading(&self) -> Option<&'static str> {
-        self.reading
-    }
-
     pub(crate) fn received(&mut self, bytes: Option<&[u8]>) {
         let Some(kind) = self.reading.take() else {
             return;
@@ -114,7 +110,13 @@ impl DropReader {
     }
 
     pub(crate) fn refuses(&self) -> bool {
-        self.is_done() && self.payload().is_none()
+        self.is_done() && !self.is_usable()
+    }
+
+    pub(crate) fn is_usable(&self) -> bool {
+        !self.paths.is_empty()
+            || !self.urls.is_empty()
+            || self.text.as_ref().is_some_and(|text| !text.is_empty())
     }
 
     pub(crate) fn payload(&self) -> Option<DroppedPayload> {
@@ -142,11 +144,12 @@ mod tests {
         let mut asked = Vec::new();
         while let Some(kind) = reader.start_next() {
             assert_eq!(reader.start_next(), None, "one read at a time");
-            assert_eq!(reader.reading(), Some(kind));
+            assert_eq!(reader.wanted(), Some(kind));
             asked.push(kind);
             reader.received(data.iter().find(|(k, _)| *k == kind).map(|(_, b)| *b));
         }
         assert!(reader.is_done());
+        assert_eq!(reader.refuses(), reader.payload().is_none());
         (asked, reader)
     }
 

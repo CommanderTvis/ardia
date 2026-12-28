@@ -1738,13 +1738,36 @@ pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn read_fd_with_timeout(
-    mut fd: filedescriptor::FileDescriptor,
+    fd: filedescriptor::FileDescriptor,
     timeout: Duration,
+) -> Result<Vec<u8>> {
+    read_fd(fd, |_| Ok(timeout))
+}
+
+#[cfg(feature = "wayland")]
+pub(super) fn read_fd_up_to(
+    fd: filedescriptor::FileDescriptor,
+    limit: usize,
+    within: Duration,
+) -> Result<Vec<u8>> {
+    let started = std::time::Instant::now();
+    read_fd(fd, |read| {
+        anyhow::ensure!(read <= limit, "more than {limit} bytes on the pipe");
+        let left = within.checked_sub(started.elapsed());
+        left.with_context(|| format!("the pipe took longer than {within:?}"))
+    })
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn read_fd(
+    mut fd: filedescriptor::FileDescriptor,
+    wait: impl Fn(usize) -> Result<Duration>,
 ) -> Result<Vec<u8>> {
     fd.set_non_blocking(true)?;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
+        let timeout = wait(buffer.len())?;
         let mut poll_fds = [filedescriptor::pollfd {
             fd: fd.as_raw_fd(),
             events: filedescriptor::POLLIN,
@@ -2852,6 +2875,35 @@ mod tests {
 
             let bytes = read_fd_with_timeout(pipe.read, PIPE_READ_TIMEOUT).unwrap();
             assert_eq!(bytes, b"hello clipboard");
+        }
+
+        #[cfg(feature = "wayland")]
+        #[test]
+        fn a_bounded_read_stops_at_its_limit_and_when_a_writer_dribbles() {
+            use super::super::read_fd_up_to;
+            let read = |sent: usize| {
+                let mut pipe = filedescriptor::Pipe::new().unwrap();
+                pipe.write.write_all(&vec![b'a'; sent]).unwrap();
+                (read_fd_up_to(pipe.read, 9_000, Duration::ZERO), pipe.write)
+            };
+            let (late, _open) = read(10);
+            assert!(late.unwrap_err().to_string().contains("took longer"));
+
+            let mut pipe = filedescriptor::Pipe::new().unwrap();
+            pipe.write.write_all(&[b'a'; 9_000]).unwrap();
+            drop(pipe.write);
+            let whole = read_fd_up_to(pipe.read, 9_000, PIPE_READ_TIMEOUT).unwrap();
+            assert_eq!(whole.len(), 9_000);
+
+            let mut pipe = filedescriptor::Pipe::new().unwrap();
+            pipe.write.write_all(&[b'a'; 9_001]).unwrap();
+            let _open = pipe.write;
+            let huge = read_fd_up_to(pipe.read, 9_000, PIPE_READ_TIMEOUT);
+            assert!(
+                huge.unwrap_err()
+                    .to_string()
+                    .contains("more than 9000 bytes")
+            );
         }
 
         #[test]
