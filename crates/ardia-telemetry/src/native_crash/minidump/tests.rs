@@ -349,7 +349,7 @@ const WAYLAND_FIELDS: [&str; 4] = [
 fn wayland_sent(crash: &Crash) -> [Value; 4] {
     let report = parse(&crash.bytes(), 5.0).expect("a crash");
     let props = crate::sanitize::clean_properties(&properties(&report, 0).0);
-    WAYLAND_FIELDS.map(|field| props[field].clone())
+    WAYLAND_FIELDS.map(|field| props.get(field).cloned().unwrap_or_default())
 }
 
 fn after_wayland_error(error: &'static str, desktop: &'static str) -> Crash {
