@@ -360,7 +360,8 @@ void Fail(const char* what) {
 struct Press {
   uint32_t code;
   bool expected_in_page;
-  bool held = true;
+  bool held;
+  bool taken = false;
 };
 
 struct World {
@@ -410,10 +411,11 @@ struct World {
           return false;
         }
         const uint32_t code = one_key_code ? 1 : static_cast<uint32_t>(presses.size() + 1);
-        presses.push_back({code, where == kPagesWindow && page.wants_keyboard()});
+        const bool for_page = where == kPagesWindow && page.wants_keyboard();
         keyboard->keymap[code] = 'k';
         WaylandKeyboard::OnKey(keyboard.get(), nullptr, 0, 0, code, WL_KEYBOARD_KEY_STATE_PRESSED);
         WaylandKeyboard::OnKey(keyboard.get(), nullptr, 0, 0, code, WL_KEYBOARD_KEY_STATE_RELEASED);
+        presses.push_back({code, for_page, ArdiaHolds(keyboard.get())});
         app.emplace_back(action, presses.size() - 1);
         return true;
       }
@@ -458,7 +460,7 @@ struct World {
         const bool taken = pages && app_page ? action == kShortcut || moved : pages || moved;
         if (taken) {
           claims.Claim(0, presses[index].code);
-          presses[index].expected_in_page = false;
+          presses[index].taken = true;
         }
       } else if (action == kGivePage || action == kTakePage) {
         app_page = action == kGivePage;
@@ -493,13 +495,28 @@ struct World {
       Fail("a key stayed down in the page");
     }
     if (one_key_code) {
+      CheckCount();
       return;
     }
     for (const Press& press : presses) {
       const bool got = std::count(page_codes.begin(), page_codes.end(), press.code) != 0;
-      if (got != press.expected_in_page) {
+      if (got != (press.expected_in_page && !press.taken)) {
         Fail(got ? "the page got a key that was not for it" : "the page lost a key");
       }
+    }
+  }
+
+  void CheckCount() const {
+    const size_t wanted = std::count_if(presses.begin(), presses.end(), [](const Press& press) {
+      return press.expected_in_page;
+    });
+    const size_t taken = std::count_if(presses.begin(), presses.end(), [](const Press& press) {
+      return press.taken;
+    });
+    const size_t others = presses.size() - wanted;
+    const size_t got = page_codes.size();
+    if (got + taken < wanted || got + (taken > others ? taken - others : 0) > wanted) {
+      Fail("the page lost or gained a repeated key");
     }
   }
 
