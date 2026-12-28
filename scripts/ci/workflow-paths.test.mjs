@@ -3315,6 +3315,8 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
     const check = find("check-verifier");
     const fallback = find("verify-cache");
     const build = find("build");
+    const compress = steps.find((step) => step.name === "Compress Windows binaries");
+    assert.ok(steps.indexOf(compress) > steps.indexOf(build));
     assert.ok(steps.indexOf(restore) > steps.findIndex((step) => step.run?.includes("gpui-cache-times.py restore")));
     assert.match(restore.uses, /^actions\/cache\/restore@/);
     assert.equal(restore.with["restore-keys"], undefined);
@@ -3337,6 +3339,9 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
       t.after(() => rmSync(dir, { recursive: true, force: true }));
       const [binary, pdb] = restore.with.path.trim().split("\n").map((path) => path.replace("${{ runner.temp }}", dir));
       mkdirSync(dirname(binary), { recursive: true });
+      const tools = join(dir, "tools");
+      mkdirSync(tools);
+      writeFileSync(join(tools, "zstd"), '#!/bin/bash\nfor file in "${@:3}"; do cp "$file" "$file.zst"; done\n', { mode: 0o755 });
       if (cached !== null) writeFileSync(binary, cached);
       if (cachedPdb !== null) writeFileSync(pdb, cachedPdb);
       const reused = Boolean(cached) && cachedPdb !== null && cachedMatches;
@@ -3370,11 +3375,18 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
         ${check.run}
         VERIFIER_READY=$(sed -n 's/^ready=//p' "$GITHUB_OUTPUT")
       `;
-      const result = spawnSync("bash", ["-eo", "pipefail", "-c", stub + build.run], {
-        cwd: dir, encoding: "utf8", env: { ...process.env, ...env, APP_PROFILE: "ci-package", RUNNER_TEMP: dir,
-          GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") },
-      });
-      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const run = (script) => {
+        const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+          cwd: dir, encoding: "utf8", timeout: 20000, env: { ...process.env, ...env, APP_PROFILE: "ci-package", RUNNER_TEMP: dir, PATH: `${tools}:${process.env.PATH}`,
+            GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") },
+        });
+        assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
+      };
+      run(stub + build.run);
+      run(`sleep() { command sleep 0.01; }\n${compress.run}`);
+      for (const file of ["ardia_app_host.dll", "ardia_app_host.pdb", "ardia-update-verify.exe", "ardia_update_verify.pdb"]) {
+        assert.equal(readFileSync(join(dir, "win-bins", `${file}.zst`), "utf8"), readFileSync(join(dir, "win-bins", file), "utf8"), file);
+      }
       assert.equal(readFileSync(join(dir, "win-bins/ardia-update-verify.exe"), "utf8").trim(), reused ? cached : "built");
       assert.equal(readFileSync(join(dir, "win-bins/ardia_update_verify.pdb"), "utf8").trim(), reused ? cachedPdb : "built");
       assert.equal(existsSync(join(dir, "win-build/verify.log")), !reused);
@@ -3452,6 +3464,7 @@ test("Linux and Windows package triggers drop unused actions and scripts and Win
   assert.ok(!matched(windowsTriggers, "scripts/windows/engine/patches/sample.patch"));
   assert.ok(!matched(windowsTriggers, "scripts/windows/film-gpui.ps1"));
   assert.ok(!matched(windowsTriggers, "scripts/windows/keep-in-front.ps1"));
+  assert.ok(!matched(windowsTriggers, "scripts/windows/second-display.ps1"));
   assert.ok(matched(windowsTriggers, "scripts/windows/engine/prebuilt.json"));
   assert.ok(matched(windowsTriggers, "scripts/windows/engine/inputs/Ardia.ico"));
   assert.ok(matched(windowsTriggers, "scripts/windows/assemble-gpui.ps1"));
@@ -5406,7 +5419,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   assert.equal(readsRestores, simTestIdx);
   assert.equal(joinIdx, simTestIdx - 1);
   assert.equal(simStep.env.RUN_MOBILE_CORE_TESTS, "${{ needs.changes.outputs.mobile_core_changed }}");
-  assert.ok(simStep.run.includes('ARDIA_SKIP_CONTENT_RULES=1 timed "iPhone app build" xcodebuild build'));
+  assert.ok(simStep.run.includes('ARDIA_SKIP_CONTENT_RULES=1 timed "iPhone app build" nice -n 10 xcodebuild build'));
   assert.ok(simStep.run.includes('xcrun simctl bootstatus "$SIM_DEVICE" -b'));
   assert.ok(simStep.run.includes('xcrun simctl shutdown "$SIM_DEVICE"'));
   assert.equal((simStep.run.match(/COMPILATION_CACHE_LIMIT_SIZE=3G/g) ?? []).length, 2);
@@ -6138,36 +6151,43 @@ test("mobile-core compiles the simulator tests while the simulator boots and bes
   writeFileSync(join(dir, "apps/iphone/ArdiaRuntime/Tests/ProbeTests.swift"), "@Test func a() {}\n@MainActor @Test(arguments: [1]) func b(n: Int) {}\n");
   mkdirSync(join(dir, ".ci/spm/checkouts"), { recursive: true });
 
-  const runCase = (env) => {
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  for (const [name, lines] of Object.entries({
+    sysctl: ["echo 6"],
+    xcrun: ['printf "xcrun:%s\\n" "$*" >> "$EVENTS"'],
+    xcodebuild: [
+      'scheme="" jobs="" prev=""',
+      'for arg in "$@"; do',
+      '  if [ "$prev" = -scheme ]; then scheme="$arg"; fi',
+      '  if [ "$prev" = -jobs ]; then jobs="$arg"; fi',
+      '  if [ "$prev" = -xctestrun ]; then case "$arg" in "$RUNNER_TEMP"/runtime/Build/Products/ArdiaRuntime*) scheme=ArdiaRuntime ;; esac; fi',
+      '  prev="$arg"',
+      'done',
+      'printf "start:%s:%s:j=%s:skip=%s\\n" "$1" "$scheme" "$jobs" "${ARDIA_SKIP_CONTENT_RULES:-0}" >> "$EVENTS"',
+      'printf "nice:%s:%s:%s\\n" "$1" "$scheme" "$(ps -o nice= -p "$$" | tr -d " ")" >> "$EVENTS"',
+      'sleep 0.05',
+      'printf "end:%s:%s\\n" "$1" "$scheme" >> "$EVENTS"',
+      'if [ "${FAIL:-}" = "$1:$scheme" ]; then echo "Probe.swift:1:1: error: failed $scheme"; for line in $(seq 300); do echo "$line"; done; exit 1; fi',
+      'if [ "$1" = test-without-building ]; then echo "✔ Test run with ${RAN:-2} tests in 1 suite passed after 0.1 seconds."; fi',
+    ],
+  })) {
+    writeFileSync(join(bin, name), ["#!/bin/bash", ...lines, ""].join("\n"), { mode: 0o755 });
+  }
+
+  const script = join(dir, "step.sh");
+  writeFileSync(script, simStep.run);
+  const inline = ["bash", "--norc", "-c", simStep.run];
+  const asOnGithub = ["/bin/bash", "--noprofile", "--norc", "-e", "-o", "pipefail", script];
+  const runCase = (env, [shell, ...args] = inline) => {
     const tmp = mkdtempSync(join(dir, "run-"));
     const events = join(tmp, "events.log");
     writeFileSync(events, "");
-    const stub = [
-      'sysctl() { echo 6; }',
-      'xcrun() {',
-      '  printf "xcrun:%s\\n" "$*" >> "$EVENTS"',
-      '}',
-      'xcodebuild() {',
-      '  local scheme="" jobs="" prev=""',
-      '  for arg in "$@"; do',
-      '    if [ "$prev" = -scheme ]; then scheme="$arg"; fi',
-      '    if [ "$prev" = -jobs ]; then jobs="$arg"; fi',
-      '    if [ "$prev" = -xctestrun ]; then case "$arg" in "$RUNNER_TEMP"/runtime/Build/Products/ArdiaRuntime*) scheme=ArdiaRuntime ;; esac; fi',
-      '    prev="$arg"',
-      '  done',
-      '  printf "start:%s:%s:j=%s:skip=%s\\n" "$1" "$scheme" "$jobs" "${ARDIA_SKIP_CONTENT_RULES:-0}" >> "$EVENTS"',
-      '  printf "nice:%s:%s:%s\\n" "$1" "$scheme" "$(sh -c "ps -o nice= -p \\$\\$" | tr -d " ")" >> "$EVENTS"',
-      '  sleep 0.05',
-      '  printf "end:%s:%s\\n" "$1" "$scheme" >> "$EVENTS"',
-      '  if [ "${FAIL:-}" = "$1:$scheme" ]; then echo "Probe.swift:1:1: error: failed $scheme"; for line in $(seq 300); do echo "$line"; done; return 1; fi',
-      '  if [ "$1" = test-without-building ]; then echo "✔ Test run with ${RAN:-2} tests in 1 suite passed after 0.1 seconds."; fi',
-      '}',
-    ].join("\n");
-    const res = spawnSync("bash", ["--norc", "-c", `${stub}\n${simStep.run}`], {
+    const res = spawnSync(shell, args, {
       cwd: dir,
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: `${bin}:${process.env.PATH}`,
         SCRATCH: join(dir, ".ci"),
         RUNNER_TEMP: tmp,
         SIM_DEVICE: "SIM-1",
@@ -6199,8 +6219,11 @@ test("mobile-core compiles the simulator tests while the simulator boots and bes
   assert.ok(full.events.indexOf("end:test-without-building:ArdiaMobileCore") < full.events.indexOf("start:test-without-building:ArdiaRuntime:j=:skip=0"), "the suites never share the simulator");
   assert.ok(full.events.indexOf("start:build-for-testing:ArdiaRuntime:j=6:skip=0") < full.events.indexOf("start:test-without-building:ArdiaMobileCore:j=3:skip=0"), "the runtime tests compile beside the core suite");
 
-  const nice = (run) => Number(full.events.find((event) => event.startsWith(`nice:${run}:`)).split(":").at(-1));
-  assert.ok(nice("build:Ardia") > nice("build-for-testing:ArdiaRuntime"), "the app build yields to the tests, which finish last");
+  for (const { res, events } of [full, runCase({}, asOnGithub)]) {
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const nice = (run) => Number(events.find((event) => event.startsWith(`nice:${run}:`)).split(":").at(-1));
+    assert.ok(nice("build:Ardia") > nice("build-for-testing:ArdiaRuntime"), "the app build yields to the tests, which finish last");
+  }
   assert.match(full.res.stdout, /ArdiaRuntime: 2 of 2 tests passed/);
   assert.match(full.res.stdout, /ArdiaRuntime tests: \d+s, from \d+s to \d+s \(exit 0\)/);
 
@@ -6225,6 +6248,14 @@ test("mobile-core compiles the simulator tests while the simulator boots and bes
 
   const failApp = runCase({ FAIL: "build:Ardia" });
   assert.notEqual(failApp.res.status, 0);
+});
+
+test("no workflow asks a shell inside $(…) which process started it: in macOS's bash that one can be gone already (#18639)", () => {
+  const asks = /\$\(\s*(?:\S*\/)?(?:ba|da|z)?sh\s+-\w*c\b.*\bPPID\b/;
+  assert.match(`renice -n 10 -p "$(sh -c 'echo "$PPID"')"`, asks);
+  for (const path of globSync(".github/**/*.{yml,yaml,sh}", { cwd: REPO })) {
+    assert.doesNotMatch(repoFile(path), asks, `${path}: start the command under nice, or use $! of the background job`);
+  }
 });
 
 test("mobile-core gradle-bc-check detects whether restored cache contains build-cache entries", (t) => {
