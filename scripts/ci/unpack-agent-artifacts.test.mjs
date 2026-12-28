@@ -250,11 +250,14 @@ test("a sparse file that holds more than its size says is refused before it is w
   const sparse = (map, size) => ({ "GNU.sparse.map": map, "GNU.sparse.size": String(size) });
   const three = "x".repeat(3 << 20);
   craft(dir, "26/agent-check-more", [["file", "REGTYPE", three, sparse(`0,${3 << 20}`, 1)]]);
-  craft(dir, "26/agent-check-negative", [["file", "REGTYPE", three, sparse(`0,${3 << 20},0,${-(3 << 20)}`, 1)]]);
-  craft(dir, "27/agent-check-real", [["file", "REGTYPE", "end", sparse("1000,3", 1003)]]);
+  craft(dir, "26/agent-check-negative", [["file", "REGTYPE", "endend", sparse("0,3,0,3,3,-3", 3)]]);
+  craft(dir, "26/agent-check-far", [["file", "REGTYPE", "end", sparse(`${2 ** 40},3`, 3)]]);
+  craft(dir, "26/agent-check-before", [["file", "REGTYPE", "end", sparse("-3,3", 3)]]);
+  craft(dir, "26/agent-check-twice", [["file", "REGTYPE", "endend", sparse("0,3,0,3", 3)]]);
+  craft(dir, "27/agent-check-real", [["file", "REGTYPE", "end", sparse("1000,3,1003,0", 1003)]]);
   const { status, said } = run(dir);
   assert.equal(status, 1, said);
-  for (const name of ["more", "negative"]) {
+  for (const name of ["more", "negative", "far", "before", "twice"]) {
     assert.ok(said.includes(`::error::couldn't unpack 26/agent-check-${name}: 'file' holds more than its size says`), said);
     assert.deepEqual(readdirSync(downloaded(dir, `26/agent-check-${name}`)), ["artifact.tgz"]);
   }
@@ -274,13 +277,25 @@ test("artifacts with more files than the limit fail the step, and a refused one 
   assert.deepEqual(["1", "2", "3"].map((name) => readdirSync(downloaded(dir, `28/agent-check-${name}`)).length), [1, 4, 1]);
 });
 
+test("folders that an archive only implies count too, each of them once", real, (t) => {
+  const dir = runner(t);
+  const empty = (...names) => names.map((name) => [name, "REGTYPE", ""]);
+  craft(dir, "31/agent-check-1", empty("a/b/c/one"));
+  craft(dir, "31/agent-check-2", [["./a", "DIRTYPE", ""], ...empty("./a/one", "./a/two")]);
+  const { status, said } = run(dir, { files: "3" });
+  assert.equal(status, 1, said);
+  assert.match(said, /::error::couldn't unpack 31\/agent-check-1: the artifacts of one run hold more than 3 files and folders/);
+  assert.deepEqual(readdirSync(downloaded(dir, "31/agent-check-1")), ["artifact.tgz"]);
+  assert.deepEqual(readdirSync(join(downloaded(dir, "31/agent-check-2"), "a")).toSorted(), ["one", "two"]);
+});
+
 test("when the files can't be moved into place, the archive is still where it was and the next one has its room", real, (t) => {
   const dir = runner(t);
   const two = [["a", "REGTYPE", "0".repeat(1 << 20)], ["b/c", "REGTYPE", "0".repeat(1 << 20)]];
   craft(dir, "29/agent-check-1", two);
   craft(dir, "29/agent-check-2", two);
   const sent = readFileSync(join(downloaded(dir, "29/agent-check-1"), "artifact.tgz"));
-  const { status, said } = run(dir, { megabytes: "2", files: "2", broken: breaking(SECOND_MOVE_FAILS) });
+  const { status, said } = run(dir, { megabytes: "2", files: "3", broken: breaking(SECOND_MOVE_FAILS) });
   assert.equal(status, 1, said);
   assert.match(said, /::error::couldn't unpack 29\/agent-check-1: the disk said no$/m);
   assert.deepEqual(readdirSync(downloaded(dir, "29")).toSorted(), ["agent-check-1", "agent-check-2"]);
@@ -290,15 +305,43 @@ test("when the files can't be moved into place, the archive is still where it wa
 });
 
 test("files that can't be removed again are reported and still take their room", real, (t) => {
-  const dir = runner(t);
   const two = [["a", "REGTYPE", "0".repeat(1 << 20)], ["b/c", "REGTYPE", "0".repeat(1 << 20)]];
-  craft(dir, "30/agent-check-1", two);
-  craft(dir, "30/agent-check-2", [["a", "REGTYPE", "over"]]);
-  const { status, said } = run(dir, { megabytes: "2", broken: breaking(`${SECOND_MOVE_FAILS}\n${REMOVING_FAILS}`) });
+  for (const [limit, refused] of [[{ megabytes: "2" }, "unpack to more than 2 MB"], [{ files: "3" }, "hold more than 3 files and folders"]]) {
+    const dir = runner(t);
+    craft(dir, "30/agent-check-1", two);
+    craft(dir, "30/agent-check-2", [["a", "REGTYPE", "over"]]);
+    const { status, said } = run(dir, { ...limit, broken: breaking(`${SECOND_MOVE_FAILS}\n${REMOVING_FAILS}`) });
+    assert.equal(status, 1, said);
+    assert.match(said, /::error::couldn't unpack 30\/agent-check-1: the disk said no; some of its files couldn't be removed: a file is in use/);
+    assert.ok(said.includes(`::error::couldn't unpack 30/agent-check-2: the artifacts of one run ${refused}`), said);
+    assert.ok(existsSync(join(downloaded(dir, "30/agent-check-1"), "artifact.tgz")));
+  }
+});
+
+test("names no file can have fail the step, and what was unpacked before them is removed", real, (t) => {
+  const dir = runner(t);
+  const first = ["first", "REGTYPE", "x"];
+  craft(dir, "32/agent-check-link", [first, ["link", "SYMTYPE", "first", { linkpath: "a\0b" }]]);
+  craft(dir, "32/agent-check-deep", [first, [`${"d/".repeat(20_000)}file`, "REGTYPE", "x"]]);
+  craft(dir, "33/agent-check-good", [first]);
+  const { status, said } = run(dir);
   assert.equal(status, 1, said);
-  assert.match(said, /::error::couldn't unpack 30\/agent-check-1: the disk said no; some of its files couldn't be removed: a file is in use/);
-  assert.match(said, /::error::couldn't unpack 30\/agent-check-2: the artifacts of one run unpack to more than 2 MB/);
-  assert.ok(existsSync(join(downloaded(dir, "30/agent-check-1"), "artifact.tgz")));
+  assert.doesNotMatch(said, /Traceback/);
+  for (const name of ["link", "deep"]) {
+    assert.ok(said.includes(`::error::couldn't unpack 32/agent-check-${name}: `), said);
+    assert.deepEqual(readdirSync(downloaded(dir, `32/agent-check-${name}`)), ["artifact.tgz"]);
+  }
+  assert.deepEqual(readdirSync(downloaded(dir, "32")).toSorted(), ["agent-check-deep", "agent-check-link"]);
+  assert.ok(existsSync(join(downloaded(dir, "33/agent-check-good"), "first")));
+});
+
+test("an unexpected error still removes what was unpacked", real, (t) => {
+  const dir = runner(t);
+  craft(dir, "34/agent-check-odd", [["a", "REGTYPE", "x"], ["b", "REGTYPE", "x"]]);
+  const { status, said } = run(dir, { broken: breaking(SECOND_MOVE_FAILS.replace("OSError(", "KeyboardInterrupt(")) });
+  assert.notEqual(status, 0, said);
+  assert.deepEqual(readdirSync(downloaded(dir, "34")), ["agent-check-odd"]);
+  assert.deepEqual(readdirSync(downloaded(dir, "34/agent-check-odd")), ["artifact.tgz"]);
 });
 
 test("a cut-off archive fails the step and says which one", real, (t) => {

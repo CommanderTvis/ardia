@@ -6,7 +6,7 @@ import tarfile
 import zlib
 
 MAC_METADATA = b"\x00\x05\x16\x07"
-PROBLEMS = (tarfile.TarError, zlib.error, EOFError, OSError)
+PROBLEMS = (tarfile.TarError, zlib.error, EOFError, OSError, ValueError, RecursionError)
 
 
 class Refused(tarfile.TarError):
@@ -25,8 +25,15 @@ class Room:
 
 
     def count(self, members):
+        known = {}
         for member in members:
-            self.files_left -= 1
+            *folders, last = [part for part in member.name.split("/") if part not in ("", ".")] or ["."]
+            inside, new = known, 1
+            for folder in folders:
+                new += folder not in inside
+                inside = inside.setdefault(folder, {})
+            inside.setdefault(last, {})
+            self.files_left -= new
             if self.files_left < 0:
                 raise Refused(f"the artifacts of one run hold more than {self.files} files and folders")
             yield member
@@ -43,8 +50,8 @@ class Archive(tarfile.TarFile):
 def checked(member, into):
     if member.size < 0:
         raise Refused(f"{member.name!r} has a negative size")
-    segments = [size for _, size in member.sparse or ()]
-    if min(segments, default=0) < 0 or sum(segments) > member.size:
+    pieces = member.sparse or ()
+    if any(min(start, size) < 0 or start + size > member.size for start, size in pieces) or sum(size for _, size in pieces) > member.size:
         raise Refused(f"{member.name!r} holds more than its size says")
     if member.name.startswith("/"):
         raise tarfile.AbsolutePathError(member)
@@ -96,7 +103,7 @@ def unpack(packed, name, room):
         for entry in sorted(opened.iterdir()):
             entry.rename(folder / entry.name)
         opened.rmdir()
-    except PROBLEMS as problem:
+    except BaseException as problem:
         try:
             undo()
         except OSError as left:
