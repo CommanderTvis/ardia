@@ -34,7 +34,7 @@
 // act (ARDIA_INSTANCE allowOcclusion; no switch) and minimize the window through CDP. All get --mute-audio.
 // Metrics per process, summed per kind: CPU time, idle + interrupt wakeups, ri_energy_nj (macOS's per-process energy
 // estimate), ri_billed_energy, and GPU time from the AGX user clients the process created.
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { loadavg } from "node:os";
@@ -44,10 +44,9 @@ import { parseArgs } from "node:util";
 import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../lib/instance.mjs";
 import { median } from "./median.mjs";
 import { kindOf, processRows } from "./processes.mjs";
-import { onCancel, openApp, runLocked, stopApps } from "./rival-stop.mjs";
+import { clearLeftoverHold, onCancel, openApp, runLocked, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, "../../..");
 const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
   options: {
@@ -812,11 +811,10 @@ function plan(names) {
 const lockOwner = `energy-${process.pid}`;
 function takeLock() {
   const { status } = runLocked(["perflab", "--take", lockOwner, "--ttl", "30", "--wait", lockHeld ? "5" : "0"]);
-  if (status === 0) lockHeld = true;
+  if (status !== 75) lockHeld = true;
   else if (lockHeld) releaseLock();
   return status === 0;
 }
-const clearLeftoverHold = () => spawn(join(repoRoot, "scripts/agent/locked"), ["perflab", "--wait", "20", "--", "true"], { stdio: "ignore" }).unref();
 function releaseLock() {
   const { status } = runLocked(["perflab", "--release", lockOwner, "--wait", "5"]);
   if (status === 0 || status === 1) lockHeld = false;

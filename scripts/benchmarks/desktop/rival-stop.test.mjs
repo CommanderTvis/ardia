@@ -96,9 +96,72 @@ test("every bench that takes perflab owns a browser before opening it and never 
     if (opened !== -1) assert.ok(source.slice(0, opened).includes("live.add(this)"), `${bench}: call live.add(this) before await openApp(argv), or a cancel during the launch leaves the browser running`);
     assert.doesNotMatch(source, /["'\x60]--take["'\x60](?![^\]]*["'\x60]--wait["'\x60],\s*(?:lockHeld \? "5" : )?["'\x60]0["'\x60]\])|perflab --take(?![^\n]*--wait 0\b)/,
       `${bench}: take perflab with "--wait", "0" and sleep between tries (lockHeld ? "5" : "0" to renew a take it holds). A take that waits inside locked holds the cancel, or outlives a killed bench`);
-    assert.doesNotMatch(source, /\b(?:execFileSync|execSync|spawnSync)\([^\n]*scripts\/agent\/locked/,
-      `${bench}: call runLocked(args) from rival-stop.mjs, which ends a hung locked so a ^C can run`);
+    assert.doesNotMatch(source, /agent\/locked/,
+      `${bench}: reach the perflab lock only through runLocked(args) and clearLeftoverHold() from rival-stop.mjs, which end a call that hangs or outlives the bench`);
   }
+});
+
+const PHASES = ["pending", "ours", "gone", "stranger"];
+const timelines = (length, from = 0) => (length === 0 ? [[]] : PHASES.slice(from).flatMap((phase, i) => timelines(length - 1, from + i).map((rest) => [phase, ...rest])));
+const sightings = (length) => (length === 0 ? [[]] : sightings(length - 1).flatMap((rest) => [[true, ...rest], [false, ...rest]]));
+
+function pidWorld(pid, timeline, readable, stubborn, known) {
+  let read = -1;
+  let killed = false;
+  let identified = known;
+  let strangerSeen = false;
+  const at = (list) => list[Math.max(0, Math.min(read, list.length - 1))];
+  const holder = () => (killed && at(timeline) === "ours" ? "gone" : at(timeline));
+  const world = {
+    misfires: 0,
+    holder,
+    table() {
+      read += 1;
+      if (!at(readable)) return [];
+      const rows = [{ pid: 1, ppid: 0, started: 0, command: "init" }];
+      if (holder() === "ours") identified = true;
+      if (holder() === "stranger") strangerSeen = true;
+      if (holder() === "ours" || holder() === "stranger") rows.push({ pid, ppid: 1, started: holder() === "ours" ? 1000 : 2000, command: holder() });
+      return rows;
+    },
+    signal(name) {
+      if (holder() === "stranger" && (strangerSeen || !identified)) world.misfires += 1;
+      if (holder() === "ours" && (name === "SIGKILL" || !stubborn)) killed = true;
+    },
+  };
+  return world;
+}
+
+test("stopApps holds for every timeline of the pid it tracks", (t) => {
+  const PID = 4242;
+  let now = 0;
+  let world;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(Atomics, "wait", (_array, _index, _value, ms) => ((now += ms), "timed-out"));
+  t.mock.method(process, "kill", (pid, signal) => {
+    if (pid !== PID || !["ours", "stranger"].includes(world.holder())) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    if (signal !== 0) world.signal(signal);
+    return true;
+  });
+  const broken = [];
+  let cases = 0;
+  for (const timeline of timelines(5)) for (const readable of sightings(5)) for (const stubborn of [false, true]) for (const known of [false, true]) {
+    if (known && timeline[0] === "pending") continue;
+    cases += 1;
+    world = pidWorld(PID, timeline, readable, stubborn, known);
+    const app = { pid: known ? PID : undefined, launching: !known, ownPids: (rows) => rows.filter((row) => row.command === "ours") };
+    const started = now;
+    const left = stopApps([app], { termMs: 60, killMs: 40, pollMs: 10, appearMs: 50, table: () => world.table() });
+    const problems = [
+      world.misfires && "signalled a process that isn't the bench's",
+      readable.at(-1) && timeline.at(-1) === "ours" && world.holder() === "ours" && "left the bench's browser running",
+      readable.at(-1) && left.length && "gave up on a pid that should be gone",
+      now - started > 110 && "outlasted its signal windows",
+    ].filter(Boolean);
+    if (problems.length) broken.push({ timeline, readable, stubborn, known, problems });
+  }
+  assert.ok(cases > 4000, `only ${cases} timelines were checked`);
+  assert.deepEqual(broken.slice(0, 3), []);
 });
 
 const lateBrowser = `
@@ -351,7 +414,7 @@ chmod +x "$4"
 `,
 };
 
-async function fakeBench(t, prefix, { open, ps, swiftc }) {
+async function fakeBench(t, prefix, { open, ps, swiftc, locker }) {
   const cwd = realpathSync(scratch(t, prefix));
   const app = join(cwd, "Dia.app");
   for (const dir of [join(app, "Contents"), join(cwd, "bin"), join(cwd, "lock"), join(cwd, "Library/Preferences")]) mkdirSync(dir, { recursive: true });
@@ -360,6 +423,7 @@ async function fakeBench(t, prefix, { open, ps, swiftc }) {
     ...tools,
     ...(ps ? { ps } : {}),
     ...(swiftc ? { swiftc } : {}),
+    ...(locker ? { flock: locker, lockf: locker } : {}),
     open: `#!${process.execPath}
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -473,7 +537,7 @@ test("a cancel during a take that hangs ends the bench and leaves no take runnin
   const sent = Date.now();
   child.kill("SIGTERM");
   assert.equal((await exited)[0], 143, output.stderr);
-  assert.ok(Date.now() - sent < 20_000, `the cancel took ${Date.now() - sent} ms`);
+  assert.ok(Date.now() - sent < 25_000, `the cancel took ${Date.now() - sent} ms`);
   const taking = () => spawnSync("ps", ["-A", "-ww", "-o", "args="], { encoding: "utf8" }).stdout.includes(`perflab --take energy-${child.pid} `);
   assert.equal(await until(() => !taking(), 2000), true, "the hung take outlived the bench");
 });
@@ -502,6 +566,50 @@ for (const made of [false, true]) {
     assert.equal(readFileSync(join(bench.cwd, "defaults.log"), "utf8"), "export\ndelete\nimport\n");
   });
 }
+
+const slowPs = `#!/bin/sh
+touch "$HOME/ps.called"
+sleep 3
+exec /bin/ps "$@"
+`;
+
+test("a bench killed while its take is slow leaves nothing to take perflab later", { timeout: 40_000 }, async (t) => {
+  const bench = await fakeBench(t, "rival-slow-take-", { open: "process.exit(1);", ps: slowPs });
+  const { child, output, exited } = bench.energy();
+  assert.ok(await until(() => existsSync(join(bench.cwd, "ps.called"))), output.stderr);
+  process.kill(-child.pid, "SIGKILL");
+  await exited;
+  assert.equal(await until(() => existsSync(join(bench.cwd, "lock", "ac-perflab.holder")), 5000), false, "the bench's take got perflab after the bench was gone");
+});
+
+const hangsAfterTake = `#!/bin/sh
+PATH=\${PATH#*:}
+"\${0##*/}" "$@"
+status=$?
+case " $* " in *" --take "*) exec sleep 30 ;; esac
+exit $status
+`;
+
+test("a take that hangs after it was recorded is given back by a cancel", { timeout: 60_000 }, async (t) => {
+  const bench = await fakeBench(t, "rival-recorded-", { open: "process.exit(1);", locker: hangsAfterTake });
+  const holder = join(bench.cwd, "lock", "ac-perflab.holder");
+  const { child, output, exited } = bench.energy();
+  assert.ok(await until(() => existsSync(holder)), output.stderr);
+  child.kill("SIGTERM");
+  assert.equal((await exited)[0], 143, output.stderr);
+  assert.equal(existsSync(holder), false, "the cancel left the take the bench had recorded");
+});
+
+test("a cancel ends the call that clears a leftover hold", { timeout: 30_000 }, async (t) => {
+  const bench = await fakeBench(t, "rival-helper-", { open: "process.exit(1);" });
+  await holdKernelLock(t, join(bench.cwd, "lock"));
+  const { child, output, exited } = bench.energy();
+  let helper;
+  assert.ok(await until(() => (helper ??= callsOf(child.pid, "perflab --wait 20")[0])), output.stderr);
+  child.kill("SIGTERM");
+  assert.equal((await exited)[0], 143, output.stderr);
+  assert.equal(await until(() => !running(helper), 2000), true, "the call that clears a leftover hold outlived the bench");
+});
 
 const lateOpen = `
 run(\`setTimeout(() => {

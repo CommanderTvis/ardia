@@ -7,14 +7,18 @@ import { boundedProcessTable } from "./processes.mjs";
 
 const PS_TIMEOUT_MS = 3000;
 const LOCKED = fileURLToPath(new URL("../../agent/locked", import.meta.url));
+const ENDS_WITH_BENCH = 'my ($bench, $end) = (shift, time + 30); my $pid = fork // exit 1; $pid or exec @ARGV or exit 127; until (waitpid $pid, 1) { kill "KILL", -$$ if getppid != $bench || time > $end; select undef, undef, undef, 0.1 } exit($? & 127 ? 128 + ($? & 127) : $? >> 8)';
+const tiedToBench = (args) => ["-e", ENDS_WITH_BENCH, String(process.pid), LOCKED, ...args];
 
 export function runLocked(args) {
-  const run = spawnSync(LOCKED, args, { encoding: "utf8", detached: true, timeout: 10_000, killSignal: "SIGKILL" });
+  const run = spawnSync("perl", tiedToBench(args), { encoding: "utf8", detached: true, timeout: 10_000, killSignal: "SIGKILL" });
   if (run.error?.code === "ETIMEDOUT") try {
     process.kill(-run.pid, "SIGKILL");
   } catch {}
   return run;
 }
+
+export const clearLeftoverHold = () => spawn("perl", tiedToBench(["perflab", "--wait", "20", "--", "true"]), { detached: true, stdio: "ignore" }).unref();
 
 export async function openApp(args) {
   const child = spawn("open", args, { detached: true, stdio: ["ignore", "ignore", "pipe"] });

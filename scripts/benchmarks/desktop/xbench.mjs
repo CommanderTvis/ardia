@@ -89,7 +89,7 @@ import { median } from "./median.mjs";
 import { kindOf, processRows } from "./processes.mjs";
 import { isGpuiApp } from "./gpui-driver.mjs";
 import { chromiumSwitches, gpuiSwitchArgs } from "./scroll-frames-arm.mjs";
-import { onCancel, openApp, runLocked, stopApps } from "./rival-stop.mjs";
+import { clearLeftoverHold, onCancel, openApp, runLocked, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -965,11 +965,10 @@ const ESTIMATE_MS = { link: 25_000, restore: 25_000, session: opt.fast ? 120_000
 const lockOwner = `xbench-${process.pid}`;
 function takeLock() {
   const { status } = runLocked(["perflab", "--take", lockOwner, "--ttl", "30", "--wait", lockHeld ? "5" : "0"]);
-  if (status === 0) lockHeld = true;
+  if (status !== 75) lockHeld = true;
   else if (lockHeld) releaseLock();
   return status === 0;
 }
-const clearLeftoverHold = () => spawn(join(repoRoot, "scripts/agent/locked"), ["perflab", "--wait", "20", "--", "true"], { stdio: "ignore" }).unref();
 function releaseLock() {
   const { status } = runLocked(["perflab", "--release", lockOwner, "--wait", "5"]);
   if (status === 0 || status === 1) lockHeld = false;
