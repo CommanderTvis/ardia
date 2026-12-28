@@ -551,9 +551,10 @@ void TestPageReaderParallelAndHitTester() {
   const int child = built->FrameWithToken("F2");
   CHECK(child > 0 && built->Find(child, 10) >= 0 && built->Find(child, 11) >= 0);
   built->frames[child].session = built->frames[0].session;
-  enum class HitCase { kConfirmed, kBlocked, kException, kNoWorld, kNoObject, kStaleResolve, kChild, kStale };
+  enum class HitCase { kConfirmed, kBlocked, kException, kNoWorld, kNoObject, kStaleResolve, kChild, kStale, kUnlisted, kUnlistedElsewhere };
   for (auto test : {HitCase::kConfirmed, HitCase::kBlocked, HitCase::kException, HitCase::kNoWorld,
-                    HitCase::kNoObject, HitCase::kStaleResolve, HitCase::kChild, HitCase::kStale}) {
+                    HitCase::kNoObject, HitCase::kStaleResolve, HitCase::kChild, HitCase::kStale,
+                    HitCase::kUnlisted, HitCase::kUnlistedElsewhere}) {
     cdp_state.sent.clear();
     const auto take = [&](const char* method) {
       CHECK(cdp_state.sent.size() == 1 && cdp_state.sent[0].method == method);
@@ -563,13 +564,14 @@ void TestPageReaderParallelAndHitTester() {
     };
     int hit = -99;
     const bool in_child = test == HitCase::kChild;
+    const bool unlisted = test == HitCase::kUnlisted || test == HitCase::kUnlistedElsewhere;
     tester.HitAt(gfx::PointF(50, 60), in_child ? built->Find(child, 11) : 2, [&](int item) { hit = item; });
     if (cdp_state.sent.size() == 1 && cdp_state.sent[0].method == "Page.getLayoutMetrics") {
       std::move(take("Page.getLayoutMetrics").done).Run(base::DictValue().Set(
           "cssVisualViewport", base::DictValue().Set("pageX", 30.0).Set("pageY", 80.0)));
     }
     auto location = take("DOM.getNodeForLocation");
-    std::move(location.done).Run(base::DictValue().Set("backendNodeId", 10).Set("frameId", in_child ? "F2" : "F1"));
+    std::move(location.done).Run(base::DictValue().Set("backendNodeId", unlisted ? 77 : 10).Set("frameId", in_child ? "F2" : "F1"));
     if (in_child) {
       CHECK(hit == built->Find(child, 10) && cdp_state.sent.empty());
       continue;
@@ -605,12 +607,32 @@ void TestPageReaderParallelAndHitTester() {
     CHECK(args && args->size() == 2 && (*args)[0].GetDict().FindInt("value") == 80 &&
           (*args)[1].GetDict().FindInt("value") == 140);
     base::DictValue result;
-    result.Set("result", base::DictValue().Set("value", test != HitCase::kBlocked));
+    result.Set("result", base::DictValue().Set("value", test != HitCase::kBlocked && test != HitCase::kUnlistedElsewhere));
     if (test == HitCase::kException) result.Set("exceptionDetails", base::DictValue());
     std::move(call.done).Run(std::move(result));
     auto release = take("Runtime.releaseObject");
     CHECK(*release.params.FindString("objectId") == "button");
-    CHECK(hit == (test == HitCase::kConfirmed ? 2 : 1) && cdp_state.sent.empty());
+    const bool confirmed = test == HitCase::kConfirmed || test == HitCase::kUnlisted;
+    CHECK(hit == (confirmed ? 2 : unlisted ? -1 : 1) && cdp_state.sent.empty());
+  }
+
+  struct UnlistedHit { int target; bool confirm; const char* frame; };
+  for (const auto& test : {UnlistedHit{2, false, "F1"}, UnlistedHit{-1, true, "F1"},
+                           UnlistedHit{2, true, "F2"}, UnlistedHit{built->Find(child, 11), true, "F2"}}) {
+    cdp_state.sent.clear();
+    int hit = -99;
+    tester.HitAt(gfx::PointF(50, 60), test.target, [&](int item) { hit = item; }, test.confirm);
+    if (cdp_state.sent[0].method == "Page.getLayoutMetrics") {
+      auto metrics = std::move(cdp_state.sent[0]);
+      cdp_state.sent.clear();
+      std::move(metrics.done).Run(base::DictValue().Set(
+          "cssVisualViewport", base::DictValue().Set("pageX", 30.0).Set("pageY", 80.0)));
+    }
+    CHECK(cdp_state.sent.size() == 1 && cdp_state.sent[0].method == "DOM.getNodeForLocation");
+    auto location = std::move(cdp_state.sent[0]);
+    cdp_state.sent.clear();
+    std::move(location.done).Run(base::DictValue().Set("backendNodeId", 77).Set("frameId", test.frame));
+    CHECK(hit == -1 && cdp_state.sent.empty());
   }
 
   tester.ForgetScroll();
