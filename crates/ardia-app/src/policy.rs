@@ -423,7 +423,7 @@ impl AppCoordinator {
         };
         let little_ardia = kind == WindowKind::LittleArdia;
         if !page_key_reaches_ardia(
-            self.focused_page_full_screen(),
+            self.page_owns_key(event, reach),
             safe_mode_page_keys(&keys, little_ardia),
         ) {
             return false;

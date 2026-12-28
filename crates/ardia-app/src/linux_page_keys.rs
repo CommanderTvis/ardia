@@ -247,7 +247,39 @@ pub fn chromium_opens_a_tab_or_window(event: &KeyEvent) -> bool {
         && matches!(event.key_code, KEY_N | KEY_T)
 }
 
+pub fn chromium_reserves(event: &KeyEvent) -> bool {
+    const TAB: u16 = 0x09;
+    const PAGE_UP: u16 = 0x21;
+    const PAGE_DOWN: u16 = 0x22;
+    const KEY_N: u16 = 0x4E;
+    const KEY_T: u16 = 0x54;
+    const KEY_W: u16 = 0x57;
+    const F4: u16 = 0x73;
+    let held = |modifier| event.modifiers.contains(modifier);
+    let shift = held(Modifiers::SHIFT);
+    match (
+        held(Modifiers::CONTROL),
+        held(Modifiers::OPTION),
+        held(Modifiers::COMMAND),
+    ) {
+        (true, false, false) => match event.key_code {
+            TAB | KEY_N | KEY_T | KEY_W => true,
+            PAGE_UP | PAGE_DOWN | F4 => !shift,
+            _ => false,
+        },
+        (false, true, false) => event.key_code == F4 && !shift,
+        _ => false,
+    }
+}
+
 impl crate::coordinator::AppCoordinator {
+    pub(crate) fn page_owns_key(&self, event: &KeyEvent, reach: PageKeyReach) -> bool {
+        let page_left_it = reach == PageKeyReach::Unhandled
+            && self.backend() == ardia_engine::EngineBackend::Linux
+            && chromium_reserves(event);
+        self.focused_page_full_screen() && !page_left_it
+    }
+
     pub(crate) fn run_or_keep_page_key(
         &self,
         engine_window: ardia_engine::EngineWindowId,
