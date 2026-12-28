@@ -49,7 +49,7 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
    - When several open PRs share a head, they share the strictest verdict.
    - The gate never asks for an up-to-date branch (#16252): a green PR merges without another run on today's `main`.
      Two green PRs can still break `main` together; whoever merges fixes that forward. The `Merge check` workflow is now
-     manual, for a PR you suspect clashes: `gh workflow run merge-check.yml -f sha=<full head SHA>` merges that commit
+     manual, for a PR you suspect clashes: `scripts/agent/start-workflow merge-check.yml -f sha=<full head SHA>` merges that commit
      into the current `main` and runs the repository-wide rule tests either side changed. It runs the commit's code, so
      read it first. The gate ignores the runs it left on older PRs, whatever they say.
    - `Land` has two jobs that write verdicts. `evaluate` runs on each `pull_request_target` event and judges only that
@@ -137,6 +137,9 @@ or calls a script other than its reviewed entry point.
   URL a build downloads;
 - the row's SHA-256 equals the one in the archive's `<asset>.published.json` and GitHub's own digest of the archive, and
   that file names the row's key and asset.
+
+The branch is one `github-actions[bot]` commit on `main`, which passes the CLA check. Don't rebase, re-author or push to
+it: the PR may be someone else's, and the branch cleanup only recognizes the bot's own commit.
 
 Anything else fails the `Land tables / verify` check, which turns the Land gate red, and adds no label. That includes
 rows carried over from another key (the fourth field) and a pin that rolls back, which a person moves to a branch
