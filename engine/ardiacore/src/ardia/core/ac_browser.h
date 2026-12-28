@@ -24,6 +24,7 @@
 #include "base/auto_reset.h"
 #include "base/callback_list.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "components/zoom/zoom_observer.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "content/public/browser/weak_document_ptr.h"
@@ -366,7 +367,7 @@ class TabBridge : public content::WebContentsObserver,
   bool TakeAnsweredLeaveAsk();
   void AnswerLeaveAsk(bool leave);
   bool asking_before_leaving() const { return !leave_answer_.is_null(); }
-  void CloseAfterLeaveAsk() { close_after_leave_ask_ = true; }
+  void CloseAfterLeaveAsk();
   bool holds_leave_ask() const {
     return asking_before_leaving() || close_after_leave_ask_;
   }
@@ -452,6 +453,10 @@ class TabBridge : public content::WebContentsObserver,
   bool leave_ask_answered_ = false;
   int leave_ask_generation_ = 0;
   bool close_after_leave_ask_ = false;
+  static constexpr base::TimeDelta kCloseStepDeadline = base::Seconds(2);
+  std::optional<int> silent_close_document_;
+  base::OneShotTimer silent_close_timer_;
+  void FinishSilentClose();
   int32_t temporary_id_ = 0;
   int32_t temporary_source_id_ = 0;
   bool made_ahead_ = false;

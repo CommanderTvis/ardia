@@ -123,9 +123,6 @@ void TabBridge::OnFindTabHelperDestroyed(find_in_page::FindTabHelper* helper) {
   find_helper_ = nullptr;
 }
 
-
-constexpr base::TimeDelta kCloseStepDeadline = base::Seconds(2);
-
 void TabBridge::CloseAfterUnloadHandlers(bool already_asked) {
   if (!closing_after_unload()) {
     close_step_ = CloseStep::kAwaitingBeforeUnload;
@@ -201,6 +198,8 @@ void TabBridge::AnswerLeaveAsk(bool leave) {
   if (!leave_answer_) {
     return;
   }
+  silent_close_timer_.Stop();
+  silent_close_document_.reset();
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(

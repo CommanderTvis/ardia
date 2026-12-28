@@ -70,9 +70,33 @@ void TabBridge::EndSilentPage(int document) {
     return;
   }
   auto* host = main->GetProcess();
-  if (OwnsOnlyPage(host, main)) {
-    host->FastShutdownIfPossible(1, true);
+  if (OwnsOnlyPage(host, main) && host->FastShutdownIfPossible(1, true)) {
+    return;
   }
+  silent_close_document_ = document;
+  if (close_after_leave_ask_) {
+    CloseAfterLeaveAsk();
+  }
+}
+
+void TabBridge::CloseAfterLeaveAsk() {
+  close_after_leave_ask_ = true;
+  if (silent_close_document_ && !silent_close_timer_.IsRunning()) {
+    silent_close_timer_.Start(FROM_HERE, kCloseStepDeadline, this,
+                              &TabBridge::FinishSilentClose);
+  }
+}
+
+void TabBridge::FinishSilentClose() {
+  auto* main = leave_document_.AsRenderFrameHostIfValid();
+  if (!close_after_leave_ask_ || !leave_answer_ ||
+      silent_close_document_ != document_commits_ || !main ||
+      main != web_contents()->GetPrimaryMainFrame() || !main->IsActive()) {
+    return;
+  }
+  close_after_leave_ask_ = false;
+  AnswerLeaveAsk(false);
+  EnforceCloseDeadline(false);
 }
 
 }
