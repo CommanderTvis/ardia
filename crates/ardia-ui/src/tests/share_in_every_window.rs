@@ -218,8 +218,17 @@ fn enter_in_little_ardia_shares_only_after_a_press_in_the_picker(cx: &mut TestAp
         assert!(!shared(&call.host.calls()), "{key} was no consent");
     }
     call.click(cx, card(&call.tab));
-    cx.simulate_keystrokes(call.handle.into(), "enter");
-    cx.run_until_parked();
+    for key in [
+        "cmd-enter",
+        "ctrl-enter",
+        "alt-enter",
+        "shift-enter",
+        "enter",
+    ] {
+        assert!(!shared(&call.host.calls()), "before {key}");
+        cx.simulate_keystrokes(call.handle.into(), key);
+        cx.run_until_parked();
+    }
     assert!(shared(&call.host.calls()));
 }
 
@@ -422,14 +431,19 @@ fn the_command_bar_keeps_its_keys_while_a_page_asks_to_share(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn the_find_field_keeps_enter_while_a_page_asks_to_share(cx: &mut TestAppContext) {
+fn find_keeps_enter_even_after_a_press_in_the_picker(cx: &mut TestAppContext) {
     let call = Call::in_little_ardia(cx);
+    call.host.set_display_request(&call.tab, asks("finding"));
+    call.click(cx, card(&call.tab));
     call.handle.with_view(cx, |view, window, cx| {
         view.find(crate::msg::FindMsg::Open, window, cx);
     });
     cx.run_until_parked();
-    call.host.set_display_request(&call.tab, asks("finding"));
-    assert!(call.bounds(cx, "share-picker").is_some());
+    let typing = call.handle.with_view(cx, |view, window, cx| {
+        let field = gpui::Focusable::focus_handle(&view.find.input, cx);
+        field.is_focused(window)
+    });
+    assert!(typing && call.bounds(cx, "share-picker").is_some());
     cx.simulate_keystrokes(call.handle.into(), "enter");
     cx.run_until_parked();
     assert!(!shared(&call.host.calls()));

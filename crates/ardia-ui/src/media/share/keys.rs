@@ -22,11 +22,21 @@ impl Asked<'_> {
         self.panel.is_open() && !self.panel.is_hero()
     }
 
-    fn answers(&self, key: &str) -> bool {
+    fn refuses(&self) -> bool {
+        asking_tab(self.host, self.state, self.window)
+            .is_some_and(|tab| picker_key(self.host, &tab, "escape"))
+    }
+
+    fn answers(&self, event: &KeyDownEvent) -> bool {
         asking_tab(self.host, self.state, self.window).is_some_and(|tab| {
-            (key == "escape" || self.in_main_page(&tab) || pressed_last(self.host, &tab))
-                && picker_key(self.host, &tab, key)
+            (self.in_main_page(&tab) || self.means_the_picker(&tab, event))
+                && picker_key(self.host, &tab, &event.keystroke.key)
         })
+    }
+
+    fn means_the_picker(&self, tab: &TabId, event: &KeyDownEvent) -> bool {
+        let plain = !event.is_held && !event.keystroke.modifiers.modified();
+        event.keystroke.key == "escape" || (plain && pressed_last(self.host, tab))
     }
 
     fn in_main_page(&self, tab: &TabId) -> bool {
@@ -48,9 +58,8 @@ impl Asked<'_> {
         {
             return false;
         }
-        let key = event.keystroke.key.as_str();
         asking_tab(self.host, self.state, self.window).is_some_and(|tab| {
-            (key == "escape" || pressed_last(self.host, &tab)) && picker_key(self.host, &tab, key)
+            self.means_the_picker(&tab, event) && picker_key(self.host, &tab, &event.keystroke.key)
         })
     }
 }
@@ -65,7 +74,7 @@ pub(crate) trait SharesScreen: Sized + 'static {
 
     fn refuses_to_share(&self) -> bool {
         let asked = self.asked();
-        !asked.bar_open() && asked.answers("escape")
+        !asked.bar_open() && asked.refuses()
     }
 
     fn share_picker_takes_key(
@@ -75,7 +84,7 @@ pub(crate) trait SharesScreen: Sized + 'static {
         cx: &mut Context<Self>,
     ) {
         let asked = self.asked();
-        if !asked.bar_open() && asked.answers(&event.keystroke.key) {
+        if !asked.bar_open() && asked.answers(event) {
             cx.stop_propagation();
             window.refresh();
         }
