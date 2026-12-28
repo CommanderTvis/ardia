@@ -1030,3 +1030,32 @@ fn window_opacity_keeps_toolbar_and_split_gaps_clear(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn plugin_materials_preserve_and_restore_the_host_background(cx: &mut TestAppContext) {
+    use WindowBackgroundAppearance::{
+        Blurred, LiquidGlass, MicaAltBackdrop, MicaBackdrop, Opaque, Transparent,
+    };
+    use ardia_theme::plugin_overlay::WindowMaterial;
+
+    let browser = Browser::open(cx);
+    browser.update(cx, |view, window, _| {
+        let mut look = view.look.clone();
+        for host in [LiquidGlass, MicaBackdrop, MicaAltBackdrop] {
+            window.set_background_appearance(host);
+            let mut driver = BackdropDriver::default();
+            for (material, expected) in [
+                (None, host),
+                (Some(WindowMaterial::Opaque), Opaque),
+                (Some(WindowMaterial::Transparent), Transparent),
+                (Some(WindowMaterial::Blurred), Blurred),
+                (None, host),
+                (None, host),
+            ] {
+                look.window.material = material;
+                driver.sync_window(&look, window);
+                assert_eq!(window.background_appearance(), expected);
+            }
+        }
+    });
+}

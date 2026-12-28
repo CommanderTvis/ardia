@@ -49,17 +49,34 @@ pub(crate) fn window_fills(theme: &Theme, p: &mut Palette, window: WindowStyle) 
     tint.blend(card)
 }
 
-pub(crate) fn sync_background(look: &Look, window: &Window) {
-    let wanted = background_for(look.window);
-    if window.background_appearance() != wanted {
-        window.set_background_appearance(wanted);
+#[derive(Default)]
+pub(crate) struct WindowBackground {
+    host: Option<WindowBackgroundAppearance>,
+}
+
+impl WindowBackground {
+    pub(crate) fn sync(&mut self, look: &Look, window: &Window) {
+        use WindowBackgroundAppearance::{LiquidGlass, MicaAltBackdrop, MicaBackdrop};
+        let current = window.background_appearance();
+        if matches!(current, LiquidGlass | MicaBackdrop | MicaAltBackdrop) {
+            self.host = Some(current);
+        }
+        let wanted = match look.window.material {
+            Some(_) => background_for(look.window),
+            None => self
+                .host
+                .unwrap_or_else(crate::platform::current_chrome_background),
+        };
+        if current != wanted {
+            window.set_background_appearance(wanted);
+        }
     }
 }
 
 impl BackdropDriver {
     pub fn sync_window(&mut self, look: &Look, window: &Window) {
         self.window_style = look.window;
-        sync_background(look, window);
+        self.background.sync(look, window);
     }
 
     pub fn fallback_backdrop(&self, window: &Window) -> Option<FallbackBackdrop> {

@@ -18,6 +18,7 @@ const SWIPE_RASTER_LIMIT: usize = 32;
 
 #[derive(Default)]
 pub struct BackdropDriver {
+    background: material::WindowBackground,
     window_style: ardia_theme::plugin_overlay::WindowStyle,
     shown: Option<BackdropLayerSpec>,
     target: Option<BackdropLayerSpec>,

@@ -25,6 +25,7 @@ pub const TAIL_SHOWN: usize = 6;
 
 pub struct PluginInspectorView {
     snapshot: InspectorSnapshot,
+    background: crate::window::backdrop::material::WindowBackground,
     hovered: Option<u64>,
     inspection: inspection::Inspection,
     lights: Option<gpui::Point<gpui::Pixels>>,
@@ -56,6 +57,7 @@ impl PluginInspectorView {
         .detach();
         let mut view = PluginInspectorView {
             snapshot: InspectorSnapshot::default(),
+            background: Default::default(),
             hovered: None,
             inspection: inspection::state(),
             lights: None,
@@ -441,7 +443,7 @@ impl Render for PluginInspectorView {
             "",
             window.appearance(),
         );
-        crate::window::backdrop::material::sync_background(&look, window);
+        self.background.sync(&look, window);
         let p = &look.p;
         let banner = self.snapshot.safe_mode.clone();
         let latched = self.snapshot.latched || banner.is_some();
