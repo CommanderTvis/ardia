@@ -68,11 +68,11 @@ GCLIENT
     touch "$tree/.deps-$pin"
   fi
   python3 "$repo/scripts/engine/android/prepare.py" "$PWD"
-  export PYTHONPATH="$repo/scripts/agent/python-worker-cap${PYTHONPATH:+:$PYTHONPATH}"
   gn_flags=$(python3 "$repo/scripts/engine/android/prepare.py" --gn-args "$cpu")
-  gn gen out/Ardia --root-target="//ardia/android:all" --args="$gn_flags"
+  PYTHONPATH="$repo/scripts/agent/python-worker-cap${PYTHONPATH:+:$PYTHONPATH}" \
+    gn gen out/Ardia --root-target="//ardia/android:all" --args="$gn_flags"
   gn check out/Ardia --root-target="//ardia/android:all" "//ardia/android:*"
-  autoninja -j "$(nproc)" -C out/Ardia //ardia/android:ardia_chromium_apk //ardia/android:ardia_chromium_aar
+  autoninja -j "$(nproc)" -C out/Ardia ardia/android:ardia_chromium_apk ardia/android:ardia_chromium_aar
 )
 cd "$tree/chromium/src"
 if ! python3 "$repo/scripts/engine/android/bundle.py" "$PWD/out/Ardia" "$abi" "$results/engine" "$work/webview/root/chromium-asm"; then
