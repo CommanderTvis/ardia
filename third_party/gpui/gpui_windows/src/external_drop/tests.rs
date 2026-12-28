@@ -3,13 +3,14 @@ use std::mem::ManuallyDrop;
 use gpui::{point, px};
 use windows::Win32::{
     Foundation::{DV_E_FORMATETC, E_NOTIMPL},
+    Globalization::WideCharToMultiByte,
     System::{
         Com::{IAdviseSink, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM_0},
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
         Ole::{CF_DIB, DROPEFFECT_MOVE},
     },
 };
-use windows::core::{BOOL, HRESULT, Ref, Result, implement};
+use windows::core::{BOOL, HRESULT, PCSTR, Ref, Result, implement};
 
 use super::*;
 
@@ -125,9 +126,21 @@ fn a_dragged_link_brings_its_address_and_text() {
         items(Some(page), Some("An example"))
     );
     assert_eq!(
-        dropped(&[(*NARROW_URL, b"https://example.com/\0junk".to_vec()), text]),
+        dropped(&[(*ANSI_URL, b"https://example.com/\0junk".to_vec()), text]),
         items(Some("https://example.com/"), Some("An example"))
     );
+}
+
+#[test]
+fn an_older_links_address_is_read_in_this_computers_encoding() {
+    let page = "https://example.com/caf\u{e9}";
+    let wide: Vec<u16> = page.encode_utf16().collect();
+    let mut bytes = vec![0; wide.len() * 4];
+    let length =
+        unsafe { WideCharToMultiByte(CP_ACP, 0, &wide, Some(&mut bytes), PCSTR::null(), None) };
+    bytes.truncate(length as usize);
+    assert!(std::str::from_utf8(&bytes).is_err(), "{bytes:?}");
+    assert_eq!(dropped(&[(*ANSI_URL, bytes)]), items(Some(page), None));
 }
 
 #[test]

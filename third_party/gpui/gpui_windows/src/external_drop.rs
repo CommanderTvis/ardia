@@ -4,6 +4,7 @@ use gpui::{ExternalItems, ExternalPaths, FileDropEvent, Pixels, Point};
 use gpui_util::ResultExt;
 use windows::Win32::{
     Foundation::{HGLOBAL, S_OK},
+    Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar},
     System::{
         Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL},
         Ole::{
@@ -19,7 +20,7 @@ use crate::clipboard::{LockedGlobal, register_clipboard_format, wide_text, with_
 
 static WIDE_URL: LazyLock<u16> =
     LazyLock::new(|| register_clipboard_format(w!("UniformResourceLocatorW")) as u16);
-static NARROW_URL: LazyLock<u16> =
+static ANSI_URL: LazyLock<u16> =
     LazyLock::new(|| register_clipboard_format(w!("UniformResourceLocator")) as u16);
 
 struct Medium(STGMEDIUM);
@@ -57,12 +58,15 @@ impl Drop for Medium {
     }
 }
 
-fn narrow_text(bytes: &[u8]) -> String {
+fn ansi_text(bytes: &[u8]) -> String {
     let end = bytes
         .iter()
         .position(|byte| *byte == 0)
         .unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..end]).into_owned()
+    let mut wide = vec![0; end];
+    let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
+    let length = unsafe { MultiByteToWideChar(CP_ACP, flags, &bytes[..end], Some(&mut wide)) };
+    String::from_utf16_lossy(&wide[..length as usize])
 }
 
 fn files(data: &IDataObject) -> Option<ExternalPaths> {
@@ -76,7 +80,7 @@ fn files(data: &IDataObject) -> Option<ExternalPaths> {
 
 fn items(data: &IDataObject) -> Option<ExternalItems> {
     let url = Medium::text(data, *WIDE_URL, wide_text)
-        .or_else(|| Medium::text(data, *NARROW_URL, narrow_text));
+        .or_else(|| Medium::text(data, *ANSI_URL, ansi_text));
     let text =
         Medium::text(data, CF_UNICODETEXT.0, wide_text).map(|text| text.replace("\r\n", "\n"));
     ExternalItems::from_drag(url, text)
