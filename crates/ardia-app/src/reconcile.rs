@@ -6939,7 +6939,7 @@ mod tests {
                 (0x4E, alt_shift, "a split view"),
                 (0x32, alt, "another tab"),
                 (0x39, alt, "another tab"),
-                (0x61, alt, "another tab"),
+                (0x62, alt, "another tab"),
                 (0x69, alt, "another tab"),
                 (0x58, alt_shift, "another tab"),
                 (0x5A, alt_shift, "another tab"),
