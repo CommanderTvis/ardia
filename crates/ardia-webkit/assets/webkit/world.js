@@ -446,16 +446,24 @@
   const nonEditableInputs = new Set(["hidden", "button", "submit", "reset", "image"]);
   const scriptClicks = new WeakSet();
   addEventListener("click", (e) => {
-    if (typed || e.isTrusted || navigator.userActivation?.isActive) return;
+    if (typed) return;
     const field = e.composedPath()[0] || e.target;
-    if (field.tagName !== "INPUT" || (field.type !== "checkbox" && field.type !== "radio")) return;
+    if (e.isTrusted || navigator.userActivation?.isActive) {
+      scriptClicks.delete(field);
+      return;
+    }
+    if (field.tagName === "INPUT" && field.type !== "checkbox" && field.type !== "radio") return;
     scriptClicks.add(field);
     queueMicrotask(() => scriptClicks.delete(field));
   }, true);
   const noteEdit = (e) => {
     if (typed || !e.isTrusted) return;
     const field = e.composedPath()[0] || e.target;
-    if (scriptClicks.has(field) || (field.tagName === "INPUT" && nonEditableInputs.has(field.type))) return;
+    if (field.tagName === "INPUT") {
+      if (nonEditableInputs.has(field.type) || scriptClicks.has(field)) return;
+    } else if (e.type === "input" && !("inputType" in e) && scriptClicks.delete(field)) {
+      return;
+    }
     if (e.type === "change" && !["INPUT", "SELECT", "TEXTAREA"].includes(field.tagName)) return;
     typed = true;
     post("typed");

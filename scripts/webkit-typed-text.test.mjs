@@ -43,6 +43,38 @@ test("script clicks can produce trusted input and change events on checkboxes an
   }
 });
 
+test("a script click inside a closed shadow root consumes only the matching input", async () => {
+  for (const next of ["input", "click", "later"]) {
+    const { posted, send } = page();
+    const host = { tagName: "MY-SWITCH" };
+    send("click", host, { isTrusted: false });
+    if (next === "input") {
+      send("input", host);
+      assert.deepEqual(posted, [], "the scripted toggle is retargeted to the host");
+    } else if (next === "click") {
+      send("click", host);
+    } else {
+      await Promise.resolve();
+    }
+    send("input", host);
+    assert.deepEqual(posted, [["typed"]], next);
+  }
+});
+
+test("a script click cannot hide text edits or edits in another closed component", () => {
+  for (const type of ["beforeinput", "input"]) {
+    const { posted, send } = page();
+    const host = { tagName: "DIV" };
+    send("click", host, { isTrusted: false });
+    send(type, host, { inputType: "insertText" });
+    assert.deepEqual(posted, [["typed"]], type);
+  }
+  const { posted, send } = page();
+  send("click", { tagName: "MY-SWITCH" }, { isTrusted: false });
+  send("input", { tagName: "MY-SWITCH" });
+  assert.deepEqual(posted, [["typed"]]);
+});
+
 test("a custom control forwarding a user gesture still protects the changed checkbox", () => {
   const { posted, send } = page(true);
   const field = input("checkbox");
