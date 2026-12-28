@@ -7,11 +7,11 @@ import { STUCK } from "../lib/stuck.mjs";
 
 const folder = "scripts/ci";
 const shortWaits = [
-  /\btimeout: ?(?!STUCK\b)[\w.]/g,
+  /\btimeout["']?\s*:\s*(?!STUCK\b)[\w.]/g,
   /(?<!\\)\$\{?SECONDS\}? +-[gl][et] +\d/g,
   /\(\( *SECONDS *[<>]=? *\d/g,
   /\bfor +_ +in +\$\(seq\b/g,
-  /\bread\b[^\n;|&]* -t *(?!1\b)\d[^\n;|&]*/g,
+  /(?<!\b(?:until|while +!) +(?:IFS=\S* +)?)\bread\b[^\n;|&]* -\w*t *\d/g,
 ];
 const offenders = (source) => shortWaits
   .flatMap((pattern) => [...source.matchAll(pattern)].map((found) => source.slice(0, found.index).split("\n").length)).sort((a, b) => a - b);
@@ -38,6 +38,13 @@ test("the CI script wait rule rejects short limits and allows waits for an event
     "(( SECONDS < 10 )) || exit 99",
     "for _ in $(seq 200); do",
     "read -r -t 10 result <&3 || exit 1",
+    "read -r -t 1 result || exit 7",
+    "read -rt 1 result || exit 7",
+    "while read -r -t 1 line; do echo \"$line\"; done",
+    "timeout:  10000",
+    "timeout : 10000",
+    "timeout:\n  10000",
+    '"timeout": 10000',
   ]) assert.deepEqual(offenders(`\n${bad}`), [2], bad);
   for (const good of [
     'spawnSync("bash", args, { timeout: STUCK })',
@@ -45,6 +52,8 @@ test("the CI script wait rule rejects short limits and allows waits for an event
     'until read -r -t 1 result <&3; do [[ -d "$RUNNER_TEMP" ]] || exit 1; done',
     "assert.match(step.run, /\\$SECONDS -ge 300/, id);",
     "sleep() { SECONDS=1000; }",
+    "timeout:\n  STUCK,",
+    'while ! IFS= read -r -t 1 result <&3; do [[ -d "$RUNNER_TEMP" ]] || exit 1; done',
     "for line in $(seq 300); do echo \"$line\"; done",
     "timeout() { return 1; }",
     'step["timeout-minutes"]',
