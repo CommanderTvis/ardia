@@ -51,6 +51,10 @@ $testBuild = Test-Path -LiteralPath (Join-Path (Split-Path -Parent $exe) "Ardia.
 if ($NoFeatures -and $testBuild) { throw "'$App' carries an Ardia.test-build marker, so -NoFeatures wouldn't check the package people run" }
 $dataDir = Join-Path $outRoot "scratch-data"
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$trusted = @($me, "S-1-5-18", "S-1-5-32-544") | Select-Object -Unique | ForEach-Object { "*${_}:(OI)(CI)F" }
+$icacls = & icacls.exe $dataDir /inheritance:r /grant:r $trusted 2>&1
+if ($LASTEXITCODE -ne 0) { throw "icacls couldn't keep other users out of '$dataDir': $icacls" }
 
 $seedSession = [ordered]@{
   version = 2
