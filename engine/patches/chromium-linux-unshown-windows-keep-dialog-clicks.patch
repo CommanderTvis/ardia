@@ -92,7 +92,7 @@ Removable when Chromium's monitor ignores windows that were never shown.
    // widget should be ignored.
    auto* widget1 = CreateTopLevelNativeWidget();
    WidgetStationarityMonitor::GetInstance().TrackWidget(*widget1);
-+  widget1->Show();
++  widget1->ShowInactive();
    widget1->CloseNow();
    ui::MouseEvent mouse_event(ui::EventType::kMousePressed, gfx::Point(),
                               gfx::Point(), ui::EventTimeForNow(), ui::EF_NONE,

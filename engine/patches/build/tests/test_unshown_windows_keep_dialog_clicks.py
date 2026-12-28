@@ -7,7 +7,13 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[4]
 PATCHES = REPO / 'engine/patches'
-MONITOR = 'ui/views/input_protection/widget_stationarity_monitor.cc'
+MONITOR = 'ui/views/input_protection/widget_stationarity_monitor'
+
+RAW_PTR = """
+template <class T, int Traits = 0>
+using raw_ptr = T*;
+constexpr int SetExperimental = 0;
+"""
 
 UPSTREAM = r"""
     return;
@@ -34,6 +40,7 @@ WidgetStationarityMonitor::RegisterStationarityChangedCallback(
 FIXTURE = r"""
 #include <cassert>
 #include <set>
+@INCLUDES@
 
 namespace gfx { struct Rect {}; }
 struct Widget {
@@ -53,10 +60,9 @@ struct WidgetStationarityMonitor : WidgetObserver {
   void TrackWidget(Widget& widget);
   void OnWidgetBoundsChanged(Widget* widget, const gfx::Rect& new_bounds);
   void OnWidgetDestroying(Widget* widget);
-@VISIBILITY@
+@MEMBERS@
   void NotifyStationaryStateChanged() { ++waits; }
   int waits = 0;
-  std::set<Widget*> never_shown_widgets_;
   Observations widget_observations_;
 };
 
@@ -92,30 +98,34 @@ int main() {
 """
 
 
-def linux_monitor():
-    code = UPSTREAM.lstrip('\n')
+def linux_hunks(path):
     for step in (PATCHES / 'series').read_text().splitlines():
         fields = step.split()
         if len(fields) < 2 or fields[0] != 'chromium' or (fields[2:] and 'linux' not in fields[2].split(',')):
             continue
         patch = (PATCHES / fields[1]).read_text()
-        if f'\n+++ b/{MONITOR}\n' not in patch:
+        if f'\n+++ b/{path}\n' not in patch:
             continue
-        section = patch.split(f'\n+++ b/{MONITOR}\n')[1].split('\n--- a/')[0]
+        section = patch.split(f'\n+++ b/{path}\n')[1].split('\n--- a/')[0]
         for hunk in re.split(r'^@@[^\n]*\n', section, flags=re.M)[1:]:
-            lines = [line for line in hunk.split('\n') if line]
-            before = ''.join(line[1:] + '\n' for line in lines if line[0] in ' -')
-            if code.count(before) != 1:
-                raise AssertionError(f"{fields[1]} no longer applies to this test's copy of {MONITOR}")
-            code = code.replace(before, ''.join(line[1:] + '\n' for line in lines if line[0] in ' +'))
+            yield fields[1], [line for line in hunk.split('\n') if line]
+
+
+def linux_monitor():
+    code = UPSTREAM.lstrip('\n')
+    for name, lines in linux_hunks(MONITOR + '.cc'):
+        before = ''.join(line[1:] + '\n' for line in lines if line[0] in ' -')
+        if code.count(before) != 1:
+            raise AssertionError(f"{name} no longer applies to this test's copy of {MONITOR}.cc")
+        code = code.replace(before, ''.join(line[1:] + '\n' for line in lines if line[0] in ' +'))
     return code.split('base::CallbackListSubscription')[0]
 
 
 def program_source():
-    code = linux_monitor()
-    declared = 'WidgetStationarityMonitor::OnWidgetVisibilityChanged(' in code
-    visibility = '  void OnWidgetVisibilityChanged(Widget* widget, bool visible) override;' if declared else ''
-    return FIXTURE.replace('@VISIBILITY@', visibility).replace('@CODE@', code)
+    added = [line[1:] for _, lines in linux_hunks(MONITOR + '.h') for line in lines if line[0] == '+']
+    includes = '\n'.join(line for line in added if line.startswith('#include'))
+    members = '\n'.join(line for line in added if not line.startswith('#include'))
+    return FIXTURE.replace('@INCLUDES@', includes).replace('@MEMBERS@', members).replace('@CODE@', linux_monitor())
 
 
 class UnshownWindowsKeepDialogClicksTest(unittest.TestCase):
@@ -124,9 +134,12 @@ class UnshownWindowsKeepDialogClicksTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source, program = Path(folder) / 'monitor.cc', Path(folder) / 'monitor'
             source.write_text(program_source())
+            stub = Path(folder) / 'base/memory/raw_ptr.h'
+            stub.parent.mkdir(parents=True)
+            stub.write_text(RAW_PTR)
             compiler = shutil.which('clang++') or shutil.which('g++')
             built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-                                    str(source), '-o', str(program)], capture_output=True, text=True, timeout=120)
+                                    '-I', folder, str(source), '-o', str(program)], capture_output=True, text=True, timeout=120)
             self.assertEqual(built.returncode, 0, built.stderr)
             ran = subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
             self.assertEqual(ran.returncode, 0, ran.stderr)
