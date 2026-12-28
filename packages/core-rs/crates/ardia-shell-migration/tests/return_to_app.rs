@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ardia_shell_migration::names::{self, Direction};
-use ardia_shell_migration::{return_chromium, Faults, Layout, Outcome, Sealer};
+use ardia_shell_migration::{migrate_chromium, return_chromium, Faults, Layout, Outcome, Sealer};
 use common::*;
 use serde_json::{json, Value};
 
@@ -50,6 +50,13 @@ fn key_of(chromium: &Path) -> Value {
     state["os_crypt"]["encrypted_key"].clone()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Older {
+    Nothing,
+    OwnKey,
+    SameKey,
+}
+
 struct Case {
     _scratch: Scratch,
     sealer: FakeDpapi,
@@ -58,7 +65,7 @@ struct Case {
     key: String,
 }
 
-fn case(name: &str, older: bool) -> Case {
+fn case(name: &str, older: Older) -> Case {
     let scratch = Scratch::new(name);
     let sealer = FakeDpapi::new();
     let local = scratch.0.join("Local");
@@ -73,10 +80,11 @@ fn case(name: &str, older: bool) -> Case {
             ("Default", "never used"),
         ],
     );
-    if older {
+    if older != Older::Nothing {
+        let own = sealed_key(&sealer, 7);
         seed(
             &target,
-            &sealed_key(&sealer, 7),
+            if older == Older::SameKey { &key } else { &own },
             &[("Default", "older default"), ("Ardia p-old", "older only")],
         );
     }
@@ -104,7 +112,7 @@ fn kept(case: &Case) -> Vec<PathBuf> {
 
 #[test]
 fn a_new_app_folder_gets_every_web_profile_with_its_key_and_the_default_under_the_apps_name() {
-    let case = case("return-fresh", false);
+    let case = case("return-fresh", Older::Nothing);
     let before = files(&case.layout.rnw_data);
     let report = return_chromium(&case.layout, &case.sealer, &Faults::default());
     assert_eq!(report.outcome, Outcome::Migrated, "{}", report.to_json());
@@ -126,7 +134,7 @@ fn a_new_app_folder_gets_every_web_profile_with_its_key_and_the_default_under_th
 
 #[test]
 fn older_data_in_the_apps_folder_is_kept_aside_with_its_own_key() {
-    let case = case("return-older", true);
+    let case = case("return-older", Older::OwnKey);
     let older = key_of(&case.target);
     let report = return_chromium(&case.layout, &case.sealer, &Faults::default());
     assert_eq!(report.outcome, Outcome::Migrated, "{}", report.to_json());
@@ -139,11 +147,69 @@ fn older_data_in_the_apps_folder_is_kept_aside_with_its_own_key() {
 }
 
 #[test]
+fn profiles_the_web_version_got_from_the_app_come_back_as_the_web_version_left_them() {
+    let scratch = Scratch::new("return-round-trip");
+    let sealer = FakeDpapi::new();
+    let local = scratch.0.join("Local");
+    let (app, web) = (local.join("Ardia/User Data"), local.join("Ardia WebUI/Chromium"));
+    let key = sealed_key(&sealer, 7);
+    seed(
+        &app,
+        &key,
+        &[("Default", "before the web version"), ("Ardia p-work", "work before")],
+    );
+    let there = Layout::standard(&local, &scratch.0.join("Roaming"), false);
+    let moved = migrate_chromium(&there, &sealer, &Faults::default());
+    assert_eq!(moved.outcome, Outcome::Migrated, "{}", moved.to_json());
+    assert_eq!(key_of(&web), json!(key), "both folders have one key");
+    for (folder, now) in [
+        ("Ardia default", "since the web version"),
+        ("Ardia p-work", "work since"),
+    ] {
+        write(&web.join(folder).join("Network/Cookies"), now.as_bytes());
+    }
+    let back = Layout::back_to_app(&local, false);
+    let report = return_chromium(&back, &sealer, &Faults::default());
+    assert_eq!(report.outcome, Outcome::Migrated, "{}", report.to_json());
+    assert_eq!(says(&app, "Default").as_deref(), Some("since the web version"));
+    assert_eq!(says(&app, "Ardia p-work").as_deref(), Some("work since"));
+}
+
+#[test]
+fn a_failed_try_never_takes_away_a_profile_that_was_there() {
+    for older in [Older::OwnKey, Older::SameKey] {
+        for stop in 0..12 {
+            for fail in 1..12 {
+                let case = case(&format!("return-fail-{older:?}-{stop}-{fail}"), older);
+                if stop > 0 {
+                    let faults = Faults {
+                        crash_at_commit: Some(stop),
+                        ..Faults::default()
+                    };
+                    return_chromium(&case.layout, &case.sealer, &faults);
+                }
+                let had = says(&case.target, "Default");
+                let faults = Faults {
+                    fail_at_commit: Some(fail),
+                    ..Faults::default()
+                };
+                return_chromium(&case.layout, &case.sealer, &faults);
+                let has = says(&case.target, "Default");
+                assert!(
+                    had.is_none() || has.is_some(),
+                    "{older:?}: {had:?} was gone after stop {stop} and failure {fail}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_stop_at_any_step_loses_nothing_and_the_next_start_finishes() {
-    for older in [false, true] {
+    for older in [Older::Nothing, Older::OwnKey, Older::SameKey] {
         let mut stops = 0;
         for at in 1.. {
-            let case = case(&format!("return-stop-{older}-{at}"), older);
+            let case = case(&format!("return-stop-{older:?}-{at}"), older);
             let before = files(&case.layout.rnw_data);
             let faults = Faults {
                 crash_at_commit: Some(at),
@@ -164,19 +230,19 @@ fn a_stop_at_any_step_loses_nothing_and_the_next_start_finishes() {
             );
             assert_eq!(key_of(&case.target), json!(case.key), "stop {at}");
             assert_eq!(
-                finished.counts.key_shared, 0,
+                finished.counts.key_shared,
+                u64::from(older == Older::SameKey),
                 "stop {at} was taken for the app's own data"
             );
-            if older {
+            if older != Older::Nothing {
                 let has = |folder, text| {
                     kept(&case)
                         .iter()
                         .any(|aside| says(aside, folder).as_deref() == Some(text))
                 };
-                assert!(
-                    has("Default", "older default") && has("Ardia p-old", "older only"),
-                    "stop {at}"
-                );
+                let only = has("Ardia p-old", "older only")
+                    || says(&case.target, "Ardia p-old").as_deref() == Some("older only");
+                assert!(has("Default", "older default") && only, "{older:?} stop {at}");
             }
         }
         assert!(stops >= 5, "only {stops} steps were stopped");

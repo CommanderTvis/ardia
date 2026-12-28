@@ -726,3 +726,28 @@ fn a_stop_at_any_step_of_the_windows_import_is_finished_by_the_next_start() {
     }
     assert!(stops >= 6, "only {stops} steps were stopped");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_linked_sealed_folder_in_the_app_is_refused_before_anything_moves() {
+    for folder in WINDOWS.sealed {
+        let (earlier, _) = windows_profile();
+        let (data, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for name in ["sync-key-x64.dpapi", "account-x61.dpapi"] {
+            std::fs::write(outside.path().join(name), "not Ardia's").unwrap();
+        }
+        std::os::unix::fs::symlink(outside.path(), data.path().join(folder)).unwrap();
+        std::fs::write(data.path().join(SESSION), "older session").unwrap();
+        let before = (snapshot(outside.path()), snapshot(data.path()));
+        let refused = import_with(&WINDOWS, earlier.path(), data.path(), 7, &|_| Ok(()));
+        assert!(
+            matches!(refused, Err(Failure::Untouched(_))),
+            "{folder}: {refused:?}"
+        );
+        assert_eq!(
+            (snapshot(outside.path()), snapshot(data.path())),
+            before,
+            "{folder}"
+        );
+    }
+}

@@ -985,6 +985,10 @@ impl Run<'_> {
         Ok(())
     }
 
+    fn replaces_present(&self, mode: Mode) -> bool {
+        mode == Mode::Replace || self.direction == Direction::BackToApp
+    }
+
     fn reconcile(&self, progress: &mut Progress, webui: &WebUIState) -> io::Result<()> {
         let staging = self.staging(false)?;
         let live = self.chromium(false)?;
@@ -1040,7 +1044,7 @@ impl Run<'_> {
             self.save_progress(progress)?;
         }
         for to in &pending {
-            if progress.mode == Mode::Restored
+            if !self.replaces_present(progress.mode)
                 && self.live().and_then(|live| live.entry(to)).map_err(swap)? == Entry::Directory
             {
                 continue;
@@ -1183,7 +1187,7 @@ impl Run<'_> {
                         }
                         None => false,
                     };
-                    if mode == Mode::Restored && present {
+                    if !self.replaces_present(mode) && present {
                         continue;
                     }
                     profiles.push((from, to));
@@ -1215,9 +1219,9 @@ impl Run<'_> {
         };
         self.counts.key_shared = u64::from(progress.mode == Mode::Restored);
 
-        let swapped_here = !progress.local_state;
+        let undoes_a_failure = self.direction == Direction::BackToApp || !progress.local_state;
         if let Err((stage, error)) = self.swap(&mut progress, &webui) {
-            if swapped_here && !crashed(&error) {
+            if undoes_a_failure && !crashed(&error) {
                 if let Err(stopped) = self.roll_back(&mut progress) {
                     if crashed(&stopped) {
                         return Err((stage, stopped));
@@ -1269,7 +1273,7 @@ impl Run<'_> {
                 continue;
             }
             progress.installed.remove(&to);
-            if progress.mode == Mode::Restored && in_live {
+            if !self.replaces_present(progress.mode) && in_live {
                 profiles.push((from, to));
                 continue;
             }

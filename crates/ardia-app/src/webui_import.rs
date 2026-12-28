@@ -242,6 +242,15 @@ pub fn import_with(
             data_dir.display()
         ))));
     }
+    for folder in earlier.sealed {
+        let at = data_dir.join(folder);
+        if std::fs::symlink_metadata(&at).is_ok() && !crate::adopt::real_dir(&at).map_err(failed)? {
+            return Err(failed(invalid(format!(
+                "{} isn't a real folder",
+                at.display()
+            ))));
+        }
+    }
     let staging = data_dir.join(earlier.staging);
     let imported = match stage(earlier, engine_dir, data_dir, &staging) {
         Ok(targets) => install(
