@@ -580,9 +580,9 @@ pub const METHODS: &[SocketMethod] = &[
 mod tests {
     #[test]
     fn every_system_can_name_an_arm() {
-        let (first, second) = (super::arm_id(), super::arm_id());
-        let first = first.expect("an arm id");
+        let id = || super::arm_id().expect("an arm id");
+        let (first, second) = (id(), id());
         assert!(first.strip_prefix("f-").is_some_and(|hex| hex.len() == 32));
-        assert_ne!(Some(first), second);
+        assert_ne!(first, second);
     }
 }

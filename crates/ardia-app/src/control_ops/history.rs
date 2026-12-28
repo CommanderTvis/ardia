@@ -500,20 +500,15 @@ mod tests {
             engine: String::new(),
         };
         let connection = u64::MAX;
-        let first = handle(connection, page("https://a.example/")).expect("a handle");
+        let named = |url: &str| handle(connection, page(url)).expect("a handle");
+        let first = named("https://a.example/");
         assert_eq!(first.len(), 41);
-        assert_eq!(
-            handle(connection, page("https://a.example/")).as_ref(),
-            Some(&first)
-        );
-        assert_ne!(
-            handle(connection, page("https://b.example/")).as_ref(),
-            Some(&first)
-        );
+        assert_eq!(named("https://a.example/"), first);
+        assert_ne!(named("https://b.example/"), first);
         drop_handles(connection);
         assert_ne!(
-            handle(connection, page("https://a.example/")).as_ref(),
-            Some(&first),
+            named("https://a.example/"),
+            first,
             "a new table names the same page anew"
         );
         drop_handles(connection);
