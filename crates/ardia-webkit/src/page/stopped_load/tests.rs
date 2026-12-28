@@ -202,6 +202,12 @@ fn only_an_address_with_a_new_fragment_moves_within_the_page() {
         ("https://b.test/one?x=1#two", Some(page), false),
         ("https://a.test/one?x=1#two", None, false),
     ] {
-        assert_eq!(moves_within_page(url, shown), within, "{url} on {shown:?}");
+        for (reloads, sends) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(
+                moves_within_page(url, shown, reloads, sends),
+                within && !reloads && !sends,
+                "{url} on {shown:?}: reloads={reloads}, sends={sends}"
+            );
+        }
     }
 }

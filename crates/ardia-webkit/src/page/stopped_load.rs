@@ -78,9 +78,9 @@ impl StoppedLoad {
     }
 }
 
-pub fn moves_within_page(url: &str, shown: Option<&str>) -> bool {
+pub fn moves_within_page(url: &str, shown: Option<&str>, reloads: bool, sends: bool) -> bool {
     let page = |url: &str| url.split('#').next().unwrap_or_default().to_owned();
-    url.contains('#') && shown.is_some_and(|shown| page(shown) == page(url))
+    !reloads && !sends && url.contains('#') && shown.is_some_and(|shown| page(shown) == page(url))
 }
 
 #[cfg(test)]

@@ -251,12 +251,14 @@ pub(super) fn decide_navigation(
         delegate.ivars().site_data_navigation.take();
     }
     let allow_now = !waits_for_rules(&url) || sent_by_browser(delegate, &url);
+    let reloads = unsafe { action.navigationType() } == WKNavigationType::Reload;
+    let stays = moves_within_page(&url, current.as_deref(), reloads, sends(action));
     let settle = settle_page_decision(
         PageDecision {
             web: Weak::from_retained(&web.retain()),
             preferences: preferences.retain(),
             profile,
-            loads: !steps && !moves_within_page(&url, current.as_deref()),
+            loads: !steps && !stays,
             url,
             current,
             owner,

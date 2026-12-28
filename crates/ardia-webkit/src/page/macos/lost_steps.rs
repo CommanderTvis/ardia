@@ -7,15 +7,18 @@ fn is(asked: &Retained<WKNavigation>, navigation: Option<&WKNavigation>) -> bool
     navigation.is_some_and(|navigation| std::ptr::eq(&**asked, navigation))
 }
 
+pub(super) fn sends(action: &WKNavigationAction) -> bool {
+    let method = unsafe { action.request() }.HTTPMethod();
+    method.is_some_and(|method| method.to_string() != "GET")
+}
+
 pub(super) fn note_history_step(
     delegate: &PageDelegate,
     action: &WKNavigationAction,
 ) -> Option<Retained<WKNavigation>> {
     let navigation = main_frame_navigation(action)
         .and_then(|navigation| unsafe { Retained::retain(navigation.cast_mut()) })?;
-    let request = unsafe { action.request() };
-    let (asked, method) = (request.URL(), request.HTTPMethod());
-    let sends_nothing = method.is_none_or(|method| method.to_string() == "GET");
+    let asked = unsafe { action.request() }.URL();
     let same = |one: &Retained<WKNavigation>, other: &Retained<WKNavigation>| {
         Retained::as_ptr(one) == Retained::as_ptr(other)
     };
@@ -28,7 +31,7 @@ pub(super) fn note_history_step(
     ivars
         .lost_step
         .borrow_mut()
-        .asked(navigation.clone(), sends_nothing, same, leads_to);
+        .asked(navigation.clone(), !sends(action), same, leads_to);
     Some(navigation)
 }
 

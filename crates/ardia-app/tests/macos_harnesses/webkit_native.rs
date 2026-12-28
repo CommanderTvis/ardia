@@ -2198,12 +2198,22 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         let typed: Act = |tab, url| page::load(tab, url);
         let followed: Act =
             |tab, url| page::evaluate(tab, &format!("location.href = {url:?}"), Box::new(|_| {}));
-        let (first, second) = ("/restored-held", "/theme");
-        for (name, open, forward) in [
-            ("Back over a typed address", typed, false),
-            ("Forward over a typed address", typed, true),
-            ("Back over a page's own link", followed, false),
-            ("Forward over a page's own link", followed, true),
+        let reloaded: Act = |tab, _| {
+            HOLD_RESTORED.store(true, std::sync::atomic::Ordering::SeqCst);
+            page::reload(tab, false);
+        };
+        let pages = ("/restored-held", "/theme");
+        for (name, open, forward, (first, second)) in [
+            ("Back over a typed address", typed, false, pages),
+            ("Forward over a typed address", typed, true, pages),
+            ("Back over a page's own link", followed, false, pages),
+            ("Forward over a page's own link", followed, true, pages),
+            (
+                "Back over a reload of an address with a fragment",
+                reloaded,
+                false,
+                ("/theme", "/restored-held#part"),
+            ),
         ] {
             let path = if forward { second } else { first };
             let step = if forward {
@@ -2231,6 +2241,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 }
                 let came = arrives(path, &|| step(&tab));
                 pump(Duration::from_millis(200));
+                HOLD_RESTORED.store(false, std::sync::atomic::Ordering::SeqCst);
                 let placed = target.is_some()
                     && history_entry(&web, 0).as_ref().map(Retained::as_ptr)
                         == target.as_ref().map(Retained::as_ptr);
