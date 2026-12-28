@@ -47,9 +47,18 @@
 #include "ui/gfx/geometry/size.h"
 #include "url/origin.h"
 
+namespace content {
+extern void (*g_ardia_media_sound)(WebContents* contents,
+                                   const MediaPlayerId& id,
+                                   double volume,
+                                   bool loop);
+}
+
 namespace ardia::desktop {
 
 namespace {
+
+constexpr base::TimeDelta kSoundReportDelay = base::Milliseconds(100);
 
 bool HasMediaSessionVideo(const media_session::mojom::MediaSessionInfo& info) {
   if (!info.audio_video_states) {
@@ -179,6 +188,7 @@ DesktopTabObserver* DesktopTabObserver::Attach(
   }
   if (observer) {
     static base::NoDestructor<PageQuestionObserver> page_questions;
+    content::g_ardia_media_sound = &DesktopTabObserver::NoteMediaSound;
     DevToolsWindow::ardia_devtools_changed = [](content::WebContents* tab) {
       if (auto* bound = DesktopTabObserver::FromWebContents(tab)) {
         bound->SetDevToolsOpen(
@@ -524,7 +534,50 @@ void DesktopTabObserver::MediaSessionPositionChanged(
   UpdateNowPlaying();
 }
 
+void DesktopTabObserver::NoteMediaSound(content::WebContents* contents,
+                                        const content::MediaPlayerId& id,
+                                        double volume,
+                                        bool loop) {
+  if (DesktopTabObserver* observer = FromWebContents(contents)) {
+    observer->player_sounds_.Note(id, volume, loop);
+    observer->ReportSoundSoon();
+  }
+}
+
+void DesktopTabObserver::MediaStartedPlaying(const MediaPlayerInfo& info,
+                                             const content::MediaPlayerId& id) {
+  player_sounds_.Start(id, info.has_audio);
+  ReportSoundSoon();
+}
+
+void DesktopTabObserver::MediaStoppedPlaying(const MediaPlayerInfo&,
+                                             const content::MediaPlayerId& id,
+                                             MediaStoppedReason) {
+  player_sounds_.Stop(id);
+  ReportSoundSoon();
+}
+
+void DesktopTabObserver::MediaMetadataChanged(
+    const MediaPlayerInfo& info,
+    const content::MediaPlayerId& id) {
+  player_sounds_.SetHasAudio(id, info.has_audio);
+  ReportSoundSoon();
+}
+
+void DesktopTabObserver::MediaDestroyed(const content::MediaPlayerId& id) {
+  player_sounds_.Forget(id);
+  ReportSoundSoon();
+}
+
+void DesktopTabObserver::ReportSoundSoon() {
+  if (media_session_sample_.active && !sound_timer_.IsRunning()) {
+    sound_timer_.Start(FROM_HERE, kSoundReportDelay, this,
+                       &DesktopTabObserver::UpdateNowPlaying);
+  }
+}
+
 void DesktopTabObserver::UpdateNowPlaying() {
+  media_session_sample_.sound = player_sounds_.Heard();
   if (media_position_) {
     media_session_sample_.position =
         media_position_->GetPositionAtTime(base::TimeTicks::Now())
@@ -534,10 +587,12 @@ void DesktopTabObserver::UpdateNowPlaying() {
         duration.is_max() || duration.is_zero()
             ? std::nullopt
             : std::optional<double>(duration.InSecondsF());
+    media_session_sample_.endless = duration.is_max();
     media_session_sample_.playback_rate = media_position_->playback_rate();
   } else {
     media_session_sample_.position.reset();
     media_session_sample_.duration.reset();
+    media_session_sample_.endless.reset();
     media_session_sample_.playback_rate = 1.0;
   }
   media_session_sample_.now_ms =
@@ -577,6 +632,13 @@ void DesktopTabObserver::EmitNowPlaying(
     payload.Set("position", state->position);
     payload.Set("duration", state->duration ? base::Value(*state->duration)
                                             : base::Value());
+    if (state->endless) {
+      payload.Set("endless", *state->endless);
+    }
+    if (state->sound) {
+      payload.Set("volume", state->sound->volume);
+      payload.Set("loop", state->sound->loop);
+    }
     payload.Set("playbackRate", state->playback_rate);
     payload.Set("timestamp", state->timestamp);
     payload.Set("hasVideo", state->has_video);
@@ -865,6 +927,7 @@ void DesktopTabObserver::DidToggleFullscreenModeForTab(bool entered_fullscreen,
 
 void DesktopTabObserver::WebContentsDestroyed() {
   SetDevToolsOpen(false);
+  sound_timer_.Stop();
   media_session_receiver_.reset();
   media_session_sample_ = {};
   media_position_.reset();

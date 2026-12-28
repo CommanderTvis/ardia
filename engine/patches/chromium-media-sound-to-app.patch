@@ -1,0 +1,111 @@
+A media element tells the browser how loud it is and whether it loops: when its player is made and on every change.
+Chromium only reports whether it is muted, so the Linux and Windows apps never knew a page's volume. The hook is null until
+the shared desktop layer installs it.
+--- a/content/browser/media/media_web_contents_observer.cc
++++ b/content/browser/media/media_web_contents_observer.cc
+@@ -34,6 +34,11 @@
+ 
+ namespace content {
+ 
++void (*g_ardia_media_sound)(WebContents* contents,
++                            const MediaPlayerId& id,
++                            double volume,
++                            bool loop) = nullptr;
++
+ namespace {
+ 
+ AudibleMetrics* GetAudibleMetrics() {
+@@ -444,6 +449,14 @@
+ 
+   player_info->set_muted(muted);
+   NotifyAudioStreamMonitorIfNeeded();
++}
++
++void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
++    OnArdiaSoundChanged(double volume, bool loop) {
++  if (g_ardia_media_sound) {
++    g_ardia_media_sound(media_web_contents_observer_->web_contents_impl(),
++                        media_player_id_, volume, loop);
++  }
+ }
+ 
+ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+--- a/content/browser/media/media_web_contents_observer.h
++++ b/content/browser/media/media_web_contents_observer.h
+@@ -244,6 +244,7 @@
+     void OnMediaPlaying() override;
+     void OnMediaPaused(bool stream_ended) override;
+     void OnMutedStatusChanged(bool muted) override;
++    void OnArdiaSoundChanged(double volume, bool loop) override;
+     void OnMediaMetadataChanged(
+         bool has_audio,
+         bool has_video,
+--- a/media/mojo/mojom/media_player.mojom
++++ b/media/mojo/mojom/media_player.mojom
+@@ -94,6 +94,7 @@
+ 
+   // Notifies that the muted status of the media player has changed.
+   OnMutedStatusChanged(bool muted);
++  OnArdiaSoundChanged(double volume, bool loop);
+ 
+   // Notifies that the media metadata of the media player has changed, along
+   // with the kind of tracks the media player has, and the type of content.
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -884,6 +884,9 @@
+   } else {
+     HTMLElement::ParseAttribute(params);
+   }
++  if (name == html_names::kLoopAttr || name == html_names::kMutedAttr) {
++    ArdiaReportSound();
++  }
+ }
+ 
+ void HTMLMediaElement::CheckMutedAttributeWouldMute() {
+@@ -1817,6 +1820,7 @@
+   GetMediaPlayerHostRemote().OnMediaPlayerAdded(
+       std::move(media_player_remote), AddMediaPlayerObserverAndPassReceiver(),
+       web_media_player_->GetPlayerId());
++  ArdiaReportSound();
+ 
+   if (GetLayoutObject())
+     GetLayoutObject()->SetShouldDoFullPaintInvalidation();
+@@ -3509,6 +3513,7 @@
+ 
+   if (web_media_player_)
+     web_media_player_->SetVolume(EffectiveMediaVolume());
++  ArdiaReportSound();
+ 
+   autoplay_policy_->StopAutoplayMutedWhenVisible();
+ }
+@@ -3561,6 +3566,7 @@
+   // information.
+   if (web_media_player_)
+     web_media_player_->SetVolume(EffectiveMediaVolume());
++  ArdiaReportSound();
+ 
+   autoplay_policy_->StopAutoplayMutedWhenVisible();
+ }
+@@ -5315,6 +5321,12 @@
+ void HTMLMediaElement::DidPlayerMutedStatusChange(bool muted) {
+   for (auto& observer : media_player_observer_remote_set_->Value())
+     observer->OnMutedStatusChanged(muted);
++}
++
++void HTMLMediaElement::ArdiaReportSound() {
++  for (auto& observer : media_player_observer_remote_set_->Value()) {
++    observer->OnArdiaSoundChanged(EffectiveMediaVolume(), Loop());
++  }
+ }
+ 
+ void HTMLMediaElement::DidMediaMetadataChange(
+--- a/third_party/blink/renderer/core/html/media/html_media_element.h
++++ b/third_party/blink/renderer/core/html/media/html_media_element.h
+@@ -641,6 +641,7 @@
+   void DidPlayerStartPlaying() override;
+   void DidPlayerPaused(bool stream_ended) override;
+   void DidPlayerMutedStatusChange(bool muted) override;
++  void ArdiaReportSound();
+   void DidMediaMetadataChange(bool has_audio,
+                               bool has_video,
+                               media::AudioCodec audio_codec,
