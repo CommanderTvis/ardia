@@ -31,6 +31,32 @@ let ops = vec![Clear(3)];
   assert.deepEqual(savedInputs("nothing to replay"), []);
 });
 
+test("every step a hunt can print is accepted", () => {
+  const steps = [
+    "vec![CreateProfile, LastWindow, NewTab(0, true, Some(15), false), DropTabsInProfile(vec![130], 134, None, List(None))]",
+    "vec![Rearrange(Box::new(MoveGroup(0, None, true, None))), DropTabsInProfile(vec![], 0, Some(4), Row)]",
+    "vec![RestoreCrafted(104, Box::new(Crafted { tabs: vec![(1, None, Some(0), None, false)], groups: vec![(None, true, false)], folders: 0, splits: vec![(false, vec![(5, None)])], active: Some(1), wild: false}), true)]",
+  ];
+  assert.deepEqual(savedInputs(steps.join("\n")), steps);
+});
+
+test("a list with other code in it is refused as a whole", () => {
+  for (const code of [
+    'vec![{ std::process::Command::new("sh").status().unwrap(); Clear(1) }]',
+    "vec![Clear(std::process::id() as u8)]",
+    "vec![Clear(1)]; std::process::abort(); vec![Clear(1)]",
+    'vec![Clear(include_bytes!("/etc/passwd")[0])]',
+    "vec![Clear(run())]",
+    "vec![Clear(Command::new())]",
+    "vec![Clear(1), #[cfg(all())] Clear(2)]",
+    "vec![Clear(1) /* ] */]",
+    "vec![Crafted { tabs: { 1 } }]",
+    "vec![Clear(1)] || vec![Clear(|| 1)]",
+  ]) {
+    assert.throws(() => savedInputs(`vec![Clear(1)]\n  ${code}\n`), /so nothing was run: vec!\[/, code);
+  }
+});
+
 test("every input becomes a test of its own", () => {
   const rust = replayTests(INPUTS.slice(0, 2), "0123456789abcdef");
   assert.match(rust, /fn state_hunt_replay_0123456789a_0\(\) \{[^}]*let ops: Vec<Op> = vec!\[Clear\(1\)\];/);
@@ -61,7 +87,6 @@ const project = (name) => {
   for (const folder of [bin, join(repo, "scripts/agent"), join(repo, dirname(TESTS))]) mkdirSync(folder, { recursive: true });
   for (const file of ["state-hunt", "state-hunt.mjs", "state-replay.mjs"]) cpSync(join(here, file), join(repo, "scripts/agent", file));
   writeFileSync(join(repo, TESTS), "// the tests\n");
-  writeFileSync(join(repo, ".gitignore"), "target/\n");
   const says = (lines) => writeFileSync(join(repo, "crates/ardia-state/says"), lines.map((line, at) => `${at} ${line}\n`).join(""));
   const exe = join(bin, "integration-1a2b");
   writeFileSync(exe, `#!/bin/bash
@@ -83,6 +108,7 @@ echo '${JSON.stringify({ target: { name: "integration" }, executable: exe })}'
 `);
   for (const file of [exe, join(bin, "cargo")]) chmodSync(file, 0o755);
   git(repo, "init", "-q");
+  writeFileSync(join(repo, ".git/info/exclude"), "target/\n");
   const commit = () => {
     git(repo, "add", "--all");
     git(repo, "commit", "-q", "-m", "a version");
@@ -159,6 +185,10 @@ test("a replay that can't run fails and says why", () => {
   assert.match(replay("--before", "no-such-commit").stderr, /state-hunt: no-such-commit isn't a commit in this checkout/);
   const hunt = (...args) => spawnSync(join(here, "state-hunt"), args, { cwd: scratch, encoding: "utf8" });
   assert.match(hunt("--before", "HEAD").stderr, /--before goes with --replay/);
+  writeFileSync(join(scratch, "crafted"), "vec![Clear(exit(1))]");
+  const crafted = hunt("--replay", "crafted", "--out", join(scratch, "out"));
+  assert.equal(crafted.status, 1);
+  assert.match(crafted.stderr, /so nothing was run: vec!\[Clear\(exit\(1\)\)\]/);
   writeFileSync(join(scratch, "empty"), "nothing");
   const empty = hunt("--replay", "empty", "--out", join(scratch, "out"));
   assert.equal(empty.status, 1);

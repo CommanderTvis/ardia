@@ -32,7 +32,8 @@ kind can be missing by chance. A replay takes 2 to 3 minutes:
   scripts/agent/run --ci --runner ubuntu -- scripts/agent/state-hunt --replay LIST --before $(git merge-base HEAD origin/main)
 
   --replay LIST    run every input in LIST once more: a failures.txt, or any text with inputs at the end of its lines, such
-                   as what a hunt printed. Keep it where git doesn't ignore it, or scripts/agent/run leaves it out
+                   as what a hunt printed. Steps of the random test are all an input may hold; with any other code in the
+                   list nothing runs. Keep it where git doesn't ignore it, or scripts/agent/run leaves it out
   --before COMMIT  replay at this commit too, and say which inputs are fixed, fail the same way or fail only here
 
 Exits 0 when the hunt ran, whatever it found, and 1 when the test didn't build or didn't run.`;

@@ -13,9 +13,14 @@ const VERDICTS = [
   ["fine", "fail in neither"],
 ];
 
+const PART = String.raw`vec!\[|Box::new\(|Crafted \{|(?:tabs|groups|folders|splits|active|wild): |(?:true|false|[A-Z][A-Za-z]*|\d+)(?![\w:!])|[()\]},]| `;
+const INPUT = new RegExp(`^vec!\\[(?:${PART})*\\]$`);
+
 export function savedInputs(text) {
-  const inputs = text.split(/\r?\n/).map((line) => /vec!\[.*\]\s*$/.exec(line)?.[0].trim());
-  return [...new Set(inputs.filter(Boolean))];
+  const inputs = text.split(/\r?\n/).flatMap((line) => /vec!\[.*\]\s*$/.exec(line)?.[0].trim() ?? []);
+  const refused = inputs.find((input) => !INPUT.test(input));
+  if (refused) throw new Error(`a line has more than steps of the random test in its vec![…], so nothing was run: ${refused.slice(0, 300)}`);
+  return [...new Set(inputs)];
 }
 
 const testName = (commit, at) => `state_hunt_replay_${commit.slice(0, 11)}_${at}`;
