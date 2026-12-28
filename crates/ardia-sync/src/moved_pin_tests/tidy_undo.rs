@@ -6,18 +6,13 @@ use ardia_state::model::{TabPage, TabPin};
 use ardia_state::tidy::{Tidied, TidyScope, can_undo_tidy, tidied_in, tidy_plan_in};
 use ardia_state::{TabId, WindowId};
 
-use super::rebase_tests::default_profile;
-use super::tests::{Mac, mac, open_win, pstr, tmp};
+use super::edit;
+use crate::rebase_tests::default_profile;
+use crate::tests::{Mac, mac, open_win, pstr, tmp};
 
 const MINE: &str = "https://site.example/mine";
 const OTHER: &str = "https://site.example/other";
 const START: &str = "https://start.example/";
-
-fn edit(m: &Mac, action: Action) {
-    let before = m.store.snapshot();
-    m.store.dispatch(action).unwrap();
-    m.engine.note_pin_choices(&before, &m.store.snapshot());
-}
 
 fn open_page(m: &Mac, window: &WindowId, url: &str) -> TabId {
     let tab = NewTab {

@@ -60,8 +60,6 @@ mod settings_commit_tests;
 mod skipped_profile_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tidy_undo_tests;
 mod turn_on;
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
