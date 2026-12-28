@@ -635,7 +635,7 @@
     {
       "id": "desktop-media:nowPlaying",
       "source": "page",
-      "guard": "DesktopTabObserver observes Chromium's content::MediaSession and forwards page-supplied metadata, artwork URLs, actions, and playback position to GPUI as a main-frame nowPlaying bridge pageMessage: BuildDesktopNowPlaying truncates title, artist, and album to 1024 UTF-8 code points without splitting multi-byte characters, AllowedArtworkUrl and PickBestArtworkUrl admit only http://, https://, or data:image/ URLs up to 1 MiB, MediaSessionActionName maps only the fixed allowlist of Media Session actions deduplicated and capped at 32, numeric fields drop non-finite values and clamp position within [0, duration], and the origin comes from the primary main frame's browser-verified url::Origin (empty when opaque); GPUI re-sanitizes through NowPlaying::sanitized and fetches remote artwork only through media_artwork",
+      "guard": "DesktopTabObserver observes Chromium's content::MediaSession and forwards page-supplied metadata, artwork URLs, actions, and playback position to GPUI as a main-frame nowPlaying bridge pageMessage: BuildDesktopNowPlaying truncates title, artist, and album to 1024 UTF-8 code points without splitting multi-byte characters, AllowedArtworkUrl and PickBestArtworkUrl admit only http://, https://, or data:image/ URLs up to 1 MiB, MediaSessionActionName maps only the fixed allowlist of Media Session actions deduplicated and capped at 32, numeric fields drop non-finite values and clamp position within [0, duration], DesktopPlayerVolumes::Note drops a non-finite volume, clamps it to [0, 1] and rounds it to whole percent, and volume changes are reported at most every 100 ms, and the origin comes from the primary main frame's browser-verified url::Origin (empty when opaque); GPUI re-sanitizes through NowPlaying::sanitized and fetches remote artwork only through media_artwork",
       "detected": false,
       "checks": [
         "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_media_policy.h#BuildDesktopNowPlaying",
@@ -815,6 +815,19 @@
       ],
       "findings": [
         "D5"
+      ],
+      "detected": false
+    },
+    {
+      "id": "other-app-drag:ExternalItems",
+      "source": "other-app",
+      "guard": "A link or text another program drags over the Windows or Mac app is measured before it is decoded: a value over ExternalItems::MAX_BYTES (4 MiB) is left out whole, never cut, and a link beside it stays. Web addresses together get the same 4 MiB on the Mac; Windows reads one. Files win over both. The views open only http(s) links, at most 50, and search or insert text only where it was dropped",
+      "checks": [
+        "third_party/gpui/gpui/src/interactive.rs#pub fn fits",
+        "third_party/gpui/gpui_windows/src/external_drop/tests.rs#oversized_text_is_left_out_whole_and_keeps_the_link_beside_it",
+        "third_party/gpui/gpui_macos/src/window/external_drop.rs#oversized_text_is_left_out_whole_and_keeps_the_link_beside_it",
+        "crates/ardia-ui/src/sidebar/drag.rs#fn is_web_drop",
+        "crates/ardia-ui/src/window/page_overlays.rs#pub fn dropped_entries"
       ],
       "detected": false
     },
