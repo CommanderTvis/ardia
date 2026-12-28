@@ -181,6 +181,32 @@ impl BrowserWindowView {
         }
     }
 
+    pub(super) fn spring_edge_back(&mut self, from: f32, window: &gpui::Window, cx: &gpui::App) {
+        let limit = ardia_theme::layout::sidebar_width_limit(Some(crate::scale::points(
+            window.viewport_size().width,
+        )));
+        let stretched = !(ardia_theme::layout::SIDEBAR_MIN_WIDTH..=limit).contains(&from);
+        self.edge_spring = if stretched && !self.reduce_motion(cx) {
+            crate::sidebar::resize::EdgeSpring::back(
+                from,
+                self.saved_sidebar_width(window),
+                crate::sidebar::motion_clock::now(),
+            )
+        } else {
+            None
+        };
+    }
+
+    fn saved_sidebar_width(&self, window: &gpui::Window) -> f32 {
+        let (width, _) = crate::scale::logical_size(window.viewport_size());
+        self.state.sidebar_width(Some(width))
+    }
+
+    pub(super) fn springing_width(&self, window: &gpui::Window, now: Instant) -> Option<f32> {
+        self.edge_spring?
+            .width(self.saved_sidebar_width(window), now)
+    }
+
     pub(crate) fn dock_moving(&self, now: Instant) -> bool {
         self.dock.running(now) || self.float_morph.running(now) || self.float_peek.running(now)
     }

@@ -180,7 +180,7 @@ pub struct BrowserWindowView {
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
     pub(super) dock_slide: Option<super::dock_motion::DockSlide>,
-    edge_spring: Option<crate::sidebar::resize::EdgeSpring>,
+    pub(super) edge_spring: Option<crate::sidebar::resize::EdgeSpring>,
     slide_frames: Option<crate::window::slide_frames::SlideFrames>,
     pub(crate) peek: Motion,
     pub(crate) float_morph: Motion,
@@ -3227,32 +3227,6 @@ impl BrowserWindowView {
             .window(self.window_id.as_str())
             .is_some_and(|w| w.kind.shows_sidebar())
             && self.state.effective_layout(self.window_id.as_str()) != EffectiveLayout::TopStrip
-    }
-
-    fn spring_edge_back(&mut self, from: f32, window: &Window, cx: &App) {
-        let limit = ardia_theme::layout::sidebar_width_limit(Some(crate::scale::points(
-            window.viewport_size().width,
-        )));
-        let stretched = !(ardia_theme::layout::SIDEBAR_MIN_WIDTH..=limit).contains(&from);
-        self.edge_spring = if stretched && !self.reduce_motion(cx) {
-            crate::sidebar::resize::EdgeSpring::back(
-                from,
-                self.saved_sidebar_width(window),
-                crate::sidebar::motion_clock::now(),
-            )
-        } else {
-            None
-        };
-    }
-
-    fn saved_sidebar_width(&self, window: &Window) -> f32 {
-        let (width, _) = crate::scale::logical_size(window.viewport_size());
-        self.state.sidebar_width(Some(width))
-    }
-
-    fn springing_width(&self, window: &Window, now: Instant) -> Option<f32> {
-        self.edge_spring?
-            .width(self.saved_sidebar_width(window), now)
     }
 
     fn resize_sidebar(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
