@@ -249,6 +249,124 @@ mod tests {
     }
 
     #[test]
+    fn every_reachable_pinch_keeps_a_usable_scale_and_ends_by_its_thresholds() {
+        const PHASES: [TouchPhase; 4] = [
+            TouchPhase::Started,
+            TouchPhase::Moved,
+            TouchPhase::Ended,
+            TouchPhase::Cancelled,
+        ];
+        const DELTAS: [f32; 10] = [
+            f32::MIN,
+            -1.5,
+            -1.0,
+            -0.5,
+            0.0,
+            1.0,
+            f32::MAX,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let step = |mut tracker: PinchTracker, phase, delta, reduce, idle| {
+            let mut log = Log {
+                reduce,
+                idle,
+                ..Log::default()
+            };
+            let event = PinchEvent {
+                delta,
+                phase,
+                ..PinchEvent::default()
+            };
+            tracker.step(&event, &mut log);
+            (tracker, log.calls)
+        };
+        let start = PinchTracker::default();
+        let mut seen = std::collections::HashSet::from([start.scale.0.to_bits()]);
+        let mut waiting = vec![start];
+        while let Some(before) = waiting.pop() {
+            for (phase, delta) in PHASES.into_iter().flat_map(|p| DELTAS.map(|d| (p, d))) {
+                let case = format!("{before:?} {phase:?} {delta}");
+                let (after, calls) = step(before, phase, delta, false, false);
+                let scale = after.scale.0;
+                assert!((0.01..=100.0).contains(&scale), "{case}: {scale}");
+                let mut reached = if phase == TouchPhase::Started {
+                    start.scale
+                } else {
+                    before.scale
+                };
+                let from = reached.0;
+                reached.step(delta);
+                if !delta.is_finite() {
+                    assert_eq!(reached.0, from, "{case}");
+                }
+                let magnification = reached.magnification();
+                let outcome = if magnification >= 0.3 {
+                    "open"
+                } else if magnification <= -0.25 {
+                    "close"
+                } else {
+                    "settle"
+                };
+                let follow = format!("follow {:.2}", magnification as f32);
+                let (kept, expected) = match phase {
+                    TouchPhase::Started => (reached, vec!["begin", &follow]),
+                    TouchPhase::Moved => (reached, vec![follow.as_str()]),
+                    TouchPhase::Ended => (start.scale, vec![outcome]),
+                    TouchPhase::Cancelled => (start.scale, vec!["settle"]),
+                };
+                assert_eq!(after.scale, kept, "{case}");
+                assert_eq!(calls, expected, "{case}");
+                let commits = phase == TouchPhase::Ended && outcome != "settle";
+                let reduced = if commits { vec![outcome] } else { vec![] };
+                assert_eq!(
+                    step(before, phase, delta, true, false),
+                    (after, reduced.into_iter().map(String::from).collect()),
+                    "{case}"
+                );
+                assert_eq!(
+                    step(before, phase, delta, false, true),
+                    (after, vec![]),
+                    "{case}"
+                );
+                if seen.insert(scale.to_bits()) {
+                    waiting.push(after);
+                }
+            }
+            assert!(seen.len() < 200, "the search never ends");
+        }
+        assert!(seen.len() > 30, "{}", seen.len());
+    }
+
+    #[test]
+    fn every_pinch_retraced_step_by_step_ends_where_it_began() {
+        const FACTORS: [f32; 6] = [0.5, 0.8, 0.95, 1.05, 1.25, 2.0];
+        let mut paths = vec![vec![]];
+        for _ in 0..5 {
+            let longer: Vec<Vec<f32>> = paths
+                .iter()
+                .flat_map(|path| FACTORS.map(|factor| [path.as_slice(), &[factor]].concat()))
+                .collect();
+            for path in &longer {
+                let mut scales = vec![1.0];
+                for factor in path {
+                    scales.push(scales[scales.len() - 1] * factor);
+                }
+                let back = scales.iter().rev().skip(1).copied();
+                let there_and_back: Vec<f32> = scales.iter().copied().chain(back).collect();
+                let mut scale = PinchScale::default();
+                for pair in there_and_back.windows(2) {
+                    scale.step(pair[1] / pair[0] - 1.0);
+                }
+                assert!(scale.magnification().abs() < 1e-5, "{path:?}: {scale:?}");
+                assert_eq!(outcome(&there_and_back), "settle", "{path:?}");
+            }
+            paths = longer;
+        }
+    }
+
+    #[test]
     fn a_step_follows_then_settles_or_commits() {
         let mut log = Log::default();
         pinch_step(&mut log, TouchPhase::Started, 0.0);

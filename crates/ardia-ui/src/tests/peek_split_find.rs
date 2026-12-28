@@ -1108,7 +1108,9 @@ fn a_little_ardia_pinched_back_to_its_size_stays_little(cx: &mut TestAppContext)
     ] {
         assert!(!pinch_at(&mut v, center, p, d));
     }
-    assert!(!host.calls().contains(&HostCall::LittleToMain(little)));
+    let calls = host.calls();
+    assert!(!calls.contains(&HostCall::LittleToMain(little.clone())));
+    assert!(!calls.contains(&HostCall::CloseWindow(little)));
 }
 
 #[gpui::test]
