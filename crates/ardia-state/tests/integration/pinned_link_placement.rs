@@ -1,7 +1,8 @@
 use crate::common::{World, check_invariants};
-use ardia_state::actions::Action;
+use ardia_state::actions::{Action, NewTab};
 use ardia_state::model::{TabLayout, TabPin};
 use ardia_state::settings::{NewTabPosition, SettingsPatch, TabStripMode};
+use ardia_state::splits::SplitSide;
 use ardia_state::{TabId, WindowId};
 
 const POSITIONS: [NewTabPosition; 3] = [
@@ -33,6 +34,14 @@ fn pinned_window(position: NewTabPosition, pin: TabPin) -> (World, WindowId, Tab
         tab: pinned.clone(),
     });
     (w, win, pinned, regular)
+}
+
+fn first_unpinned(w: &World, win: &WindowId) -> TabId {
+    w.order(win)
+        .iter()
+        .find(|t| !w.state.in_pinned_container(t.as_str()))
+        .expect("an unpinned tab in the window")
+        .clone()
 }
 
 fn positioned_index(
@@ -78,19 +87,85 @@ fn background_links_from_a_pinned_tab_stack_in_order_at_the_end() {
 }
 
 #[test]
-fn cmd_click_groups_from_a_pinned_tab_stay_at_the_end_under_bottom() {
+fn a_new_cmd_click_group_from_a_pinned_tab_stays_just_below_the_pinned_tabs() {
     let (mut w, win, pinned, _) = pinned_window(NewTabPosition::Bottom, TabPin::Row);
+    let below = first_unpinned(&w, &win);
     w.set_setting("cmdClickCreatesTabGroup", true);
     let first = w.open_child(&win, &pinned, "https://first.example/", true);
     let second = w.open_child(&win, &pinned, "https://second.example/", true);
-    let order = w.order(&win);
-    assert_eq!(order[order.len() - 2..], [first.clone(), second.clone()]);
+    let at = index_of(&w, &win, &first);
+    assert_eq!(
+        w.order(&win)[at..at + 3],
+        [first.clone(), second.clone(), below]
+    );
     let group = w
         .state
         .group_of(first.as_str())
         .expect("the clicks made a group");
     assert_eq!(group.tab_ids, [first, second]);
     assert_eq!(group.pinned_opener_id.as_ref(), Some(&pinned));
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_split_opened_from_a_pinned_tab_stays_just_below_the_pinned_tabs() {
+    for pin in PINS {
+        let (mut w, win, _, _) = pinned_window(NewTabPosition::Bottom, pin);
+        let below = first_unpinned(&w, &win);
+        let pane = w
+            .act(Action::OpenSplitPane {
+                window: win.clone(),
+                side: SplitSide::Right,
+                url: Some("https://split.example/".into()),
+            })
+            .tab
+            .expect("a pane");
+        assert_eq!(index_of(&w, &win, &pane) + 1, index_of(&w, &win, &below));
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
+fn a_link_the_page_opens_in_a_split_stays_just_below_the_pinned_tabs() {
+    for pin in PINS {
+        let (mut w, win, pinned, _) = pinned_window(NewTabPosition::Bottom, pin);
+        let below = first_unpinned(&w, &win);
+        let link = w
+            .act(Action::NewTab {
+                window: win.clone(),
+                tab: NewTab {
+                    url: Some("https://split.example/".into()),
+                    opener: Some(pinned),
+                    background: true,
+                    opens_split: true,
+                    ..NewTab::default()
+                },
+            })
+            .tab
+            .expect("a tab");
+        assert_eq!(index_of(&w, &win, &link) + 1, index_of(&w, &win, &below));
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
+fn a_link_from_a_pinned_folder_tab_goes_to_the_end_under_bottom() {
+    let mut w = World::new();
+    let win = w.open();
+    w.set_setting("newTabPosition", NewTabPosition::Bottom);
+    let member = w.open_tab(&win, "https://member.example/");
+    w.act(Action::GroupTabs {
+        tabs: vec![member.clone()],
+        name: "Pinned".into(),
+        pinned: true,
+    });
+    w.open_tab(&win, "https://a.example/");
+    w.open_tab(&win, "https://b.example/");
+    w.act(Action::ActivateTab {
+        tab: member.clone(),
+    });
+    let link = w.open_child(&win, &member, "https://link.example/", true);
+    assert_eq!(index_of(&w, &win, &link), w.order(&win).len() - 1);
     check_invariants(&w.state);
 }
 
