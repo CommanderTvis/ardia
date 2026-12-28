@@ -1,5 +1,6 @@
 use super::*;
 use ardia_engine::{BrowserEngine as _, EngineBackend, TabOffer};
+use futures::FutureExt as _;
 
 impl BlockerWorld {
     fn left_without_pages(backend: EngineBackend) -> (Self, EngineProfileId) {
@@ -179,13 +180,19 @@ fn a_call_on_a_released_profile_ends_at_once_and_the_profile_loads_again() {
     };
     world.world.engine.close_profile(profile);
     let before = hidden_windows();
-    let answer = futures::executor::block_on(app.blocker_call(profile, "null".into(), false));
+    let mut call = std::pin::pin!(app.blocker_call(profile, "null".into(), false));
+    let at_once = call.as_mut().now_or_never();
+    let answer = (at_once.clone()).unwrap_or_else(|| futures::executor::block_on(call));
     let opened = hidden_windows() - before;
     assert!(
         opened <= 1,
         "a released profile cost {opened} hidden windows and ended with {answer:?}"
     );
-    assert_eq!(answer, Err("profile gone".to_owned()));
+    assert_eq!(
+        at_once,
+        Some(Err("profile gone".to_owned())),
+        "the call did not end at once: {answer:?}"
+    );
     assert!(!app.bridge.lock().blocker.loaded.contains_key(&profile));
 
     world.show(&world.work);
