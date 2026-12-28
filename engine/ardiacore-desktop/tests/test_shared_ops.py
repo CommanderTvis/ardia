@@ -4398,7 +4398,13 @@ void TestThePagesVolumeReachesTheApp() {
   auto wc = std::make_unique<content::WebContents>(nullptr, 5);
   auto* tab = DesktopTabObserver::Attach(wc.get(), "t-volume", std::move(delegate));
   Observer* observer = tab;
-  const auto says = [&](std::string_view field) { return sent.back().payload.FindString("json")->find(field) != std::string::npos; };
+  const auto volume_in = [](const SentEvent& event) {
+    const std::string& json = *event.payload.FindString("json");
+    const std::string field = "\"volume\":";
+    const size_t at = json.find(field);
+    return at == std::string::npos ? std::string() : json.substr(at + field.size(), json.find_first_of(",}", at) - at - field.size());
+  };
+  const auto volume = [&] { return volume_in(sent.back()); };
   const auto fire = [] { assert(base::OneShotTimer::delay == 0.1); return base::OneShotTimer::Fire(); };
   sent.clear();
   base::OneShotTimer::task = nullptr;
@@ -4412,35 +4418,35 @@ void TestThePagesVolumeReachesTheApp() {
   observer->MediaStartedPlaying({false, true}, song);
   assert(!base::OneShotTimer::task && sent.empty());
   tab->MediaSessionInfoChanged(playing());
-  assert(sent.size() == 1 && says("\"volume\":0.9") && !says("endless"));
+  assert(sent.size() == 1 && volume() == "0.9");
 
   for (int step = 1; step <= 50; ++step) content::g_ardia_media_volume(wc.get(), song, step / 100.0);
-  assert(sent.size() == 1 && fire() && sent.size() == 2 && says("\"volume\":0.5") && !fire());
+  assert(sent.size() == 1 && fire() && sent.size() == 2 && volume() == "0.5" && !fire());
   content::g_ardia_media_volume(wc.get(), song, 0.75);
   for (int frame = 1; frame <= 5; ++frame) tab->MediaSessionPositionChanged(MediaPosition(1.0, base::Seconds(20), base::Seconds(2.0 * frame)));
-  for (size_t at = 2; at < sent.size(); ++at) assert(sent[at].payload.FindString("json")->find("\"volume\":0.5") != std::string::npos);
-  assert(sent.size() == 7 && fire() && sent.size() == 8 && says("\"volume\":0.75"));
+  for (size_t at = 2; at < sent.size(); ++at) assert(volume_in(sent[at]) == "0.5");
+  assert(sent.size() == 7 && fire() && sent.size() == 8 && volume() == "0.75");
   tab->MediaSessionPositionChanged(std::nullopt);
   sent.resize(2);
   content::g_ardia_media_volume(wc.get(), song, 0.5);
-  assert(fire() && sent.size() == 3 && says("\"volume\":0.5"));
+  assert(fire() && sent.size() == 3 && volume() == "0.5");
   sent.resize(2);
 
   content::g_ardia_media_volume(wc.get(), advert, 0);
   observer->MediaStartedPlaying({true, true}, advert);
   assert(fire() && sent.size() == 2);
   content::g_ardia_media_volume(wc.get(), song, 0);
-  assert(fire() && sent.size() == 3 && says("\"volume\":0"));
+  assert(fire() && sent.size() == 3 && volume() == "0");
   content::g_ardia_media_volume(wc.get(), advert, 0.25);
-  assert(fire() && sent.size() == 4 && says("\"volume\":0.25"));
+  assert(fire() && sent.size() == 4 && volume() == "0.25");
   observer->MediaStoppedPlaying({true, true}, advert, Observer::MediaStoppedReason::kUnspecified);
-  observer->MediaDestroyed(advert);
-  assert(fire() && sent.size() == 5 && says("\"volume\":0"));
+  assert(fire() && sent.size() == 5 && volume() == "0");
 
-  tab->MediaSessionPositionChanged(MediaPosition(1.0, base::Seconds(20), base::Seconds(1)));
-  assert(sent.size() == 6 && says("\"endless\":false"));
-  tab->MediaSessionPositionChanged(MediaPosition(1.0, base::TimeDelta::Max(), base::Seconds(1)));
-  assert(sent.size() == 7 && says("\"endless\":true"));
+  observer->MediaStartedPlaying({true, true}, advert);
+  content::g_ardia_media_volume(wc.get(), advert, 0.25);
+  assert(fire() && sent.size() == 6 && volume() == "0.25");
+  observer->MediaDestroyed(advert);
+  assert(fire() && sent.size() == 7 && volume() == "0");
 
   content::g_ardia_media_volume(wc.get(), song, 1);
   assert(base::OneShotTimer::task);

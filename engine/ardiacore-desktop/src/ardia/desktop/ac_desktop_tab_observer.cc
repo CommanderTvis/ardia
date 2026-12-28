@@ -587,12 +587,10 @@ void DesktopTabObserver::UpdateNowPlaying() {
         duration.is_max() || duration.is_zero()
             ? std::nullopt
             : std::optional<double>(duration.InSecondsF());
-    media_session_sample_.endless = duration.is_max();
     media_session_sample_.playback_rate = media_position_->playback_rate();
   } else {
     media_session_sample_.position.reset();
     media_session_sample_.duration.reset();
-    media_session_sample_.endless.reset();
     media_session_sample_.playback_rate = 1.0;
   }
   media_session_sample_.now_ms =
@@ -632,9 +630,6 @@ void DesktopTabObserver::EmitNowPlaying(
     payload.Set("position", state->position);
     payload.Set("duration", state->duration ? base::Value(*state->duration)
                                             : base::Value());
-    if (state->endless) {
-      payload.Set("endless", *state->endless);
-    }
     if (state->volume) {
       payload.Set("volume", *state->volume);
     }

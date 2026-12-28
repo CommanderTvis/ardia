@@ -93,11 +93,10 @@ int main() {
   media::DesktopMediaSessionSample sample;
   sample.active = sample.playing = true;
   const auto unknown = media::BuildDesktopNowPlaying(sample);
-  assert(!unknown->volume && !unknown->endless);
+  assert(!unknown->volume);
   sample.volume = 0.5;
-  sample.endless = true;
   const auto known = media::BuildDesktopNowPlaying(sample);
-  assert(known->volume == 0.5 && known->endless == true);
+  assert(known->volume == 0.5);
   assert(!media::SameDesktopNowPlaying(unknown, known));
   assert(media::SameDesktopNowPlaying(known, media::BuildDesktopNowPlaying(sample)));
   sample.volume = 0.51;

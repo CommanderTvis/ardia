@@ -4234,12 +4234,11 @@ class MediaPolicyTests(unittest.TestCase):
         for event in ('NoteMediaVolume', 'MediaStartedPlaying', 'MediaStoppedPlaying', 'MediaMetadataChanged', 'MediaDestroyed'):
             self.assertIn('ReportVolumeSoon();', body(event), event)
         self.assertIn('media_session_sample_.volume = player_volumes_.Heard();', body('UpdateNowPlaying'))
-        self.assertIn('media_session_sample_.endless = duration.is_max();', body('UpdateNowPlaying'))
         self.assertIn('volume_timer_.Stop();', body('WebContentsDestroyed'))
         app = (REPO / 'crates/ardia-ui/src/media/session.rs').read_text()
-        for field in ('volume', 'endless'):
-            self.assertIn(f'payload.Set("{field}", ', body('EmitNowPlaying'))
-            self.assertIn(f'fields.get("{field}")', app)
+        self.assertIn('payload.Set("volume", ', body('EmitNowPlaying'))
+        self.assertIn('fields.get("volume")', app)
+        self.assertNotIn('endless', observer)
 
     def test_playback_rate_bounds_and_script_builder(self):
         compiler = os.environ.get('CXX', 'c++')

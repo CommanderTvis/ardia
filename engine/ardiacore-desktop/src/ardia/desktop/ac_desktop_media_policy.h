@@ -237,7 +237,6 @@ struct DesktopMediaSessionSample {
   std::optional<std::string> artwork;
   std::optional<double> position;
   std::optional<double> duration;
-  std::optional<bool> endless;
   std::optional<double> volume;
   double playback_rate = 1.0;
   double now_ms = 0.0;
@@ -252,7 +251,6 @@ struct DesktopNowPlaying {
   std::string playback_state;
   double position = 0.0;
   std::optional<double> duration;
-  std::optional<bool> endless;
   std::optional<double> volume;
   double playback_rate = 1.0;
   double timestamp = 0.0;
@@ -288,7 +286,6 @@ inline std::optional<DesktopNowPlaying> BuildDesktopNowPlaying(
       std::isfinite(sample.playback_rate) ? sample.playback_rate : 1.0;
   state.timestamp = std::isfinite(sample.now_ms) ? sample.now_ms : 0.0;
   state.has_video = sample.has_video;
-  state.endless = sample.endless;
   state.volume = sample.volume;
   for (const DesktopMediaSessionAction action : sample.actions) {
     if (state.actions.size() >= kMaxActions) {
