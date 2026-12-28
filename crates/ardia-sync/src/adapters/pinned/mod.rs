@@ -556,16 +556,17 @@ fn note_folds_in_applied(cx: &CycleContext, profile: &ProfileId, state: &ScopeSt
     let mut folds: Vec<(String, Option<String>)> = Vec::new();
     for (pinned, prefix) in [(true, PIN_NEST_GROUP), (false, open_tabs::OPEN_GROUP)] {
         let local = local_group_depths(&s, profile, pinned);
-        let applied: HashMap<&str, Value> = state
-            .base
-            .iter()
-            .filter_map(|(key, text)| {
-                Some((key.strip_prefix(prefix)?, serde_json::from_str(text).ok()?))
+        let applied: Vec<(String, Value)> = state
+            .base_keys_with(prefix)
+            .into_iter()
+            .filter_map(|key| {
+                let value = serde_json::from_str(state.base.get(&key)?).ok()?;
+                Some((key[prefix.len()..].to_owned(), value))
             })
             .collect();
         let parents: HashMap<&str, Option<&str>> = applied
             .iter()
-            .map(|(group, value)| (*group, value.get("p").and_then(Value::as_str)))
+            .map(|(group, value)| (group.as_str(), value.get("p").and_then(Value::as_str)))
             .collect();
         for &group in parents.keys().filter(|g| !local.contains_key(**g)) {
             let above = ancestors_of(group, |g| parents.get(g).copied().flatten());
