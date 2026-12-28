@@ -66,6 +66,10 @@ void TabOp::DidFinishNavigation(content::NavigationHandle* navigation) {
             0) {
       model_document_changed_ = true;
     }
+    if (pressing_ && frame &&
+        frame->GetDevToolsFrameToken().ToString() == first_hit_frame_) {
+      first_document_left_ = true;
+    }
     if (!pressing_ && navigation->IsInPrimaryMainFrame()) {
       Fail("the page navigated before Ardia finished reading it");
     }
@@ -180,6 +184,9 @@ void TabOp::GotModel(base::expected<PageModel, std::string> model) {
   }
   if (rechecking_) {
     return Recheck();
+  }
+  if (repeating_) {
+    return RepeatRead();
   }
   Proceed();
 }

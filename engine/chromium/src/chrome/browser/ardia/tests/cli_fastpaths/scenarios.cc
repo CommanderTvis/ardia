@@ -1317,6 +1317,10 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
   bool show_modal = false;
   bool show_menu = false;
   std::vector<int> dom_after_press;
+  enum class Change { kNone, kNewButton, kNewLabel, kImageMovesIn, kIconGoesBeforePress, kNavigates };
+  Change change = Change::kNone;
+  int reads_at_press = 0;
+  bool pointer_moved = false;
   bool fail_ax_disable = false;
   std::set<std::string> disabled_ax_sessions;
   double page_y = 0.0;
@@ -1342,9 +1346,19 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
       if (!ax_removed) ch.Append("2");
       if (show_modal) ch.Append("3");
       if (show_menu) ch.Append("4").Append("7");
+      if (show_menu && !(change == Change::kImageMovesIn && presses > 0)) ch.Append("12");
       base::ListValue nodes;
       nodes.Append(MakeAxNode(1, -1, 1, "RootWebArea", "Root", std::move(rprops), std::move(ch)));
-      if (!ax_removed) nodes.Append(MakeAxNode(2, 1, 10, "button", "Save", base::ListValue(), show_menu ? base::ListValue().Append("5").Append("6") : base::ListValue()));
+      const auto changed = [&](Change kind) { return change == kind && presses > 0; };
+      base::ListValue inside;
+      if (show_menu) {
+        if (change != Change::kIconGoesBeforePress || !pointer_moved) inside.Append("5");
+        inside.Append("6");
+        if (changed(Change::kNewButton)) inside.Append("10");
+        if (changed(Change::kNewLabel)) inside.Append("11");
+        if (changed(Change::kImageMovesIn)) inside.Append("12");
+      }
+      if (!ax_removed) nodes.Append(MakeAxNode(2, 1, 10, "button", "Save", base::ListValue(), std::move(inside)));
       if (show_menu) {
         nodes.Append(MakeAxNode(4, 1, 40, "menu", "More", base::ListValue(), base::ListValue()));
         nodes.Append(MakeAxNode(5, 2, 50, "image", "Icon", base::ListValue(), base::ListValue()));
@@ -1352,6 +1366,9 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
         nodes.Append(MakeAxNode(7, 1, 70, "paragraph", "Text", base::ListValue(), base::ListValue().Append("8")));
         nodes.Append(MakeAxNode(8, 7, 80, "emphasis", "Word", base::ListValue(), base::ListValue()));
         nodes.Append(MakeAxNode(9, 6, 90, "link", "Delete", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(10, 2, 100, "button", "Delete all", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(11, 2, 110, "generic", "Saved", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(12, 1, 120, "image", "Tick", base::ListValue(), base::ListValue()));
       }
       if (show_modal) {
         base::ListValue dprops;
@@ -1430,9 +1447,21 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
     }
     if (method == "Input.dispatchMouseEvent") {
       const std::string* type = params.FindString("type");
+      if (type && *type == "mouseMoved" && !pointer_moved) {
+        pointer_moved = true;
+        if (change == Change::kIconGoesBeforePress) hit_dom = 10;
+      }
       if (type && *type == "mousePressed") {
+        if (presses == 0) reads_at_press = tree_reads;
         if (static_cast<size_t>(presses) < dom_after_press.size()) hit_dom = dom_after_press[presses];
         ++presses;
+        if (change == Change::kNavigates) {
+          content::NavigationHandle left;
+          left.committed = true;
+          left.primary_main = true;
+          left.frame = &main_rfh;
+          wc.NotifyDidFinishNavigation(&left);
+        }
       }
       return base::DictValue();
     }
@@ -1561,7 +1590,7 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
   hit_dom = 10;
 
   const int attached = ardia::g_cdp_attach_count, detached = ardia::g_cdp_detach_count;
-  constexpr int kRoot = 1, kButton = 10, kMenu = 40, kIcon = 50, kBadge = 60, kText = 70, kWord = 80, kInnerLink = 90, kNew = 999, kTextItem = 6;
+  constexpr int kRoot = 1, kButton = 10, kMenu = 40, kIcon = 50, kBadge = 60, kText = 70, kWord = 80, kInnerLink = 90, kNewButton = 100, kNewLabel = 110, kImage = 120, kNew = 999, kTextItem = 6;
   struct Repeat {
     bool ref;
     std::vector<int> then;
@@ -1571,8 +1600,19 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
     int count = 2;
     int first = kButton;
     int item = 1;
+    Change change = Change::kNone;
   };
+  bool reads_only_when_needed = true;
   for (const Repeat& repeat : std::vector<Repeat>{
+           {true, {kNewButton}, 1, false, true, 2, kButton, 1, Change::kNewButton},
+           {false, {kNewButton}, 1, false, true, 2, kButton, 1, Change::kNewButton},
+           {true, {kNewLabel}, 2, false, true, 2, kIcon, 1, Change::kNewLabel},
+           {false, {kNewLabel}, 2, false, true, 2, kIcon, 1, Change::kNewLabel},
+           {true, {kImage}, 2, false, false, 2, kButton, 1, Change::kImageMovesIn},
+           {false, {kImage}, 2, false, false, 2, kButton, 1, Change::kImageMovesIn},
+           {true, {kImage}, 1},
+           {true, {kInnerLink}, 1, false, false, 2, kIcon, 1, Change::kIconGoesBeforePress},
+           {true, {kButton}, 2, false, false, 2, kIcon, 1, Change::kIconGoesBeforePress},
            {true, {kButton}, 2},
            {true, {kIcon}, 2},
            {true, {kNew}, 2, false, true},
@@ -1598,11 +1638,15 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
            {false, {kButton}, 1, false, false, 2, kText},
            {true, {kMenu}, 1, false, false, 2, kText, kTextItem},
            {true, {kWord}, 2, false, false, 2, kText, kTextItem},
+           {true, {kButton}, 1, false, false, 2, kButton, 1, Change::kNavigates},
+           {false, {kButton}, 1, false, false, 2, kButton, 1, Change::kNavigates},
            {false, {kText, kWord}, 3, false, false, 3, kWord},
        }) {
     show_menu = true;
     hit_dom = repeat.first;
     dom_after_press = repeat.then;
+    change = repeat.change;
+    pointer_moved = false;
     drawn_by_target = repeat.leads_to_target;
     presses = 0;
     ardia::g_resolve_item = repeat.item;
@@ -1625,10 +1669,15 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
     if (presses != repeat.wanted) std::fprintf(stderr, "ref %d, first %d, then %d: %d presses, %s\n", repeat.ref, repeat.first, repeat.then.back(), presses, error.c_str());
     CHECK(presses == repeat.wanted);
     CHECK(clicked == (repeat.wanted == repeat.count));
+    const int pressed_first = repeat.change == Change::kIconGoesBeforePress ? kButton : repeat.first;
+    const bool same_element = std::ranges::all_of(repeat.then, [&](int dom) { return dom == pressed_first; });
+    reads_only_when_needed &= (tree_reads == reads_at_press) == (repeat.force || same_element);
     CHECK(error.empty() == clicked);
-    CHECK(clicked || error.find("something else is at that point now") != std::string::npos);
+    CHECK(clicked || error.find(repeat.change == Change::kNavigates ? "the clicked frame went away" : "something else is at that point now") != std::string::npos);
   }
+  CHECK(reads_only_when_needed);
   show_menu = false;
+  change = Change::kNone;
   dom_after_press.clear();
   drawn_by_target = false;
   hit_dom = kButton;

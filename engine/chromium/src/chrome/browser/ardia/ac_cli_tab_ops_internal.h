@@ -95,8 +95,14 @@ class TabOp : public content::WebContentsObserver {
   void QuickHit(int hit);
   void QuickAxRead(CdpResult result);
   void QuickRechecked();
-  bool SomethingElseAt(int hit) const;
+  using Node = std::pair<std::string, int>;
+  Node NodeOf(int item) const;
+  Node ControlAt(int item) const;
+  void PressFirst(int hit);
+  void RepeatHit(int hit);
+  void RepeatRead();
   void RepeatChecked(int hit);
+  void PressAgain(int hit);
   void StopRepeat(const char* why);
 
   bool ModelFrameRefused();
@@ -148,6 +154,9 @@ class TabOp : public content::WebContentsObserver {
   int recheck_dom_ = 0;
   std::string first_hit_frame_;
   int first_hit_dom_ = 0;
+  Node first_control_;
+  bool first_document_left_ = false;
+  bool repeating_ = false;
   std::optional<int> quick_hit_;
   std::optional<bool> quick_ax_live_;
   std::unique_ptr<PageReader> reader_;
