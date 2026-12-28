@@ -102,15 +102,16 @@ pub fn letters_face(letters: String) -> gpui::Div {
         .child(letters)
 }
 
-pub fn tab_letters_face(tab: &Tab) -> gpui::Div {
-    letters_face(tile_letters_of(tab))
+pub fn shows_tile_letters(state: &BrowserState, tab: &Tab) -> bool {
+    state.letter_tiles() && tab.pin.as_ref().is_some_and(|p| p.is_tile())
 }
 
-pub fn shows_tile_letters(state: &BrowserState, tab: &Tab) -> bool {
-    state.settings.minimalism_mode
-        && state.settings.minimalism_pinned_icons
-            == ardia_state::settings::MinimalismPinnedIcons::Letters
-        && tab.pin.as_ref().is_some_and(|p| p.is_tile())
+pub fn letters_drawn(state: &BrowserState, tab: &Tab) -> Option<String> {
+    let letters = ardia_state::tile_letters::draws_letters(
+        tab.tile_letters.as_deref(),
+        tab.custom_icon.as_deref(),
+    );
+    (state.letter_tiles() && letters).then(|| tile_letters_of(tab))
 }
 
 pub fn menu_items(
