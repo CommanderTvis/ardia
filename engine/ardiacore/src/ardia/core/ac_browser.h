@@ -26,6 +26,7 @@
 #include "base/time/time.h"
 #include "components/zoom/zoom_observer.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/extension_install_prompt_client.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -360,6 +361,8 @@ class TabBridge : public content::WebContentsObserver,
     return close_step_ >= CloseStep::kAwaitingBeforeUnload;
   }
   void AskBeforeLeaving(base::OnceCallback<void(bool)> answer);
+  void LeaveQuestionShown() { leave_document_ = {}; }
+  void EndSilentPage(int document);
   bool TakeAnsweredLeaveAsk();
   void AnswerLeaveAsk(bool leave);
   bool asking_before_leaving() const { return !leave_answer_.is_null(); }
@@ -444,6 +447,8 @@ class TabBridge : public content::WebContentsObserver,
   float pinch_scale_ = 1;
   CloseStep close_step_ = CloseStep::kOpen;
   base::OnceCallback<void(bool)> leave_answer_;
+  content::WeakDocumentPtr leave_document_;
+  base::TimeTicks leave_deadline_;
   bool leave_ask_answered_ = false;
   int leave_ask_generation_ = 0;
   bool close_after_leave_ask_ = false;

@@ -18,6 +18,7 @@
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/javascript_dialogs/app_modal_dialog_controller.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/web_contents.h"
@@ -47,6 +48,7 @@ class PageQuestionObserver : public javascript_dialogs::AppModalDialogObserver {
     TabBridge* bridge =
         contents ? TabBridge::FromWebContents(contents) : nullptr;
     if (bridge) {
+      bridge->LeaveQuestionShown();
       [bridge->tab() notify:@selector(tabDidShowQuestion:)];
     }
   }
@@ -178,6 +180,8 @@ void TabBridge::AskBeforeLeaving(base::OnceCallback<void(bool)> answer) {
     std::move(answer).Run(true);
     return;
   }
+  leave_document_ = web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+  leave_deadline_ = base::TimeTicks::Now() + kCloseStepDeadline;
   leave_answer_ = std::move(answer);
   leave_ask_answered_ = false;
   web_contents()->DispatchBeforeUnload(false);
