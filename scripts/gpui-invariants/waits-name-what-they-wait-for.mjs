@@ -6,8 +6,8 @@ import { test } from "node:test";
 import { maskLiterals, read, root, withoutComments } from "../lib/gpui-source.mjs";
 import { topLevelArgs } from "../lib/rust-structure.mjs";
 
-const neverDone = /^(?:&\s*(?:mut\s+)?)?(?:move\s+)?\|\|\s*(?:false|\{\s*false\s*\})$/;
-const shortLimit = /^(?:std::time::)?Duration::from_millis\(\s*\d{1,3}\s*\)$/;
+const neverDone = /^(?:&\s*(?:mut\s+)?)?(?:move\s+)?\|\|\s*(?:false|(?:->\s*bool\s*)?\{\s*false\s*\})$/;
+const shortLimit = /^(?:(?:::)?(?:std|core)::time::)?Duration::from_millis\(\s*\d{1,3}\s*\)$/;
 const argsAt = (code, open) => {
   let depth = 0;
   for (let at = open; at < code.length; at++) {
@@ -44,6 +44,8 @@ test("the never-true wait rule rejects long waits in any shape and allows real c
     "wait_until_settled(&buffer, &app, || false);",
     "let _ = wait_pumping(r, || false, Duration::from_secs(3));",
     "wait_for(&buffer, &app, move |lines, app| false);",
+    "wait_for(&buffer, &app, |_| -> bool { false });",
+    "f.wait_for(core::time::Duration::from_millis(5000), |_| false);",
     "(wait_for(&buffer, &app, |_| false), f.wait_for(Duration::from_millis(300), |_| false));",
     'wait_for(&named(")"), &app, |_| false);',
   ]) assert.deepEqual(offenders(`\n${bad}`), [2], bad);
@@ -52,6 +54,9 @@ test("the never-true wait rule rejects long waits in any shape and allows real c
     "let _ = wait_for(&buffer, &app, |_| waiting() == 0);",
     "let _ = f.wait_for(Duration::from_millis(300), |_| false);",
     "let _ = wait_pumping(r, || false, Duration::from_millis(300));",
+    "f.wait_for(core::time::Duration::from_millis(300), |_| false);",
+    "f.wait_for(::std::time::Duration::from_millis(300), |_| false);",
+    "wait_for(&buffer, &app, |_| -> bool { false == app.has_pending_work() });",
     "fn wait_for(app: &AppCoordinator, found: impl Fn(&[Value]) -> bool) -> Vec<Value> {",
     "wait_for(&buffer, &app, found);\nlet none = list(|_| false);",
     "wait_for(&buffer, &app, ready).iter().any(|_| false);",
