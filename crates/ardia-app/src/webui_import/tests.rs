@@ -706,6 +706,91 @@ fn a_linked_folder_in_the_copies_is_never_followed() {
 
 #[cfg(unix)]
 #[test]
+fn a_data_folder_that_is_a_link_imports_finishes_and_undoes_like_any_other() {
+    type Case = (&'static Earlier, fn() -> tempfile::TempDir);
+    let cases: [Case; 2] = [
+        (&LINUX, || three_documents().0),
+        (&WINDOWS, || windows_profile().0),
+    ];
+    for (earlier, profile) in cases {
+        let linked = || {
+            let (real, around) = (fresh_nightly_start(), tempfile::tempdir().unwrap());
+            let link = around.path().join("data");
+            std::os::unix::fs::symlink(real.path(), &link).unwrap();
+            (real, around, link)
+        };
+        let before = documents(fresh_nightly_start().path());
+        let (_real, _around, link) = linked();
+        let done = import_with(earlier, profile().path(), &link, 30, &|_| Ok(()));
+        assert!(matches!(done, Ok(Imported::Done { .. })), "{done:?}");
+        let after = documents(&link);
+        for stop in 1..=MARKER_STEP {
+            let (_real, _around, link) = linked();
+            assert!(crashes(earlier, profile().path(), &link, stop));
+            let done = resume(earlier, &link, &|_| Ok(()));
+            assert!(
+                matches!(done, Some(Ok(Imported::Done { .. }))),
+                "stop {stop}: {done:?}"
+            );
+            assert_eq!(documents(&link), after, "stop {stop}");
+            let (_real, _around, link) = linked();
+            let fail = |at: usize| match at == stop {
+                true => Err(std::io::Error::other("the disk filled")),
+                false => Ok(()),
+            };
+            let undone = import_with(earlier, profile().path(), &link, 31, &fail);
+            assert!(
+                matches!(undone, Err(Failure::Untouched(_))),
+                "{stop}: {undone:?}"
+            );
+            assert_eq!(documents(&link), before, "stop {stop}");
+            assert!(!link.join(earlier.moving).exists(), "stop {stop}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn originals_that_cannot_be_reached_right_now_keep_the_flag_until_they_are_back() {
+    use std::os::unix::fs::PermissionsExt;
+    for loses_a_copy in [true, false] {
+        for folder in [crate::adopt::BACKUPS_DIR, "aside", STAGING_DIR] {
+            let (engine, current) = three_documents();
+            let data = fresh_nightly_start();
+            let before = documents(data.path());
+            assert!(crashes(&LINUX, engine.path(), data.path(), ASIDE_MOVES + 2));
+            if loses_a_copy {
+                let copy = data.path().join(STAGING_DIR).join("sync-state.nns");
+                std::fs::remove_file(copy).unwrap();
+            }
+            let closed = match folder {
+                "aside" => set_aside(data.path(), 31),
+                name => data.path().join(name),
+            };
+            let mode =
+                |bits| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(bits));
+            mode(0o000).unwrap();
+            let unreachable = std::fs::symlink_metadata(closed.join("any"))
+                .is_err_and(|problem| problem.kind() == std::io::ErrorKind::PermissionDenied);
+            let refused = unreachable.then(|| import_for_start(&without_a_profile(data.path())));
+            mode(0o700).unwrap();
+            let case = format!("{folder}, loses a copy: {loses_a_copy}");
+            if let Some(refused) = refused {
+                assert!(refused.is_err(), "{case}");
+                assert!(data.path().join(MOVING_FILE).is_file(), "{case}");
+            }
+            import_for_start(&without_a_profile(data.path())).unwrap();
+            if loses_a_copy {
+                assert_eq!(documents(data.path()), before, "{case}");
+            } else {
+                assert_eq!(read(data.path(), SESSION), current, "{case}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_flag_that_cannot_be_read_right_now_changes_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let (engine, current) = three_documents();

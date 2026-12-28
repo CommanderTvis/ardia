@@ -6,7 +6,7 @@ use crate::sync_engine::store::durable::{Durable, RealFs, write_atomic};
 pub(super) fn real_sealed_folders(earlier: &Earlier, data_dir: &Path) -> std::io::Result<()> {
     for folder in earlier.sealed {
         let at = data_dir.join(folder);
-        if there(&at) && !crate::adopt::real_dir(&at)? {
+        if there(&at)? && !crate::adopt::real_dir(&at)? {
             return Err(invalid(format!("{} isn't a real folder", at.display())));
         }
     }
@@ -36,7 +36,7 @@ type Next<'a> = &'a mut dyn FnMut() -> std::io::Result<()>;
 
 fn carry(from: &Path, to: &Path, name: &str, next: Next<'_>) -> std::io::Result<()> {
     next()?;
-    if there(&to.join(name)) {
+    if there(&to.join(name))? {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             format!("{} is already there", to.join(name).display()),
@@ -74,11 +74,12 @@ impl Moves {
     fn folders(&self, earlier: &Earlier, data_dir: &Path) -> std::io::Result<[PathBuf; 2]> {
         let staging = data_dir.join(earlier.staging);
         let aside = data_dir.join(self.kept_aside(earlier));
-        if there(&aside) {
+        if there(&aside)? {
             crate::adopt::backups_folder(data_dir)?;
         }
-        for root in [data_dir, &staging, &aside] {
-            if there(root) && !crate::adopt::real_dir(root)? {
+        real_sealed_folders(earlier, data_dir)?;
+        for root in [&staging, &aside] {
+            if there(root)? && !crate::adopt::real_dir(root)? {
                 return Err(invalid(format!("{} isn't a real folder", root.display())));
             }
             real_sealed_folders(earlier, root)?;
@@ -86,20 +87,28 @@ impl Moves {
         Ok([staging, aside])
     }
 
-    fn imported(&self, data_dir: &Path, [staging, aside]: &[PathBuf; 2], name: &String) -> bool {
-        !there(&staging.join(name))
-            && there(&data_dir.join(name))
-            && (!self.in_the_way.contains(name) || there(&aside.join(name)))
+    fn imported(
+        &self,
+        data_dir: &Path,
+        [staging, aside]: &[PathBuf; 2],
+        name: &String,
+    ) -> std::io::Result<bool> {
+        Ok(!there(&staging.join(name))?
+            && there(&data_dir.join(name))?
+            && (!self.in_the_way.contains(name) || there(&aside.join(name))?))
     }
 
-    pub(super) fn whole(&self, earlier: &Earlier, data_dir: &Path) -> bool {
-        let file = |path: PathBuf| crate::adopt::regular_file(&path).unwrap_or(false);
-        self.folders(earlier, data_dir).is_ok_and(|folders| {
-            self.files.iter().all(|name| {
-                file(folders[0].join(name))
-                    || (self.imported(data_dir, &folders, name) && file(data_dir.join(name)))
-            })
-        })
+    pub(super) fn whole(&self, earlier: &Earlier, data_dir: &Path) -> std::io::Result<bool> {
+        let folders = self.folders(earlier, data_dir)?;
+        let file = |path: PathBuf| crate::adopt::regular_file(&path);
+        for name in &self.files {
+            if !file(folders[0].join(name))?
+                && !(self.imported(data_dir, &folders, name)? && file(data_dir.join(name))?)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn undo(
@@ -180,14 +189,14 @@ impl Moves {
             }
             RealFs.fsync_dir(&backups)?;
             for name in &self.in_the_way {
-                if there(&staging.join(name)) && !there(&aside.join(name)) {
+                if there(&staging.join(name))? && !there(&aside.join(name))? {
                     carry(data_dir, &aside, name, next)?;
                 }
             }
             sync_folders(earlier, &aside)?;
         }
         for name in &self.files {
-            if there(&staging.join(name)) {
+            if there(&staging.join(name))? {
                 carry(&staging, data_dir, name, next)?;
             }
         }
@@ -214,12 +223,12 @@ impl Moves {
         let folders = self.folders(earlier, data_dir)?;
         let [staging, aside] = &folders;
         for name in &self.files {
-            if self.imported(data_dir, &folders, name) {
+            if self.imported(data_dir, &folders, name)? {
                 carry(data_dir, staging, name, next)?;
             }
         }
         for name in &self.in_the_way {
-            if there(&aside.join(name)) && !there(&data_dir.join(name)) {
+            if there(&aside.join(name))? && !there(&data_dir.join(name))? {
                 carry(aside, data_dir, name, next)?;
             }
         }

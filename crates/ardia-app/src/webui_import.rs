@@ -266,11 +266,12 @@ pub fn import_with(
             return Err(failed(problem));
         }
     };
-    let in_the_way = files
-        .iter()
-        .filter(|name| there(&data_dir.join(name)))
-        .cloned()
-        .collect();
+    let mut in_the_way = Vec::new();
+    for name in &files {
+        if there(&data_dir.join(name)).map_err(failed)? {
+            in_the_way.push(name.clone());
+        }
+    }
     let moves = Moves {
         stamp: stamp as u64,
         files,
@@ -299,8 +300,10 @@ pub fn resume(
         Ok(moves) => moves?,
         Err(problem) => return Some(Err(Failure::Unfinished(problem))),
     };
-    if moves.whole(earlier, data_dir) {
-        return Some(moves.run(earlier, data_dir, true, hook));
+    match moves.whole(earlier, data_dir) {
+        Ok(true) => return Some(moves.run(earlier, data_dir, true, hook)),
+        Ok(false) => {}
+        Err(problem) => return Some(Err(Failure::Unfinished(problem))),
     }
     if !moves.undoable {
         return None;
@@ -317,8 +320,13 @@ pub fn resume(
     None
 }
 
-fn there(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
+fn there(path: &Path) -> std::io::Result<bool> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(problem) if matches!(problem.kind(), NotFound | NotADirectory) => Ok(false),
+        Err(problem) => Err(problem),
+    }
 }
 
 fn stage(
@@ -478,7 +486,7 @@ fn import_earlier(
         Some(root) => import_with(earlier, root, data_dir, crate::adopt::now_ms(), &|_| Ok(())),
         None => match resume(earlier, data_dir, &|_| Ok(())) {
             Some(resumed) => resumed,
-            None if there(&data_dir.join(earlier.moving))
+            None if there(&data_dir.join(earlier.moving)).unwrap_or(true)
                 && !earlier.has_valid_marker(data_dir) =>
             {
                 Err(Failure::Unfinished(invalid(format!(
