@@ -92,6 +92,16 @@ impl Earlier {
         name == self.session || (name != WEBUI_SESSION && importable(name))
     }
 
+    fn places(&self, name: &str) -> bool {
+        name == SESSION
+            || (name != WEBUI_SESSION && importable(name))
+            || name.split_once('/').is_some_and(|(folder, file)| {
+                self.sealed.contains(&folder)
+                    && file.ends_with(".dpapi")
+                    && !file.contains(['/', '\\'])
+            })
+    }
+
     fn target_name<'a>(&self, name: &'a str) -> &'a str {
         if name == self.session { SESSION } else { name }
     }
@@ -193,6 +203,9 @@ pub fn import_with(
         let _ = std::fs::remove_file(&moving);
         return Ok(Imported::AlreadyImported);
     }
+    if let Some(resumed) = resume(earlier, data_dir, hook) {
+        return resumed;
+    }
     let interrupted = std::fs::symlink_metadata(&moving).is_ok();
     let failed = |problem| {
         if interrupted {
@@ -242,30 +255,59 @@ pub fn import_with(
             data_dir.display()
         ))));
     }
+    real_sealed_folders(earlier, data_dir).map_err(failed)?;
+    let staging = data_dir.join(earlier.staging);
+    let files = match stage(earlier, engine_dir, data_dir, &staging) {
+        Ok(files) => files,
+        Err(problem) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(failed(problem));
+        }
+    };
+    let in_the_way = files
+        .iter()
+        .filter(|name| there(&data_dir.join(name)))
+        .cloned()
+        .collect();
+    let moves = Moves {
+        stamp: stamp as u64,
+        files,
+        in_the_way,
+        undoable: !interrupted,
+    };
+    if let Err(problem) = moves.save(earlier, data_dir) {
+        if !interrupted {
+            let _ = std::fs::remove_file(&moving);
+            let _ = std::fs::remove_dir_all(&staging);
+        }
+        return Err(failed(problem));
+    }
+    moves.run(earlier, data_dir, false, hook)
+}
+
+pub fn resume(
+    earlier: &Earlier,
+    data_dir: &Path,
+    hook: Hook<'_>,
+) -> Option<Result<Imported, Failure>> {
+    if earlier.has_valid_marker(data_dir) {
+        return None;
+    }
+    Some(Moves::read(earlier, data_dir)?.run(earlier, data_dir, true, hook))
+}
+
+fn there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+fn real_sealed_folders(earlier: &Earlier, data_dir: &Path) -> std::io::Result<()> {
     for folder in earlier.sealed {
         let at = data_dir.join(folder);
-        if std::fs::symlink_metadata(&at).is_ok() && !crate::adopt::real_dir(&at).map_err(failed)? {
-            return Err(failed(invalid(format!(
-                "{} isn't a real folder",
-                at.display()
-            ))));
+        if there(&at) && !crate::adopt::real_dir(&at)? {
+            return Err(invalid(format!("{} isn't a real folder", at.display())));
         }
     }
-    let staging = data_dir.join(earlier.staging);
-    let imported = match stage(earlier, engine_dir, data_dir, &staging) {
-        Ok(targets) => install(
-            earlier,
-            data_dir,
-            &staging,
-            &targets,
-            stamp,
-            interrupted,
-            hook,
-        ),
-        Err(problem) => Err(failed(problem)),
-    };
-    let _ = std::fs::remove_dir_all(&staging);
-    imported
+    Ok(())
 }
 
 fn stage(
@@ -374,60 +416,132 @@ fn stamp_session(path: &Path) -> std::io::Result<()> {
         })
 }
 
-fn install(
-    earlier: &Earlier,
-    data_dir: &Path,
-    staging: &Path,
-    targets: &[String],
-    stamp: u128,
-    interrupted: bool,
-    hook: Hook<'_>,
-) -> Result<Imported, Failure> {
-    let moving = data_dir.join(earlier.moving);
-    let in_the_way: Vec<&String> = targets
-        .iter()
-        .filter(|name| std::fs::symlink_metadata(data_dir.join(name)).is_ok())
-        .collect();
-    let mut kept_aside = None;
-    let mut moved = 0;
-    let installed = (|| {
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Moves {
+    stamp: u64,
+    files: Vec<String>,
+    in_the_way: Vec<String>,
+    undoable: bool,
+}
+
+type Next<'a> = &'a mut dyn FnMut() -> std::io::Result<()>;
+
+fn carry(from: &Path, to: &Path, name: &str, next: Next<'_>) -> std::io::Result<()> {
+    next()?;
+    if there(&to.join(name)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("{} is already there", to.join(name).display()),
+        ));
+    }
+    make_parent(&to.join(name))?;
+    std::fs::rename(from.join(name), to.join(name))
+}
+
+impl Moves {
+    fn save(&self, earlier: &Earlier, data_dir: &Path) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(self)?;
+        write_atomic(&RealFs, data_dir, earlier.moving, &bytes)?;
+        RealFs.fsync_dir(data_dir)
+    }
+
+    fn read(earlier: &Earlier, data_dir: &Path) -> Option<Moves> {
+        let bytes = crate::adopt::read_regular(data_dir, earlier.moving).ok()?;
+        let moves: Moves = serde_json::from_slice(&bytes).ok()?;
+        let staging = data_dir.join(earlier.staging);
+        let file = |path: PathBuf| crate::adopt::regular_file(&path).unwrap_or(false);
+        let aside = data_dir.join(moves.kept_aside(earlier));
+        let whole = crate::adopt::real_dir(&staging).unwrap_or(false)
+            && moves.files.iter().all(|name| {
+                earlier.places(name) && (file(staging.join(name)) || file(data_dir.join(name)))
+            })
+            && moves.in_the_way.iter().all(|name| {
+                moves.files.contains(name) && (file(staging.join(name)) || file(aside.join(name)))
+            });
+        whole.then_some(moves)
+    }
+
+    fn kept_aside(&self, earlier: &Earlier) -> String {
+        format!(
+            "{}/{}{}",
+            crate::adopt::BACKUPS_DIR,
+            earlier.kept_aside,
+            self.stamp
+        )
+    }
+
+    fn run(
+        &self,
+        earlier: &Earlier,
+        data_dir: &Path,
+        resumed: bool,
+        hook: Hook<'_>,
+    ) -> Result<Imported, Failure> {
         let mut step = 0;
         let mut next = || {
             step += 1;
             hook(step)
         };
-        if !interrupted {
-            crate::adopt::create_new(&moving)?.sync_all()?;
-        }
-        if !in_the_way.is_empty() {
-            let (backups, _) = crate::adopt::backups_folder(data_dir)?;
-            let aside = backups.join(format!("{}{stamp}", earlier.kept_aside));
-            std::fs::create_dir(&aside)?;
-            RealFs.fsync_dir(&backups)?;
-            kept_aside = Some(aside);
-        }
-        RealFs.fsync_dir(data_dir)?;
-        if let Some(aside) = &kept_aside {
-            for name in &in_the_way {
-                next()?;
-                make_parent(&aside.join(name))?;
-                std::fs::rename(data_dir.join(name), aside.join(name))?;
-                moved += 1;
+        let finished = self.finish(earlier, data_dir, &mut next);
+        let undone = finished.is_err()
+            && !earlier.has_valid_marker(data_dir)
+            && self.undoable
+            && self.put_back(earlier, data_dir, &mut next).is_ok();
+        let staging = data_dir.join(earlier.staging);
+        let result = match finished {
+            Err(problem) if undone && resumed => {
+                let copies = format!("{}-copies", self.kept_aside(earlier));
+                if let Err(unkept) = std::fs::rename(&staging, data_dir.join(copies)) {
+                    log::warn!(
+                        "the import's copies stay in {}: {unkept}",
+                        staging.display()
+                    );
+                }
+                return Err(Failure::Untouched(problem));
             }
-            RealFs.fsync_dir(aside)?;
+            Err(problem) if undone => Err(Failure::Untouched(problem)),
+            Err(problem) if !earlier.has_valid_marker(data_dir) => {
+                return Err(Failure::Unfinished(problem));
+            }
+            _ => Ok(Imported::Done {
+                files: self.files.len(),
+                kept_aside: (!self.in_the_way.is_empty())
+                    .then(|| data_dir.join(self.kept_aside(earlier))),
+            }),
+        };
+        let _ = std::fs::remove_dir_all(&staging);
+        result
+    }
+
+    fn finish(&self, earlier: &Earlier, data_dir: &Path, next: Next<'_>) -> std::io::Result<()> {
+        real_sealed_folders(earlier, data_dir)?;
+        let staging = data_dir.join(earlier.staging);
+        let aside = data_dir.join(self.kept_aside(earlier));
+        if !self.in_the_way.is_empty() {
+            let (backups, _) = crate::adopt::backups_folder(data_dir)?;
+            if !crate::adopt::real_dir(&aside)? {
+                std::fs::create_dir(&aside)?;
+            }
+            RealFs.fsync_dir(&backups)?;
+            for name in &self.in_the_way {
+                if there(&staging.join(name)) && !there(&aside.join(name)) {
+                    carry(data_dir, &aside, name, next)?;
+                }
+            }
+            RealFs.fsync_dir(&aside)?;
         }
-        for name in targets {
-            next()?;
-            make_parent(&data_dir.join(name))?;
-            std::fs::rename(staging.join(name), data_dir.join(name))?;
-            moved += 1;
+        for name in &self.files {
+            if there(&staging.join(name)) {
+                carry(&staging, data_dir, name, next)?;
+            }
         }
         RealFs.fsync_dir(data_dir)?;
         let marker = serde_json::json!({
             "version": 1,
-            "importedAt": stamp as u64,
-            "files": targets,
-            "keptAside": kept_aside.as_ref().map(|_| format!("{}/{}{stamp}", crate::adopt::BACKUPS_DIR, earlier.kept_aside)),
+            "importedAt": self.stamp,
+            "files": self.files,
+            "keptAside": (!self.in_the_way.is_empty()).then(|| self.kept_aside(earlier)),
             "app": crate::cli::current_app_version(),
         });
         next()?;
@@ -437,19 +551,33 @@ fn install(
             earlier.marker,
             &serde_json::to_vec_pretty(&marker)?,
         )?;
-        std::fs::remove_file(&moving)?;
+        std::fs::remove_file(data_dir.join(earlier.moving))?;
         next()
-    })();
-    match installed {
-        Ok(()) => Ok(Imported::Done {
-            files: targets.len(),
-            kept_aside,
-        }),
-        Err(problem) if moved == 0 && !interrupted => {
-            let _ = std::fs::remove_file(&moving);
-            Err(Failure::Untouched(problem))
+    }
+
+    fn put_back(&self, earlier: &Earlier, data_dir: &Path, next: Next<'_>) -> std::io::Result<()> {
+        real_sealed_folders(earlier, data_dir)?;
+        crate::adopt::backups_folder(data_dir)?;
+        let staging = data_dir.join(earlier.staging);
+        let aside = data_dir.join(self.kept_aside(earlier));
+        for name in &self.files {
+            if !there(&staging.join(name)) && there(&data_dir.join(name)) {
+                carry(data_dir, &staging, name, next)?;
+            }
         }
-        Err(problem) => Err(Failure::Unfinished(problem)),
+        for name in &self.in_the_way {
+            if there(&aside.join(name)) && !there(&data_dir.join(name)) {
+                carry(&aside, data_dir, name, next)?;
+            }
+        }
+        RealFs.fsync_dir(data_dir)?;
+        next()?;
+        std::fs::remove_file(data_dir.join(earlier.moving))?;
+        for folder in earlier.sealed {
+            let _ = std::fs::remove_dir(aside.join(folder));
+        }
+        let _ = std::fs::remove_dir(&aside);
+        Ok(())
     }
 }
 
@@ -495,28 +623,29 @@ fn import_earlier(
             config.data_dir.display()
         ))
     };
-    let Some(root) = root else {
-        if std::fs::symlink_metadata(config.data_dir.join(earlier.moving)).is_ok()
-            && !earlier.has_valid_marker(&config.data_dir)
-        {
-            return stopped(Failure::Unfinished(invalid(format!(
-                "the earlier {app} app's profile is gone"
-            ))));
-        }
-        return Ok(());
+    let data_dir = &config.data_dir;
+    let source = root.map_or_else(
+        || "the copies an earlier start prepared".to_owned(),
+        |root| earlier.documents_of(root).display().to_string(),
+    );
+    let imported = match root {
+        Some(root) => import_with(earlier, root, data_dir, crate::adopt::now_ms(), &|_| Ok(())),
+        None => match resume(earlier, data_dir, &|_| Ok(())) {
+            Some(resumed) => resumed,
+            None if there(&data_dir.join(earlier.moving))
+                && !earlier.has_valid_marker(data_dir) =>
+            {
+                Err(Failure::Unfinished(invalid(format!(
+                    "the earlier {app} app's profile is gone"
+                ))))
+            }
+            None => return Ok(()),
+        },
     };
-    let source = earlier.documents_of(root);
-    match import_with(
-        earlier,
-        root,
-        &config.data_dir,
-        crate::adopt::now_ms(),
-        &|_| Ok(()),
-    ) {
+    match imported {
         Ok(Imported::Done { files, kept_aside }) => {
             log::info!(
-                "carried {files} documents of the earlier {app} app over from {}{}",
-                source.display(),
+                "carried {files} documents of the earlier {app} app over from {source}{}",
                 kept_aside
                     .map(|aside| format!(", keeping what was here in {}", aside.display()))
                     .unwrap_or_default()
@@ -527,8 +656,7 @@ fn import_earlier(
         Ok(Imported::AlreadyImported | Imported::NothingToImport) => Ok(()),
         Err(Failure::Untouched(problem)) => {
             log::error!(
-                "couldn't carry the earlier {app} app's documents over from {}; nothing changed and the next start tries again: {problem}",
-                source.display()
+                "couldn't carry the earlier {app} app's documents over from {source}; nothing changed and the next start tries again: {problem}"
             );
             count_for_start(config, IMPORT_FAILURES);
             Ok(())

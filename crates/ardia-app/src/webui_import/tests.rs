@@ -434,6 +434,14 @@ const MOVES_IN: usize = 3;
 const MARKER_STEP: usize = ASIDE_MOVES + MOVES_IN + 1;
 const AFTER_MARKER: usize = MARKER_STEP + 1;
 
+fn documents(data: &Path) -> Vec<(String, Vec<u8>)> {
+    snapshot(data)
+        .into_iter()
+        .filter_map(|(name, bytes)| Some((name.replace('\\', "/"), bytes?)))
+        .filter(|(name, _)| LINUX.places(name) || WINDOWS.places(name))
+        .collect()
+}
+
 #[test]
 fn a_crash_or_failure_at_any_step_loses_nothing_and_the_next_start_finishes_the_import() {
     let (engine, current) = three_documents();
@@ -455,11 +463,15 @@ fn a_crash_or_failure_at_any_step_loses_nothing_and_the_next_start_finishes_the_
             let case = format!("step {step}, crash {crashes}");
             match stopped {
                 Ok(Err(Failure::Untouched(_))) => {
-                    assert!(!crashes && step == 1, "{case}");
+                    assert!(!crashes && step <= MARKER_STEP, "{case}");
+                    assert_eq!(
+                        documents(data.path()),
+                        documents(fresh_nightly_start().path())
+                    );
                     assert!(!data.path().join(MOVING_FILE).exists(), "{case}");
                 }
                 Ok(result) => assert!(
-                    !crashes && step > 1 && matches!(result, Err(Failure::Unfinished(_))),
+                    !crashes && step == AFTER_MARKER && matches!(result, Ok(Imported::Done { .. })),
                     "{case}: {result:?}"
                 ),
                 Err(_) => assert!(crashes, "{case}"),
@@ -496,60 +508,189 @@ fn a_crash_or_failure_at_any_step_loses_nothing_and_the_next_start_finishes_the_
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn a_retry_that_cant_stage_after_documents_moved_stops_the_start_until_it_finishes() {
-    let (engine, current) = three_documents();
-    let data = fresh_nightly_start();
-    let crash = |at: usize| -> std::io::Result<()> {
-        if at == ASIDE_MOVES + 1 {
-            panic!("the machine lost power with the earlier files set aside");
-        }
-        Ok(())
-    };
-    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        import_with(&LINUX, engine.path(), data.path(), 31, &crash)
-    }));
-    assert!(crashed.is_err());
-    assert!(data.path().join(MOVING_FILE).is_file());
-    let host = engine.path().join(HOST_PROFILE);
-    let mode = |bits| std::os::unix::fs::PermissionsExt::from_mode(bits);
-    std::fs::set_permissions(&host, mode(0o000)).unwrap();
-    let unreadable = std::fs::read_dir(&host).is_err();
-    let unchecked = unreadable.then(|| import(engine.path(), data.path(), 32));
-    std::fs::set_permissions(&host, mode(0o755)).unwrap();
-    if let Some(unchecked) = unchecked {
-        assert!(matches!(unchecked, Err(Failure::Unfinished(_))));
-    }
-    let documents = documents_of(engine.path());
-    let moved_away = engine.path().join("moved away");
-    std::fs::rename(&documents, &moved_away).unwrap();
-    assert!(matches!(
-        import(engine.path(), data.path(), 32),
-        Err(Failure::Unfinished(_))
-    ));
-    let crate::cli::CliOutcome::Run(without_profile) = crate::cli::parse(
-        ["ardia".into(), "--data-dir".into(), data.path().into()],
-        &|_| None,
-    ) else {
+fn without_a_profile(data: &Path) -> crate::cli::LaunchConfig {
+    let crate::cli::CliOutcome::Run(config) =
+        crate::cli::parse(["ardia".into(), "--data-dir".into(), data.into()], &|_| {
+            None
+        })
+    else {
         panic!("a data folder launch runs");
     };
-    assert_eq!(without_profile.kept_engine_dir, None);
-    assert!(import_for_start(&without_profile).is_err());
-    std::fs::rename(&moved_away, &documents).unwrap();
-    let session = documents_of(engine.path()).join(WEBUI_SESSION);
-    std::fs::write(&session, "not json").unwrap();
-    assert!(matches!(
-        import(engine.path(), data.path(), 32),
-        Err(Failure::Unfinished(_))
-    ));
-    std::fs::write(&session, &current).unwrap();
-    assert!(matches!(
-        import(engine.path(), data.path(), 33).unwrap(),
-        Imported::Done { files: 3, .. }
-    ));
-    assert!(!data.path().join(MOVING_FILE).exists());
+    assert_eq!(config.kept_engine_dir, None);
+    *config
+}
+
+fn crash_at(step: usize) -> impl Fn(usize) -> std::io::Result<()> {
+    move |at| match at == step {
+        true => panic!("the machine lost power at step {at}"),
+        false => Ok(()),
+    }
+}
+
+fn crashes(earlier: &Earlier, root: &Path, data: &Path, step: usize) -> bool {
+    let crash = crash_at(step);
+    let import = || import_with(earlier, root, data, 31, &crash);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(import)).is_err()
+}
+
+#[test]
+fn a_stopped_import_is_finished_after_the_earlier_folder_is_gone() {
+    for step in 1..=MARKER_STEP {
+        for by_launch in [true, false] {
+            let (engine, current) = three_documents();
+            let data = fresh_nightly_start();
+            assert!(crashes(&LINUX, engine.path(), data.path(), step));
+            std::fs::remove_dir_all(documents_of(engine.path())).unwrap();
+            if by_launch {
+                import_for_start(&without_a_profile(data.path())).unwrap();
+            } else {
+                let done = import(engine.path(), data.path(), 32).unwrap();
+                assert!(matches!(done, Imported::Done { files: 3, .. }), "{step}");
+            }
+            assert_eq!(read(data.path(), SESSION), current, "step {step}");
+            assert_eq!(read(data.path(), "sync-state.nns"), "state");
+            let aside = set_aside(data.path(), 31);
+            assert_eq!(read(&aside, SESSION), "fresh session", "step {step}");
+            assert!(has_valid_marker(data.path()), "step {step}");
+            assert!(!data.path().join(MOVING_FILE).exists(), "step {step}");
+            assert!(!data.path().join(STAGING_DIR).exists(), "step {step}");
+        }
+    }
+}
+
+#[test]
+fn a_stopped_and_then_failing_import_opens_with_all_documents_or_none() {
+    type Case = (&'static Earlier, fn() -> tempfile::TempDir);
+    let cases: [Case; 2] = [
+        (&LINUX, || three_documents().0),
+        (&WINDOWS, || windows_profile().0),
+    ];
+    for (earlier, profile) in cases {
+        let start = || {
+            let data = fresh_nightly_start();
+            if !earlier.sealed.is_empty() {
+                std::fs::create_dir(data.path().join("Sync")).unwrap();
+                std::fs::write(data.path().join("Sync/sync-key-x64.dpapi"), "older key").unwrap();
+            }
+            data
+        };
+        let before = documents(start().path());
+        let whole = start();
+        import_with(earlier, profile().path(), whole.path(), 30, &|_| Ok(())).unwrap();
+        let after = documents(whole.path());
+        let (mut opened_before, mut opened_after, mut refused) = (0, 0, 0);
+        for stop in 1..12 {
+            for fail in 1..12 {
+                for undo_fails in [false, true] {
+                    let case = format!("{}: {stop}, {fail}, {undo_fails}", earlier.app);
+                    let (root, data) = (profile(), start());
+                    if !crashes(earlier, root.path(), data.path(), stop) {
+                        continue;
+                    }
+                    drop(root);
+                    let failing = |at: usize| match at == fail || (undo_fails && at > fail) {
+                        true => Err(std::io::Error::other("the disk filled")),
+                        false => Ok(()),
+                    };
+                    let gone = Path::new("/gone/with/the/earlier/app");
+                    let result = import_with(earlier, gone, data.path(), 32, &failing);
+                    let now = documents(data.path());
+                    match result {
+                        Err(Failure::Unfinished(_)) => {
+                            refused += 1;
+                            assert!(undo_fails, "{case}");
+                            assert!(data.path().join(earlier.moving).is_file(), "{case}");
+                            let next = import_with(earlier, gone, data.path(), 33, &|_| Ok(()));
+                            assert!(
+                                matches!(next, Ok(Imported::Done { .. })),
+                                "{case}: {next:?}"
+                            );
+                            assert_eq!(documents(data.path()), after, "{case}");
+                        }
+                        Err(Failure::Untouched(_)) => {
+                            opened_before += 1;
+                            assert_eq!(now, before, "{case}");
+                            let backups = data.path().join(crate::adopt::BACKUPS_DIR);
+                            let copies = backups.join(format!("{}31-copies", earlier.kept_aside));
+                            let kept = documents(&copies);
+                            assert!(!kept.is_empty(), "{case}");
+                            assert!(kept.iter().all(|copy| after.contains(copy)), "{case}");
+                            assert!(!data.path().join(earlier.moving).exists(), "{case}");
+                        }
+                        Ok(_) => {
+                            opened_after += 1;
+                            assert_eq!(now, after, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            opened_before > 0 && opened_after > 0 && refused > 0,
+            "{}: {opened_before} before, {opened_after} after, {refused} refused",
+            earlier.app
+        );
+    }
+}
+
+#[test]
+fn an_original_whose_staged_copy_is_lost_is_never_taken_for_an_import() {
+    let (engine, current) = three_documents();
+    let data = fresh_nightly_start();
+    assert!(crashes(&LINUX, engine.path(), data.path(), 1));
+    std::fs::remove_file(data.path().join(STAGING_DIR).join(SESSION)).unwrap();
+    assert!(import_for_start(&without_a_profile(data.path())).is_err());
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    let done = import(engine.path(), data.path(), 35).unwrap();
+    assert!(matches!(done, Imported::Done { files: 3, .. }));
     assert_eq!(read(data.path(), SESSION), current);
+    let aside = set_aside(data.path(), 35);
+    assert_eq!(read(&aside, SESSION), "fresh session");
+}
+
+#[test]
+fn a_flag_never_moves_a_file_that_isnt_an_importable_document() {
+    for name in [
+        "../outside",
+        "ardia.lock",
+        "Sync/../../outside",
+        "linux-session.json",
+    ] {
+        let around = tempfile::tempdir().unwrap();
+        let data = around.path().join("data");
+        std::fs::create_dir_all(data.join(STAGING_DIR)).unwrap();
+        std::fs::create_dir(data.join("Sync")).unwrap();
+        std::fs::write(around.path().join("outside"), "not a document").unwrap();
+        for own in ["ardia.lock", "linux-session.json"] {
+            std::fs::write(data.join(own), "not a document").unwrap();
+        }
+        assert!(data.join(name).is_file(), "{name}");
+        let flag = serde_json::json!({
+            "stamp": 1, "files": [name], "inTheWay": [], "undoable": true
+        });
+        std::fs::write(data.join(MOVING_FILE), flag.to_string()).unwrap();
+        let before = snapshot(around.path());
+        assert!(resume(&LINUX, &data, &|_| Ok(())).is_none(), "{name}");
+        assert_eq!(snapshot(around.path()), before, "{name}");
+    }
+}
+
+#[test]
+fn a_flag_that_names_no_usable_documents_still_stops_the_start_without_the_earlier_folder() {
+    for flag in [
+        String::new(),
+        r#"{"stamp":1,"files":["../outside"],"inTheWay":[],"undoable":true}"#.to_owned(),
+        r#"{"stamp":1,"files":["session.json"],"inTheWay":[],"undoable":true}"#.to_owned(),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join(MOVING_FILE), &flag).unwrap();
+        std::fs::write(data.path().join("onboarding.json"), "half").unwrap();
+        assert!(import_for_start(&without_a_profile(data.path())).is_err());
+        let (engine, current) = three_documents();
+        let done = import(engine.path(), data.path(), 34).unwrap();
+        assert!(matches!(done, Imported::Done { files: 3, .. }), "{flag}");
+        assert_eq!(read(data.path(), SESSION), current);
+    }
 }
 
 #[test]
