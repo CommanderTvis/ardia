@@ -143,6 +143,46 @@
       );
     };
   }
+  const keyStatus = (status) => {
+    switch (status) {
+      case "usable":
+        return "key_status_usable";
+      case "expired":
+        return "key_status_expired";
+      case "output-restricted":
+        return "key_status_output_restricted";
+      case "output-downscaled":
+        return "key_status_output_downscaled";
+      case "internal-error":
+        return "key_status_internal_error";
+      default:
+        return null;
+    }
+  };
+  const keyStatusesOf = getter(window.MediaKeySession && MediaKeySession.prototype, "keyStatuses");
+  const eachKeyStatus = window.MediaKeyStatusMap && MediaKeyStatusMap.prototype.forEach;
+  const createKeySession = window.MediaKeys && MediaKeys.prototype.createSession;
+  if (watched && typeof createKeySession === "function" && typeof eachKeyStatus === "function") {
+    MediaKeys.prototype.createSession = asNative(createKeySession, (create, self, args) => {
+      const session = apply(create, self, args);
+      try {
+        const seen = Object.create(null);
+        const note = (status) => {
+          const reason = keyStatus(status);
+          if (!reason || seen[reason]) return;
+          seen[reason] = true;
+          fault(reason);
+        };
+        const changed = () => {
+          try {
+            apply(eachKeyStatus, read(keyStatusesOf, session), [(status) => note(status)]);
+          } catch (e) {}
+        };
+        apply(listen, session, ["keystatuseschange", changed]);
+      } catch (e) {}
+      return session;
+    });
+  }
   const LegacyKeys = window.WebKitMediaKeys;
   const legacySessionErrorOf = getter(window.WebKitMediaKeySession && WebKitMediaKeySession.prototype, "error");
   const legacyErrorCodeOf = getter(window.WebKitMediaKeyError && WebKitMediaKeyError.prototype, "code");
