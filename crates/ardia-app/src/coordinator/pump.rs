@@ -67,6 +67,19 @@ fn noop_poll(task: &mut LocalTask) -> Poll<()> {
     task.as_mut().poll(&mut context)
 }
 
+#[cfg(test)]
+pub(crate) struct ParkedFromHere<'a> {
+    app: &'a AppCoordinator,
+    _earlier: Vec<LocalTask>,
+}
+
+#[cfg(test)]
+impl ParkedFromHere<'_> {
+    pub(crate) fn waiting(&self) -> usize {
+        self.app.poll_parked()
+    }
+}
+
 impl AppCoordinator {
     pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
         *self.waker.lock() = Some(Arc::new(waker));
@@ -143,10 +156,12 @@ impl AppCoordinator {
     }
 
     #[cfg(test)]
-    #[must_use = "the tasks set aside end when this is dropped"]
-    pub(crate) fn set_parked_aside(&self) -> Vec<LocalTask> {
+    pub(crate) fn parked_from_here(&self) -> ParkedFromHere<'_> {
         let side = self.side.get().expect("on the main thread");
-        std::mem::take(&mut side.borrow_mut().parked)
+        ParkedFromHere {
+            app: self,
+            _earlier: std::mem::take(&mut side.borrow_mut().parked),
+        }
     }
 
     pub fn post(&self, job: impl FnOnce(&AppCoordinator) + Send + 'static) {

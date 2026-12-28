@@ -2,7 +2,7 @@ id: parked-total-in-test
 language: rust
 severity: error
 message: "poll_parked() also counts the app's own start-up work, which can end on its thread at any moment"
-note: "Call `let _earlier = app.set_parked_aside();` before the work under test, then compare with a number: poll_parked() counts only what started since (#18771). A loop that waits for `poll_parked() == 0` or for a steady count is fine."
+note: "Take `let parked = app.parked_from_here();` before the work under test and compare parked.waiting(), which counts only what started since (#18771). A loop that waits for `poll_parked() == 0` is fine. The two ignored files wait for a steady count in a helper; use a helper, not a new loop."
 files:
   - crates/ardia-app/src/**/*.rs
   - crates/ardia-app/tests/**/*.rs
@@ -17,24 +17,20 @@ rule:
             field: macro
             regex: (^|::)(debug_)?assert(_eq|_ne)?$
         - regex: \bpoll_parked\s*\(\s*\)\s*[^;\s]
-        - not:
-            inside:
-              stopBy: end
-              kind: function_item
-              has:
-                stopBy: end
-                kind: field_identifier
-                regex: ^set_parked_aside$
     - kind: let_declaration
       has:
         field: value
         pattern: $APP.poll_parked()
     - kind: binary_expression
       all:
-        - has:
-            field: left
-            pattern: $APP.poll_parked()
+        - any:
+            - has:
+                field: left
+                pattern: $APP.poll_parked()
+            - has:
+                field: right
+                pattern: $APP.poll_parked()
         - not:
             has:
-              field: right
               kind: integer_literal
+              regex: ^0$

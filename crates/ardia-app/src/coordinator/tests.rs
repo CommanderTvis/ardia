@@ -213,27 +213,22 @@ fn a_search_remembers_the_text_field_before_it_takes_the_focus_away() {
 fn work_set_aside_can_end_without_changing_what_still_waits() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, _) = plain_app();
-    drop(app.set_parked_aside());
+    drop(app.parked_from_here());
     let (earlier_ends, earlier) = futures::channel::oneshot::channel::<()>();
     app.spawn_uncounted(async move {
         let _ = earlier.await;
     });
-    assert_eq!(app.poll_parked(), 1);
-    let aside = app.set_parked_aside();
+    let parked = app.parked_from_here();
+    assert_eq!(parked.waiting(), 0);
     let (mine_ends, mine) = futures::channel::oneshot::channel::<()>();
     app.spawn_uncounted(async move {
         let _ = mine.await;
     });
-    assert_eq!(app.poll_parked(), 1, "only what started since");
+    assert_eq!(parked.waiting(), 1, "only what started since");
     earlier_ends.send(()).expect("it still waits, set aside");
-    assert_eq!(
-        app.poll_parked(),
-        1,
-        "earlier work that ends is not counted"
-    );
+    assert_eq!(parked.waiting(), 1, "earlier work that ends is not counted");
     mine_ends.send(()).expect("it still waits");
-    assert_eq!(app.poll_parked(), 0);
-    assert_eq!(aside.len(), 1);
+    assert_eq!(parked.waiting(), 0);
 }
 
 #[test]
@@ -246,7 +241,7 @@ fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
     let host: &dyn UiHost = app.as_ref();
     let while_the_page_is_slow = |ask: &dyn Fn()| {
         mock.take_calls();
-        let _earlier = app.set_parked_aside();
+        let parked = app.parked_from_here();
         mock.gate()
             .hold(|kind| matches!(kind, HeldKind::DevTools { .. }));
         ask();
@@ -259,7 +254,7 @@ fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
         assert!(!early, "nothing is searched before the page answers");
         mock.gate().stop_holding();
         mock.gate().release_all();
-        assert_eq!(app.poll_parked(), 0, "nothing is left waiting");
+        assert_eq!(parked.waiting(), 0, "nothing is left waiting");
         let mut work = page_work(&mock);
         work.retain(|step| step != "remember()");
         work
