@@ -167,9 +167,11 @@ fn duplicating_a_frozen_pin_during_its_first_load_uses_the_holders_latest_reques
             let it = Pictured::new(state, w1, w2);
             let holder = TabId::new("pin-a");
             let frozen = TabId::new("pin-b");
-            it.act(Action::ActivateTab {
-                tab: frozen.clone(),
+            it.act(Action::SelectTabAt {
+                window: it.w2.clone(),
+                index: Some(0),
             });
+            it.assert_pictured(&it.w1, "selecting the pin in the second window");
             let page = it.app.engine_tab(&holder).unwrap();
             it.app
                 .store()
