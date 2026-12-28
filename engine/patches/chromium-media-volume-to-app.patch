@@ -1,31 +1,30 @@
-A media element tells the browser how loud it is and whether it loops: when its player is made and on every change.
-Chromium only reports whether it is muted, so the Linux and Windows apps never knew a page's volume. The hook is null until
-the shared desktop layer installs it.
+A media element tells the browser how loud it is: when its player is made and on every change, 0 while muted. Chromium only
+reports whether it is muted, so the Linux and Windows apps never knew a page's volume. The hook is null until the shared
+desktop layer installs it.
 --- a/content/browser/media/media_web_contents_observer.cc
 +++ b/content/browser/media/media_web_contents_observer.cc
-@@ -39,6 +39,11 @@
+@@ -39,6 +39,10 @@
  
  namespace content {
  
-+void (*g_ardia_media_sound)(WebContents* contents,
-+                            const MediaPlayerId& id,
-+                            double volume,
-+                            bool loop) = nullptr;
++void (*g_ardia_media_volume)(WebContents* contents,
++                             const MediaPlayerId& id,
++                             double volume) = nullptr;
 +
  namespace {
  
  AudibleMetrics* GetAudibleMetrics() {
-@@ -452,6 +457,14 @@
+@@ -452,6 +456,14 @@
  
    player_info->set_muted(muted);
    NotifyAudioStreamMonitorIfNeeded();
 +}
 +
 +void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
-+    OnArdiaSoundChanged(double volume, bool loop) {
-+  if (g_ardia_media_sound) {
-+    g_ardia_media_sound(media_web_contents_observer_->web_contents_impl(),
-+                        media_player_id_, volume, loop);
++    OnArdiaVolumeChanged(double volume) {
++  if (g_ardia_media_volume) {
++    g_ardia_media_volume(media_web_contents_observer_->web_contents_impl(),
++                         media_player_id_, volume);
 +  }
  }
  
@@ -36,7 +35,7 @@ the shared desktop layer installs it.
      void OnMediaPlaying() override;
      void OnMediaPaused(bool stream_ended) override;
      void OnMutedStatusChanged(bool muted) override;
-+    void OnArdiaSoundChanged(double volume, bool loop) override;
++    void OnArdiaVolumeChanged(double volume) override;
      void OnMediaMetadataChanged(
          bool has_audio,
          bool has_video,
@@ -46,55 +45,45 @@ the shared desktop layer installs it.
  
    // Notifies that the muted status of the media player has changed.
    OnMutedStatusChanged(bool muted);
-+  OnArdiaSoundChanged(double volume, bool loop);
++  OnArdiaVolumeChanged(double volume);
  
    // Notifies that the media metadata of the media player has changed, along
    // with the kind of tracks the media player has, and the type of content.
 --- a/third_party/blink/renderer/core/html/media/html_media_element.cc
 +++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
-@@ -884,6 +884,9 @@
-   } else {
-     HTMLElement::ParseAttribute(params);
-   }
-+  if (name == html_names::kLoopAttr || name == html_names::kMutedAttr) {
-+    ArdiaReportSound();
-+  }
- }
- 
- void HTMLMediaElement::CheckMutedAttributeWouldMute() {
-@@ -1817,6 +1820,7 @@
+@@ -1817,6 +1817,7 @@
    GetMediaPlayerHostRemote().OnMediaPlayerAdded(
        std::move(media_player_remote), AddMediaPlayerObserverAndPassReceiver(),
        web_media_player_->GetPlayerId());
-+  ArdiaReportSound();
++  ArdiaReportVolume();
  
    if (GetLayoutObject())
      GetLayoutObject()->SetShouldDoFullPaintInvalidation();
-@@ -3509,6 +3513,7 @@
+@@ -3509,6 +3510,7 @@
  
    if (web_media_player_)
      web_media_player_->SetVolume(EffectiveMediaVolume());
-+  ArdiaReportSound();
++  ArdiaReportVolume();
  
    autoplay_policy_->StopAutoplayMutedWhenVisible();
  }
-@@ -3561,6 +3566,7 @@
+@@ -3561,6 +3563,7 @@
    // information.
    if (web_media_player_)
      web_media_player_->SetVolume(EffectiveMediaVolume());
-+  ArdiaReportSound();
++  ArdiaReportVolume();
  
    autoplay_policy_->StopAutoplayMutedWhenVisible();
  }
-@@ -5315,6 +5321,12 @@
+@@ -5315,6 +5318,12 @@
  void HTMLMediaElement::DidPlayerMutedStatusChange(bool muted) {
    for (auto& observer : media_player_observer_remote_set_->Value())
      observer->OnMutedStatusChanged(muted);
 +}
 +
-+void HTMLMediaElement::ArdiaReportSound() {
++void HTMLMediaElement::ArdiaReportVolume() {
 +  for (auto& observer : media_player_observer_remote_set_->Value()) {
-+    observer->OnArdiaSoundChanged(EffectiveMediaVolume(), Loop());
++    observer->OnArdiaVolumeChanged(EffectiveMediaVolume());
 +  }
  }
  
@@ -105,7 +94,7 @@ the shared desktop layer installs it.
    void DidPlayerStartPlaying() override;
    void DidPlayerPaused(bool stream_ended) override;
    void DidPlayerMutedStatusChange(bool muted) override;
-+  void ArdiaReportSound();
++  void ArdiaReportVolume();
    void DidMediaMetadataChange(bool has_audio,
                                bool has_video,
                                media::AudioCodec audio_codec,

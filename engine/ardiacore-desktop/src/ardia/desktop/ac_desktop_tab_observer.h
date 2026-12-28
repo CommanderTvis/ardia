@@ -233,11 +233,10 @@ class DesktopTabObserver : public content::WebContentsObserver,
   void SetDevToolsOpen(bool open);
   void ObserveHelpers();
   void ObserveMediaSession(content::MediaSession* session);
-  static void NoteMediaSound(content::WebContents* contents,
-                             const content::MediaPlayerId& id,
-                             double volume,
-                             bool loop);
-  void ReportSoundSoon();
+  static void NoteMediaVolume(content::WebContents* contents,
+                              const content::MediaPlayerId& id,
+                              double volume);
+  void ReportVolumeSoon();
   void UpdateNowPlaying();
   void EmitNowPlaying(
       const std::optional<desktop_media::DesktopNowPlaying>& state);
@@ -289,8 +288,8 @@ class DesktopTabObserver : public content::WebContentsObserver,
       media_session_receiver_{this};
   desktop_media::DesktopMediaSessionSample media_session_sample_;
   std::optional<media_session::MediaPosition> media_position_;
-  desktop_media::DesktopPlayerSounds<content::MediaPlayerId> player_sounds_;
-  base::OneShotTimer sound_timer_;
+  desktop_media::DesktopPlayerVolumes<content::MediaPlayerId> player_volumes_;
+  base::OneShotTimer volume_timer_;
   std::optional<desktop_media::DesktopNowPlaying> last_now_playing_;
   std::string last_visible_url_;
   std::string last_security_json_;
