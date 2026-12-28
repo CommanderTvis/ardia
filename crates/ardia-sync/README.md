@@ -43,10 +43,12 @@ a new tab.
 
 With "All Open Tabs" synced, all computers share the left-over tab (#18575). So its new key is made of the old key and the
 address, the same on each of them (`adapters/pinned/shared_key.rs`). The rule only covers tabs left over from a removed pin, known
-by the pin's empty record (`removed_pins.rs`). A sleeping one nobody used is taken by the pin.
+by the pin's empty record (`removed_pins.rs`). A sleeping one nobody used is taken by the pin, so the page it showed isn't kept.
+Which page the removed pin had is only known until Ardia restarts. After that such a tab stays beside the pin.
 
 What stays:
 
 - A tab at the pin's page after a redirect, with a `#part`, or with `www.` or `http` is there beside the pin.
 - If a person goes on in a left-over shared tab and pins it, the old page can stay as an extra tab: if another computer has the
-  tab awake, after a restart, or if sync was turned off and on just before. No page is lost.
+  tab awake, after a restart, or if sync was turned off and on just before.
+- If an earlier left-over tab was cleaned up on only one computer, a shared tab can become two (#18731).
