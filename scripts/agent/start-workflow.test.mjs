@@ -17,27 +17,11 @@ const FILE_TITLED = new Map(readdirSync(WORKFLOWS).flatMap((file) => {
   const title = /^name:\s*(["']?)(.+?)\1\s*$/m.exec(readFileSync(join(WORKFLOWS, file), "utf8"))?.[2];
   return title ? [[title.toLowerCase(), file.replace(/\.ya?ml$/, "")]] : [];
 }));
-const quoteAround = (line) => {
-  let open = "";
-  for (const [mark] of line.replace(/\\./g, "__").replace(/(?<=\w)["'`](?=\w)/g, "_").matchAll(/["'`]/g)) if (!open || open === mark) open = open ? "" : mark;
-  return open;
-};
-const VALUES = { '"': String.raw`"(?:\\[^]|[^"\\\n])*"`, "'": String.raw`'[^'\n]*'` };
-const restIn = (quote) => {
-  const values = Object.keys(VALUES).filter((mark) => mark !== quote).map((mark) => VALUES[mark]).join("|");
-  return new RegExp(String.raw`(?:\\[^]|(?<=[\s=])(?:${values})|[^\n\x60;|&)${quote}])*`, "y");
-};
-function commandsIn(text) {
-  const start = /gh workflow run\b/g;
-  const rests = [];
-  for (let found; (found = start.exec(text)); ) {
-    const rest = restIn(quoteAround(text.slice(text.lastIndexOf("\n", found.index) + 1, found.index)));
-    rest.lastIndex = start.lastIndex;
-    rests.push(rest.exec(text)[0]);
-    start.lastIndex = Math.max(start.lastIndex, rest.lastIndex);
-  }
-  return rests;
-}
+const REST = /(?:\\[^]|(?<=[\s=])(?:"(?:\\[^]|[^"\\\n])*"|'[^'\n]*')|[^\n`;|&)])*/y;
+const commandsIn = (text) => [...text.matchAll(/gh workflow run\b/g)].map(({ 0: { length }, index }) => {
+  REST.lastIndex = index + length;
+  return REST.exec(text)[0];
+});
 const startedBy = (command) => {
   const words = (command.match(/(?:"(?:\\[^]|[^"\\])*"|'[^']*'|\\[^\n]|[^\s"'\\])+/g) ?? []).map((word) => word.replace(/\\(.)|["']/g, "$1"));
   const workflow = words.find((word, at) => !word.startsWith("-") && !TAKES_A_VALUE.test(words[at - 1] ?? ""));
@@ -254,6 +238,9 @@ test("the rule tells a plain start from a waiting one and from a release's own",
   }
   assert.deepEqual(plainStarts(`execSync("gh workflow run -f 'a;b' linux.yml ")`), ["linux.yml"]);
   assert.deepEqual(plainStarts("it doesn't matter: gh workflow run -f 'a;b' linux.yml"), ["linux.yml"]);
+  for (const before of ["For developers' builds, run `", "it's the users' turn: ", 'echo foo"bar"; ', "echo a'b'c'd; ", 'say "x: ', "5' "]) {
+    for (const workflow of ["'Engine CI'", '"engine-ci.yml"', "-f 'a;b' engine-ci.yml", '--ref "a b" engine-ci.yml']) assert.deepEqual(plainStarts(`${before}gh workflow run ${workflow}`), ["engine-ci.yml"], before + workflow);
+  }
   assert.deepEqual(plainStarts("don't type gh workflow run linux.yml; it's plain"), ["linux.yml"], "an apostrophe in a sentence isn't a quote");
   assert.deepEqual(plainStarts("scripts/agent/start-workflow engine-ci.yml; gh workflow run release.yml -f a=b; plain `gh workflow run` skips it"), []);
 });
