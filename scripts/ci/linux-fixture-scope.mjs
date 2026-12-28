@@ -93,7 +93,7 @@ const globPattern = (glob) =>
 export const triggered = (globs, path) => globs.findLast((glob) => globPattern(glob.replace(/^!/, "")).test(path))?.startsWith("!") === false;
 
 export const editsEngine = (paths, globs) =>
-  paths.some((path) => path.startsWith("engine/") && !path.endsWith(".md") && triggered(globs, path));
+  paths.some((path) => /^engine\/ardiacore-(linux|desktop)\/.*(?<!\.md)$/.test(path) && triggered(globs, path));
 
 const isSuiteEntry = (path, files) =>
   SUITES.includes(posix.dirname(path)) && isEntry(path) && files.has(path);

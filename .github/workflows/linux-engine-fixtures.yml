@@ -235,7 +235,7 @@ jobs:
             case "$ENGINE $labels" in
               *'"full-ci"'* | *'"land"'*) echo "shards=[1,2,3,4,5]" >> "$GITHUB_OUTPUT" ;;
               "false "*)
-                echo "::notice::This pull request edits no engine source, so its unscoped Linux engine fixtures wait for land or full-ci"
+                echo "::notice::This pull request edits no Linux or shared desktop engine source, so its unscoped Linux engine fixtures wait for land or full-ci"
                 echo "shards=[]" >> "$GITHUB_OUTPUT"
                 ;;
               *) echo "shards=[1,2,3,4,5]" >> "$GITHUB_OUTPUT" ;;
