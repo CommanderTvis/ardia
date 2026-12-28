@@ -8,6 +8,9 @@ use ardia_state::{Topics, Update, WindowId};
 use super::{AppCoordinator, Job, LocalTask, ShellEffect};
 use crate::links::Batch;
 
+#[cfg(any(windows, test))]
+mod first_visible;
+
 const MAX_PUMP_ROUNDS: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -62,6 +65,26 @@ fn noop_poll(task: &mut LocalTask) -> Poll<()> {
     let waker = futures::task::noop_waker();
     let mut context = Context::from_waker(&waker);
     task.as_mut().poll(&mut context)
+}
+
+#[cfg(test)]
+pub(crate) struct ParkedFromHere<'a> {
+    app: &'a AppCoordinator,
+    earlier: Vec<LocalTask>,
+}
+
+#[cfg(test)]
+impl ParkedFromHere<'_> {
+    pub(crate) fn poll_earlier(&mut self) -> usize {
+        self.earlier.retain_mut(|task| noop_poll(task).is_pending());
+        self.earlier.len()
+    }
+
+    pub(crate) fn waiting(&self) -> usize {
+        self.app.poll_parked();
+        let side = self.app.side.get().expect("on the main thread");
+        side.borrow().parked.len()
+    }
 }
 
 impl AppCoordinator {
@@ -137,6 +160,15 @@ impl AppCoordinator {
         let left = still.len();
         side.borrow_mut().parked.extend(still);
         left
+    }
+
+    #[cfg(test)]
+    pub(crate) fn parked_from_here(&self) -> ParkedFromHere<'_> {
+        let side = self.side.get().expect("on the main thread");
+        ParkedFromHere {
+            app: self,
+            earlier: std::mem::take(&mut side.borrow_mut().parked),
+        }
     }
 
     pub fn post(&self, job: impl FnOnce(&AppCoordinator) + Send + 'static) {
@@ -295,20 +327,6 @@ impl AppCoordinator {
             .push(crate::counted::Counted::new(Box::new(job)));
     }
 
-    #[cfg(any(windows, test))]
-    pub(crate) fn once_a_window_is_visible(
-        &self,
-        job: impl FnOnce(&AppCoordinator) + Send + 'static,
-    ) {
-        let mut waiting = self.until_window_visible.lock();
-        if let Some(waiting) = waiting.as_mut() {
-            waiting.push(crate::counted::Counted::new(Box::new(job)));
-            return;
-        }
-        drop(waiting);
-        job(self);
-    }
-
     pub(crate) fn window_became_visible(&self) {
         let waiting = self.until_window_visible.lock().take();
         for job in waiting.into_iter().flatten() {
@@ -407,6 +425,9 @@ impl AppCoordinator {
             self.wake();
         }
         let touched = std::mem::take(&mut *self.touched.lock());
+        if self.is_started() && !showing_windows && (report.rounds > 0 || !touched.is_empty()) {
+            self.offer_pages_to_other_devices();
+        }
         report.repaint = touched
             .iter()
             .filter(|(_, repaint)| **repaint)

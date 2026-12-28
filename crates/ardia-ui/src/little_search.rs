@@ -15,7 +15,7 @@ use crate::host::UiHost;
 use crate::look::{Look, ui_font};
 use crate::omnibox::labels::{clip_row_text, suggestion_labels};
 use crate::omnibox::provider_queries::{
-    discover_providers, query_engine, query_providers, window_profile,
+    discover_providers, query_engine, query_providers, window_profile, window_search_engine,
 };
 use crate::omnibox::{
     CommandPanel, Disposition, IndexReady, Outcome, PanelKey, PanelRequest, SUGGESTION_LIMIT,
@@ -27,6 +27,8 @@ use crate::primitives::suggestion;
 use crate::primitives::text_input::{AcceptCompletion, Backspace, InputEvent, TextInput};
 use crate::scale::px;
 use crate::window::opening_display::OpeningDisplay;
+
+pub(crate) mod own_shortcut;
 
 pub const WINDOW_ID: &str = "little-ardia-search";
 pub const WINDOW_TITLE: &str = "Search with Little Ardia";
@@ -48,6 +50,15 @@ pub fn window_size(scale: f32) -> [f32; 2] {
         (BAR_WIDTH + SHADOW_ROOM * 2.0) * scale,
         height(1.).max(height(2.)).max(height(3.)).ceil(),
     ]
+}
+
+pub fn panel_width(window: f32) -> f32 {
+    let room = window - SHADOW_ROOM * 2.0;
+    if room + 1.0 > BAR_WIDTH {
+        BAR_WIDTH
+    } else {
+        room.max(0.0)
+    }
 }
 
 pub fn placed_origin(display: [f32; 4], size: [f32; 2]) -> [f32; 2] {
@@ -107,7 +118,7 @@ fn options(background: bool, cx: &mut App) -> WindowOptions {
             ]
         })
         .unwrap_or([0.0, 0.0, 1512.0, 949.0]);
-    let size = [width, height.min(frame[3])];
+    let size = [width.min(frame[2]), height.min(frame[3])];
     let [x, y] = placed_origin(frame, size);
     let mut options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(gpui::Bounds {
@@ -325,7 +336,7 @@ impl LittleSearchView {
                 cx.notify();
             }
             InputEvent::Submit(kind) => {
-                let engine = self.state.default_search_engine();
+                let engine = window_search_engine(&self.state, &self.window_id);
                 let outcome = self.panel.submit_in_place(*kind, &engine, cx);
                 self.run_outcome(outcome, window, cx);
             }
@@ -344,7 +355,7 @@ impl LittleSearchView {
             return;
         }
         let state = Arc::clone(&self.state);
-        let engine = state.default_search_engine();
+        let engine = window_search_engine(&state, &self.window_id);
         let now = ardia_state::store::now_ms();
         let last = self.panel.result.items.len().saturating_sub(1);
         let outcome = match key {
@@ -392,7 +403,7 @@ impl LittleSearchView {
         if self.dismissed {
             return;
         }
-        let engine = self.state.default_search_engine();
+        let engine = window_search_engine(&self.state, &self.window_id);
         let outcome = self
             .panel
             .choose(Some(index), Disposition::Current, &engine, cx);
@@ -408,7 +419,9 @@ impl LittleSearchView {
         }
         match outcome {
             Outcome::Close => self.dismiss(window, cx),
-            Outcome::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Outcome::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
             Outcome::Remove(url) => {
                 let profile = window_profile(&self.state, &self.window_id);
                 self.host.dispatch(Action::RemoveHistory { profile, url });
@@ -492,6 +505,7 @@ impl LittleSearchView {
         s: &Suggestion,
         selected: bool,
         profile: &ardia_state::ProfileId,
+        panel: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let p = self.look.p;
@@ -515,7 +529,7 @@ impl LittleSearchView {
             p.text_secondary,
         ))
         .child(
-            suggestion::title(&p, title, subtitle, Some(BAR_WIDTH * 0.6))
+            suggestion::title(&p, title, subtitle, Some(panel * 0.6))
                 .debug_selector(move || format!("little-search-title-{index}")),
         )
         .child(div().flex_1())
@@ -525,8 +539,9 @@ impl LittleSearchView {
 }
 
 impl Render for LittleSearchView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.look.p;
+        let panel = panel_width(crate::scale::points(window.viewport_size().width));
         let selected = self.panel.selected_index();
         let profile = window_profile(&self.state, &self.window_id);
         let rows: Vec<AnyElement> = self
@@ -536,7 +551,7 @@ impl Render for LittleSearchView {
             .iter()
             .take(SUGGESTION_LIMIT)
             .enumerate()
-            .map(|(index, s)| self.row(index, s, index == selected, &profile, cx))
+            .map(|(index, s)| self.row(index, s, index == selected, &profile, panel, cx))
             .collect();
         let list = (!rows.is_empty()).then(|| {
             div()
@@ -554,7 +569,7 @@ impl Render for LittleSearchView {
         div()
             .id("little-search")
             .debug_selector(|| "little-search".into())
-            .key_context("LittleArdiaSearch")
+            .map(|root| own_shortcut::listen(root, cx))
             .capture_action(cx.listener(|this, _: &AcceptCompletion, window, cx| {
                 cx.stop_propagation();
                 this.handle_key(PanelKey::Tab, window, cx);
@@ -583,7 +598,7 @@ impl Render for LittleSearchView {
             )
             .child(
                 p.command_panel("little-search-card", ardia_theme::tokens::radius::panel())
-                    .w(px(BAR_WIDTH))
+                    .w(px(panel))
                     .max_h_full()
                     .flex()
                     .flex_col()

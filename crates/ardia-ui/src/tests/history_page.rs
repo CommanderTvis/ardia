@@ -142,6 +142,24 @@ fn clear_browsing_data_asks_the_host_for_the_last_hour(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_failed_clear_says_so_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    visit(&browser, cx, "https://recent.example/", "Recent");
+    open_history(&browser, cx);
+    browser.host.fail_data_clears(1);
+    browser.click(cx, "history-clear-data");
+    browser.click(cx, "clear-data-confirm");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "clear-data-dialog").is_some());
+    assert!(browser.bounds(cx, "clear-data-error").is_some());
+    assert_eq!(history_urls(&browser).len(), 1);
+    browser.click(cx, "clear-data-confirm");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "clear-data-dialog").is_none());
+    assert!(history_urls(&browser).is_empty());
+}
+
+#[gpui::test]
 fn the_clear_command_opens_history_with_the_dialog(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.update(cx, |view, window, cx| {
@@ -456,6 +474,7 @@ fn large_history_page_renders_selects_and_navigates_with_items_with_revision(
             visits: 1,
             last_visit: now - (i as i64) * 60_000,
             visit_times: vec![now - (i as i64) * 60_000],
+            earlier_visit: None,
         })
         .collect();
     browser.act(
@@ -487,6 +506,7 @@ fn six_pages(browser: &Browser, cx: &mut TestAppContext) -> Vec<String> {
             visits: 1,
             last_visit: now - (i as i64) * 60_000,
             visit_times: vec![now - (i as i64) * 60_000],
+            earlier_visit: None,
         })
         .collect();
     let urls = entries.iter().map(|entry| entry.url.clone()).collect();
