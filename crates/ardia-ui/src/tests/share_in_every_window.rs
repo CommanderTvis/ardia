@@ -2,11 +2,14 @@ use std::sync::Arc;
 
 use ardia_state::TabId;
 use ardia_state::windows::WindowKind;
-use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, WindowHandle, px, size};
+use gpui::{
+    AnyWindowHandle, Bounds, KeyDownEvent, Keystroke, Pixels, TestAppContext, VisualTestContext,
+    WindowHandle, px, size,
+};
 
-use super::support::{Browser, CLICK_REACH, OpenWindow, SteppedClock};
+use super::support::{Browser, CLICK_REACH, OpenWindow, SteppedClock, bar_open, handle_of};
 use crate::little_ardia::LittleArdiaWindowView;
-use crate::media::share::{AudioOffer, DisplayRequest};
+use crate::media::share::{AudioOffer, DisplayRequest, SharesScreen as _};
 use crate::mock::{HostCall, MockUiHost};
 use crate::{OpenWindowTarget, UiHost, open_little_ardia_window};
 
@@ -32,6 +35,25 @@ fn refused(tab: &TabId) -> HostCall {
     }
 }
 
+fn shared(calls: &[HostCall]) -> bool {
+    let shares = |call: &HostCall| matches!(call, HostCall::ShareTabWith { .. });
+    calls.iter().any(shares)
+}
+
+fn pressed(key: &'static str) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: Keystroke::parse(key).expect("a key"),
+        is_held: false,
+        prefer_character_input: false,
+    }
+}
+
+fn taken_over_page(cx: &mut TestAppContext, window: AnyWindowHandle, key: &'static str) -> bool {
+    let taken = cx.simulate_key_down_before_native_view(window, pressed(key));
+    cx.run_until_parked();
+    taken
+}
+
 struct Call {
     host: Arc<MockUiHost>,
     handle: WindowHandle<LittleArdiaWindowView>,
@@ -40,6 +62,20 @@ struct Call {
 
 impl Call {
     fn in_little_ardia(cx: &mut TestAppContext) -> Call {
+        Call::open(cx, false)
+    }
+
+    fn with_the_keyboard_in_the_page(cx: &mut TestAppContext) -> Call {
+        let call = Call::open(cx, true);
+        call.drawn(cx, "little-ardia-card");
+        call.handle.with_view(cx, |view, window, cx| {
+            assert!(view.natives.focus(&call.tab, window, cx), "no page view");
+        });
+        assert!(call.page_has_the_keyboard(cx));
+        call
+    }
+
+    fn open(cx: &mut TestAppContext, page: bool) -> Call {
         cx.update(crate::bind_global_keybindings);
         let host = MockUiHost::fresh();
         let id = host
@@ -47,6 +83,9 @@ impl Call {
             .expect("a little window");
         let state = host.store().snapshot();
         let tab = state.active_tab(id.as_str()).expect("a tab").id.clone();
+        if page {
+            host.set_native_views(tab.clone(), Some(handle_of(0x7000)), None);
+        }
         let shared: Arc<dyn UiHost> = host.clone();
         let target = OpenWindowTarget {
             window_id: id,
@@ -83,6 +122,11 @@ impl Call {
         let mut visual = self.visual(cx);
         visual.simulate_click(at, gpui::Modifiers::none());
         visual.run_until_parked();
+    }
+
+    fn page_has_the_keyboard(&self, cx: &mut TestAppContext) -> bool {
+        self.handle
+            .with_view(cx, |view, window, cx| view.natives.holds_focus(window, cx))
     }
 
     fn closes(&self) -> usize {
@@ -162,8 +206,7 @@ fn enter_in_little_ardia_shares_what_is_picked(cx: &mut TestAppContext) {
     assert!(call.bounds(cx, "share-picker").is_some());
     cx.simulate_keystrokes(call.handle.into(), "enter");
     cx.run_until_parked();
-    let shares = |call: &HostCall| matches!(call, HostCall::ShareTabWith { .. });
-    assert!(call.host.calls().iter().any(shares));
+    assert!(shared(&call.host.calls()));
 }
 
 #[gpui::test]
@@ -249,4 +292,118 @@ fn a_page_in_peek_that_asks_to_share_gets_the_picker(cx: &mut TestAppContext) {
             .is_some(),
         "Escape closed the Peek with its picker"
     );
+}
+
+#[gpui::test]
+fn escape_over_the_page_in_little_ardia_refuses_and_then_belongs_to_the_page(
+    cx: &mut TestAppContext,
+) {
+    let call = Call::with_the_keyboard_in_the_page(cx);
+    assert!(!taken_over_page(cx, call.handle.into(), "escape"));
+    call.host.set_display_request(&call.tab, asks("escaped"));
+    assert!(call.bounds(cx, "share-picker").is_some());
+    assert!(taken_over_page(cx, call.handle.into(), "escape"));
+    assert!(call.host.calls().contains(&refused(&call.tab)));
+    assert_eq!(call.closes(), 0);
+    assert!(call.bounds(cx, "share-picker").is_none());
+    assert!(!taken_over_page(cx, call.handle.into(), "escape"));
+}
+
+#[gpui::test]
+fn enter_shares_over_the_page_only_after_a_press_in_the_picker(cx: &mut TestAppContext) {
+    let call = Call::with_the_keyboard_in_the_page(cx);
+    call.host.set_display_request(&call.tab, asks("entered"));
+    assert!(call.bounds(cx, "share-picker").is_some());
+    let window: AnyWindowHandle = call.handle.into();
+    for key in ["enter", "right", "a"] {
+        assert!(!taken_over_page(cx, window, key), "{key} is for the page");
+    }
+    call.click(cx, "share-segments");
+    assert!(call.page_has_the_keyboard(cx));
+    assert!(taken_over_page(cx, window, "right"));
+    assert!(!taken_over_page(cx, window, "a"));
+    assert!(!taken_over_page(cx, window, "cmd-enter"));
+
+    let picker = call.drawn(cx, "share-picker");
+    let outside = gpui::point(picker.center().x, picker.bottom() + px(20.0));
+    let mut visual = call.visual(cx);
+    visual.simulate_click(outside, gpui::Modifiers::none());
+    assert!(!taken_over_page(cx, window, "enter"));
+    assert!(!shared(&call.host.calls()));
+}
+
+#[gpui::test]
+fn escape_and_enter_over_a_peek_page_answer_its_picker(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let source = browser.active();
+    browser.open_peek(cx, "https://meet.example/room", Some(source));
+    browser.open_peek_fully(cx);
+    let shown = |browser: &Browser| {
+        let state = browser.state();
+        let peek = state.shown_peek(browser.window.as_str());
+        peek.map(|peek| peek.tab_id.clone())
+    };
+    let peek = shown(&browser).expect("a peek");
+    let page = Some(handle_of(0x8000));
+    browser.host.set_native_views(peek.clone(), page, None);
+    browser.redraw(cx);
+    browser.update(cx, |view, window, cx| {
+        assert!(view.natives.focus(&peek, window, cx), "no page view");
+    });
+    browser.host.set_display_request(&peek, asks("escaped"));
+    browser.redraw(cx);
+    let window: AnyWindowHandle = browser.handle.into();
+    assert!(!taken_over_page(cx, window, "enter"));
+    assert!(taken_over_page(cx, window, "escape"));
+    assert!(browser.host.calls().contains(&refused(&peek)));
+    assert_eq!(shown(&browser), Some(peek.clone()));
+
+    browser.host.set_display_request(&peek, asks("shared"));
+    browser.redraw(cx);
+    let card = format!("share-card:tab:{peek}");
+    browser.click(cx, Box::leak(card.into_boxed_str()));
+    assert!(!shared(&browser.host.calls()));
+    assert!(taken_over_page(cx, window, "enter"));
+    assert!(shared(&browser.host.calls()));
+}
+
+#[gpui::test]
+fn the_command_bar_keeps_its_keys_while_a_page_asks_to_share(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.new_tab(cx, "https://meet.example/room");
+    browser
+        .host
+        .set_display_request(&tab, asks("behind-the-bar"));
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "share-picker").is_some());
+    browser.click(cx, "share-segments");
+    browser.keys(cx, "cmd-l");
+    assert!(bar_open(&browser, cx));
+    for key in ["enter", "escape"] {
+        assert!(!taken_over_page(cx, browser.handle.into(), key), "{key}");
+        browser.update(cx, |view, window, cx| {
+            view.share_picker_takes_key(&pressed(key), window, cx);
+        });
+    }
+    let calls = browser.host.calls();
+    assert!(!calls.contains(&refused(&tab)) && !shared(&calls));
+    browser.keys(cx, "escape");
+    assert!(!bar_open(&browser, cx));
+    assert!(!browser.host.calls().contains(&refused(&tab)));
+    browser.keys(cx, "escape");
+    assert!(browser.host.calls().contains(&refused(&tab)));
+}
+
+#[gpui::test]
+fn the_find_field_keeps_enter_while_a_page_asks_to_share(cx: &mut TestAppContext) {
+    let call = Call::in_little_ardia(cx);
+    call.handle.with_view(cx, |view, window, cx| {
+        view.find(crate::msg::FindMsg::Open, window, cx);
+    });
+    cx.run_until_parked();
+    call.host.set_display_request(&call.tab, asks("finding"));
+    assert!(call.bounds(cx, "share-picker").is_some());
+    cx.simulate_keystrokes(call.handle.into(), "enter");
+    cx.run_until_parked();
+    assert!(!shared(&call.host.calls()));
 }

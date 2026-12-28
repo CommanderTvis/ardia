@@ -35,6 +35,7 @@ use crate::host::{HostCommand, UiHost};
 use crate::host_data::{HostLink, HostTopics};
 use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
+use crate::media::share::SharesScreen;
 use crate::msg::{Emit, FindMsg, Msg, RenameTarget};
 use crate::ntp::new_tab_page;
 use crate::omnibox::{CommandPanel, PanelRequest};
@@ -529,6 +530,7 @@ impl BrowserWindowView {
             ),
         );
         subscriptions.push(plugin_key_interceptor(window, window_id.clone(), cx));
+        subscriptions.push(Self::share_picker_keys_over_page(window, cx));
         for input in [&find_input, &replace_input] {
             subscriptions.push(cx.on_blur(
                 &input.focus_handle(cx),
@@ -3961,12 +3963,7 @@ impl BrowserWindowView {
             cx.notify();
             return;
         }
-        if crate::media::share::window_picker_key(
-            &self.host,
-            &self.state,
-            &self.window_id,
-            "escape",
-        ) {
+        if self.refuses_to_share() {
             window.refresh();
             return;
         }

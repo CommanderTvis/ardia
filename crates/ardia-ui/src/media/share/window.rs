@@ -4,7 +4,7 @@ use ardia_state::{BrowserState, TabId, WindowId};
 use ardia_theme::layout::panel;
 use gpui::{AnyElement, ElementId, IntoElement, deferred, div, prelude::*};
 
-use super::{picker_key, share_picker};
+use super::share_picker;
 use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::popovers::panel::header;
@@ -37,15 +37,6 @@ pub fn window_picker(c: &Chrome) -> Option<AnyElement> {
             .with_priority(POPOVER_PRIORITY)
             .into_any_element(),
     )
-}
-
-pub fn window_picker_key(
-    host: &Arc<dyn UiHost>,
-    state: &BrowserState,
-    window: &WindowId,
-    key: &str,
-) -> bool {
-    asking_tab(host, state, window).is_some_and(|tab| picker_key(host, &tab, key))
 }
 
 pub(super) const CRAMPED: f32 = 280.0;

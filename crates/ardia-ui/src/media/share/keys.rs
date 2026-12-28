@@ -1,49 +1,111 @@
 use std::sync::Arc;
 
-use ardia_state::TabId;
-use gpui::{Context, KeyDownEvent, Window};
+use ardia_state::{BrowserState, TabId, WindowId};
+use gpui::{Context, KeyDownEvent, Subscription, Window};
 
-use super::{share, window_picker_key, with_picker};
+use super::{asking_tab, share, with_picker};
 use crate::host::UiHost;
 use crate::little_ardia::LittleArdiaWindowView;
+use crate::omnibox::CommandPanel;
 use crate::window::browser_window::BrowserWindowView;
 
-impl BrowserWindowView {
-    pub(crate) fn share_picker_takes_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let key = &event.keystroke.key;
-        if window_picker_key(&self.host, &self.state, &self.window_id, key) {
-            cx.stop_propagation();
-            window.refresh();
-        }
-    }
+pub(crate) struct Asked<'a> {
+    host: &'a Arc<dyn UiHost>,
+    state: &'a BrowserState,
+    window: &'a WindowId,
+    panel: &'a CommandPanel,
 }
 
-impl LittleArdiaWindowView {
-    pub(crate) fn refuses_to_share(&self) -> bool {
-        window_picker_key(&self.host, &self.state, &self.window_id, "escape")
+impl Asked<'_> {
+    fn bar_open(&self) -> bool {
+        self.panel.is_open() && !self.panel.is_hero()
     }
 
-    pub(crate) fn share_picker_takes_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let key = &event.keystroke.key;
-        if !self.panel.is_open() && window_picker_key(&self.host, &self.state, &self.window_id, key)
+    fn answers(&self, key: &str) -> bool {
+        asking_tab(self.host, self.state, self.window)
+            .is_some_and(|tab| picker_key(self.host, &tab, key))
+    }
+
+    fn answers_over_page(&self, event: &KeyDownEvent) -> bool {
+        if event.is_held
+            || event.keystroke.modifiers.modified()
+            || self.bar_open()
+            || self.state.fullscreen_tab(self.window.as_str()).is_some()
         {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        asking_tab(self.host, self.state, self.window).is_some_and(|tab| {
+            (key == "escape" || pressed_last(self.host, &tab)) && picker_key(self.host, &tab, key)
+        })
+    }
+}
+
+fn pressed_last(host: &Arc<dyn UiHost>, tab: &TabId) -> bool {
+    host.display_request(tab)
+        .is_some_and(|request| with_picker(tab, &request.id, |state| state.pressed_last))
+}
+
+pub(crate) trait SharesScreen: Sized + 'static {
+    fn asked(&self) -> Asked<'_>;
+
+    fn refuses_to_share(&self) -> bool {
+        let asked = self.asked();
+        !asked.bar_open() && asked.answers("escape")
+    }
+
+    fn share_picker_takes_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = self.asked();
+        if !asked.bar_open() && asked.answers(&event.keystroke.key) {
             cx.stop_propagation();
             window.refresh();
         }
     }
+
+    fn share_picker_keys_over_page(window: &Window, cx: &mut Context<Self>) -> Subscription {
+        let me = window.window_handle().window_id();
+        let view = cx.weak_entity();
+        cx.take_keys_before_native_views(move |event, window, cx| {
+            let taken = window.window_handle().window_id() == me
+                && view
+                    .read_with(cx, |view, _| view.asked().answers_over_page(event))
+                    .unwrap_or(false);
+            if taken {
+                window.refresh();
+            }
+            taken
+        })
+    }
 }
 
-pub(super) fn picker_key(host: &Arc<dyn UiHost>, tab: &TabId, key: &str) -> bool {
+impl SharesScreen for BrowserWindowView {
+    fn asked(&self) -> Asked<'_> {
+        Asked {
+            host: &self.host,
+            state: &self.state,
+            window: &self.window_id,
+            panel: &self.panel,
+        }
+    }
+}
+
+impl SharesScreen for LittleArdiaWindowView {
+    fn asked(&self) -> Asked<'_> {
+        Asked {
+            host: &self.host,
+            state: &self.state,
+            window: &self.window_id,
+            panel: &self.panel,
+        }
+    }
+}
+
+fn picker_key(host: &Arc<dyn UiHost>, tab: &TabId, key: &str) -> bool {
     let Some(request) = host.display_request(tab) else {
         return false;
     };

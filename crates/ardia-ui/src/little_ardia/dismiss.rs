@@ -3,6 +3,7 @@ use gpui::{Context, Window};
 
 use super::LittleArdiaWindowView;
 use crate::keybindings::Dismiss;
+use crate::media::share::SharesScreen;
 
 impl LittleArdiaWindowView {
     pub(super) fn close_menus_left_open(&mut self, cx: &mut Context<Self>) {

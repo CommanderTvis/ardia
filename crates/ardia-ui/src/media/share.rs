@@ -25,8 +25,8 @@ use crate::window::chrome::Chrome;
 mod keys;
 mod window;
 
-use keys::picker_key;
-pub use window::{asking_tab, window_picker, window_picker_key};
+pub(crate) use keys::SharesScreen;
+pub use window::{asking_tab, window_picker};
 
 pub const WIDTH: f32 = 600.0;
 pub const THUMB_WIDTH: f64 = 320.0;
@@ -107,6 +107,7 @@ struct PickerState {
     audio: HashMap<SourceKind, bool>,
     order: Vec<(String, SourceKind)>,
     columns: usize,
+    pressed_last: bool,
 }
 
 impl PickerState {
@@ -122,6 +123,7 @@ impl PickerState {
             ]),
             order: Vec::new(),
             columns: 3,
+            pressed_last: false,
         }
     }
 }
@@ -656,10 +658,18 @@ fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
         });
     let place = window::Placement::of(c, width);
     let cramped = place.room < window::CRAMPED;
+    let pressed = |inside: bool| {
+        let (tab, request) = (tab.clone(), request.id.clone());
+        move |_: &gpui::MouseDownEvent, _: &mut gpui::Window, _: &mut gpui::App| {
+            with_picker(&tab, &request, |state| state.pressed_last = inside);
+        }
+    };
     let card = surface("share-picker", width, p)
         .debug_selector(|| "share-picker".into())
         .max_h(px(place.room))
         .pb(px(panel::INSET))
+        .capture_any_mouse_down(pressed(true))
+        .on_mouse_down_out(pressed(false))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(!cramped, |card| card.child(window::title(c)));
     let intro = [

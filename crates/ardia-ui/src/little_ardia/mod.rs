@@ -17,6 +17,7 @@ use crate::content::web_slot::{PageSlots, SlotCorners, web_slot};
 use crate::host::{HostCommand, UiHost};
 use crate::keybindings::{RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
+use crate::media::share::SharesScreen;
 use crate::msg::{Emit, Msg};
 use crate::omnibox::enter_keys::own_ctrl_enter_command;
 use crate::omnibox::{CommandPanel, Disposition, Outcome, PanelKey, PanelMsg, PanelRequest};
@@ -191,6 +192,7 @@ impl LittleArdiaWindowView {
                 this.sync(Topics::ALL, window, cx)
             }),
             cx.on_release(|this, cx| this.release(cx)),
+            Self::share_picker_keys_over_page(window, cx),
         ];
         let store = StoreLink::new(
             host.store(),
