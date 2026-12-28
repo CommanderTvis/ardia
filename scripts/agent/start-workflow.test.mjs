@@ -22,13 +22,14 @@ const commandsIn = (text) => [...text.matchAll(/gh workflow run\b/g)].map(({ 0: 
   REST.lastIndex = index + length;
   return REST.exec(text)[0];
 });
-const startedBy = (command) => {
-  const words = (command.match(/(?:"(?:\\[^]|[^"\\])*"|'[^']*'|\\[^\n]|[^\s"'\\])+/g) ?? []).map((word) => word.replace(/\\(.)|["']/g, "$1"));
+const READINGS = [/(?:"(?:\\[^]|[^"\\])*"|'[^']*'|\\[^\n]|[^\s"'\\])+/g, /(?:\\[^\n]|(?<=[\s=])(?:"(?:\\[^]|[^"\\])*"|'[^']*')|[^\s"'\\])+/g];
+const startedBy = (command) => READINGS.map((reading) => {
+  const words = (command.match(reading) ?? []).map((word) => word.replace(/\\(.)|["']/g, "$1"));
   const workflow = words.find((word, at) => !word.startsWith("-") && !TAKES_A_VALUE.test(words[at - 1] ?? ""));
   const named = (workflow ?? "").replace(/[.,:]$/, "");
   return /^([\w./-]+)\.ya?ml$/.exec(named)?.[1] ?? FILE_TITLED.get(named.toLowerCase()) ?? /^\d+$/.exec(named)?.[0];
-};
-const plainStarts = (text) => commandsIn(text).map(startedBy).filter((name) => name && !RELEASES.includes(name)).map((name) => (/^\d+$/.test(name) ? name : `${name}.yml`));
+}).find((name) => name && !RELEASES.includes(name));
+const plainStarts = (text) => commandsIn(text).map(startedBy).filter(Boolean).map((name) => (/^\d+$/.test(name) ? name : `${name}.yml`));
 
 const CLOCK = `
 import { appendFileSync } from "node:fs";
@@ -238,6 +239,14 @@ test("the rule tells a plain start from a waiting one and from a release's own",
   }
   assert.deepEqual(plainStarts(`execSync("gh workflow run -f 'a;b' linux.yml ")`), ["linux.yml"]);
   assert.deepEqual(plainStarts("it doesn't matter: gh workflow run -f 'a;b' linux.yml"), ["linux.yml"]);
+  for (const [quote, inner] of [["'", '"'], ['"', "'"]]) {
+    for (const after of [", { cwd: Qwork Q }", ", { env: { A: Qb;cQ } }", " + Q --ref xQ", ", [Qrelease.ymlQ]"].flatMap((text) => [text.replaceAll("Q", quote), text.replaceAll("Q", inner)])) {
+      const call = (command) => `execSync(${quote}gh workflow run ${command}${quote}${after})`;
+      for (const command of ["linux.yml", "linux.yml ", "--ref x linux.yml", "-f a=b linux.yml"]) assert.deepEqual(plainStarts(call(command)), ["linux.yml"], call(command));
+      assert.deepEqual(plainStarts(call("release.yml")), [], call("release.yml"));
+    }
+  }
+  assert.deepEqual(plainStarts('gh workflow run -f note=x"y z" linux.yml'), ["linux.yml"], "a quote inside a word");
   for (const before of ["For developers' builds, run `", "it's the users' turn: ", 'echo foo"bar"; ', "echo a'b'c'd; ", 'say "x: ', "5' "]) {
     for (const workflow of ["'Engine CI'", '"engine-ci.yml"', "-f 'a;b' engine-ci.yml", '--ref "a b" engine-ci.yml']) assert.deepEqual(plainStarts(`${before}gh workflow run ${workflow}`), ["engine-ci.yml"], before + workflow);
   }
