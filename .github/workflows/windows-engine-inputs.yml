@@ -195,7 +195,12 @@ jobs:
         with:
           persist-credentials: false
           filter: blob:none
-          sparse-checkout: scripts/windows/engine
+          sparse-checkout: |
+            engine/chromium/src/chrome/browser/ardia
+            scripts/windows/engine
+      - name: Publish the control file from a data folder others can write to
+        shell: bash
+        run: python -m unittest discover -v -s scripts/windows/engine/tests -p test_cli_control_folder.py
       - name: End real native messaging hosts
         shell: bash
         run: |
