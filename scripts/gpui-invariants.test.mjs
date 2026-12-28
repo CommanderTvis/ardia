@@ -13,10 +13,11 @@ import windowReaders from "./gpui-window-readers.json" with { type: "json" };
 import appThreadTests from "./gpui-app-thread-tests.json" with { type: "json" };
 import "./lib/scratch-git.mjs";
 import {
-  app, attributesBefore, block, counted, engine, files, functionBody, maskLiterals, matches, production, quoted,
+  app, block, counted, engine, files, functionBody, maskLiterals, matches, production, quoted,
   read, readCache, root, rust, rustFnQualifiers, rustFns, state, sync, telemetry, testModule, ui, wallClock, webkit,
   withoutComments,
 } from "./lib/gpui-source.mjs";
+import { checkRustStructure, closingBrace, outOfLineTestRoots, overOnMain, structBodyStart, topLevelArgs } from "./lib/rust-structure.mjs";
 
 const checks = new URL("./gpui-invariants/", import.meta.url);
 for (const name of readdirSync(checks).filter((file) => file.endsWith(".mjs")).sort()) await import(new URL(name, checks));
@@ -460,7 +461,7 @@ test("every close Ardia dispatches says who picked the tab, and an automatic one
     "plugins/v3/host/browser.rs": 1,
     "scripting.rs": 1,
     "shared_folders/bindings/rounds.rs": 1,
-    "undo_reopen/mod.rs": 2,
+    "undo_reopen/mod.rs": 3,
     "webkit/tabs.rs": 1,
   };
   const close = /\bAction::(?:CloseTabs|CloseGroup|CloseSyncedTabs|CloseTabsClosedElsewhere|ForgetTabs|CleanUpTabs)\s*\{(?!\s*\.\.)/g;
@@ -1080,7 +1081,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(submit, /\b(?:waitUntilCompleted|waitUntilScheduled|presentDrawable)\b/, "never block the main thread on a stalled GPU");
   assert.match(body(metal, "transaction_enabled"), /\|\| self\.chrome_surfaces\.is_showing\(\)/, "the frame that ends the surfaces must swap the layer's picture in the same transaction");
   assert.match(body(metal, "uses_chrome_surfaces"), /\(self\.chrome_transaction \|\| self\.chrome_surfaces\.is_bound\(\)\)\s*&& self\.deferred_present_ready\.is_some\(\)/);
-  assert.match(submit, /let chrome = matches!\(frame, TransactionFrame::Chrome\(_\)\);[\s\S]*?if chrome \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?command_buffer\.commit\(\);[\s\S]*?if !defer_chrome && handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
+  assert.match(submit, /let chrome =\s*matches!\(frame, TransactionFrame::Chrome\(_\)\)\s*\|\| self\.chrome_surfaces\.is_showing\(\);[\s\S]*?if chrome \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?command_buffer\.commit\(\);[\s\S]*?if !defer_chrome && handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
   assert.match(submit, /transaction_schedule_wait\(\s*self\.deferred_present_ready\.is_some\(\),\s*chrome,\s*self\.display_refresh_interval,?\s*\);\s*let defer_chrome = chrome && wait\.is_zero\(\);\s*let handoff = Arc::new\(TransactionHandoff::new\(defer_chrome\)\)/, "use the same frame kind for readiness and the main-thread wait budget");
   assert.match(body(metal, "wait_for_ready"), /while !timeout\.is_zero\(\) && \*state == HandoffState::Waiting/, "a zero budget must hand off without entering a condition wait");
   assert.match(body(metal, "transaction_schedule_wait"), /transaction_wait::budget\(deferred, chrome, refresh_interval, wait_override\)/);
@@ -1094,7 +1095,9 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   const [queued, surfaces] = frame.split("TransactionFrame::Chrome(images) => images,");
   assert.match(queued, /TransactionFrame::Queued\(drawable, composited\) => \{\s*self\.restore_queues\(\);\s*drawable\.present\(\);/, "the queue comes back together with its next frame (#16851)");
   assert.doesNotMatch(surfaces, /restore_queues/, "steady frames must not re-expose a pre-motion drawable");
-  assert.match(surfaces, /image\.texture\.iosurface\(\)[\s\S]*?layer\.setContents\(Some\([\s\S]*?current\.push\(frame\)/);
+  assert.match(surfaces, /image\.texture\.iosurface\(\)[\s\S]*?frame\.set_contents\(Some\([\s\S]*?current\.push\(frame\)/);
+  assert.match(body(metal, "set_contents"), /with_disabled_actions\(\|\| unsafe \{ self\.image\.layer\.setContents\(contents\) \}\)/);
+  assert.equal(maskLiterals(production(read(metal))).match(/\bsetContents\b/g)?.length, 1, "all Metal contents swaps must disable implicit animation, including queue restoration (#18641)");
   assert.doesNotMatch(surfaces, /\.(?:present|presentDrawable)\(/, "chrome must bypass the image queue during native motion");
   for (const name of ["ChromeImage", "ChromeSurface"]) {
     const fields = block(production(read(metal)), new RegExp("\\bstruct " + name + " \\{([^}]+)\\}"), name);
@@ -1104,6 +1107,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(body(metal, "set_purgeable_volatile"), /restore_queues/, "idle parking must retain the visible IOSurface");
   assert.match(body(metal, "set_drawable_size"), /if clear_layers && self\.is_apple_gpu \{\s*self\.chrome_surfaces\.drop_spares\(\);\s*\} else if clear_layers \{\s*self\.release_chrome_surfaces\(\);\s*\}\s*self\.set_purgeable_volatile\(\)/);
   assert.equal(production(read(metal)).match(/\.restore_queues\(\)/g).length, 1, "only a frame that is ready goes back to the queue");
+  assert.equal(production(read(metal)).match(/\.leave_with_the_next_frame\(\)/g)?.length, 1, "only explicit release may leave chrome surfaces, since a settled window can flash the saved queue (#18760)");
   assert.match(body(metal, "release_chrome_surfaces"), /leave_with_the_next_frame\(\);\s*self\.sync_transaction_mode\(\);/, "letting go keeps the current picture until the next frame (#16851)");
   assert.match(body(metal, "leave_with_the_next_frame"), /self\.drop_spares\(\);\s*self\.leaving\.set\(self\.is_showing\(\)\);/);
   assert.doesNotMatch(body(metal, "drop_spares"), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
@@ -1898,6 +1902,8 @@ test("Back and Forward over a running load keep a WebKit tab's place in history 
   const page = (file) => maskLiterals(production(read(`crates/ardia-webkit/src/page/macos/${file}`)));
   const [gate, delegate, navigation] = ["gate.rs", "delegate.rs", "navigation.rs"].map(page);
   assert.match(functionBody(gate, "step"), /\bunshown\(\) \{\s*stop_load\([^]*\bgoBack\(\)/, "stop a load that hasn't shown before stepping");
+  assert.match(functionBody(navigation, "settle_page_decision"), /\bif loads\b[^{]*\{[^}]*\btrack_stop\(StoppedLoad::allowed\);\s*\}\s*answer\.give\(WKNavigationActionPolicy::Allow\)/,
+    "a load counts as running once it is allowed: the site can hear of it before Ardia hears of its start (#18718)");
   assert.match(delegate, /fn heading_for\([^{]*\{[^}]*\bhistory_step\b[^;]*\.heading_for\(/, "swipes and pages step without Ardia: WebKit names the entry");
   assert.match(functionBody(navigation, "decide_navigation"), /\bnote_history_step\(delegate, action\)/);
   assert.match(functionBody(delegate, "committed"), /\bcompare_with_history\([^]*\bself\.on_commit\([^]*\bfinish_history_step\(self\)/, "compare the page with the list before reporting its address, and repair the list after");
@@ -3287,22 +3293,6 @@ test("desktop chrome symbols have bundled SVGs without system symbols", () => {
   assert.deepEqual(missing, [], "add missing chrome symbols to primitives/icons.rs");
 });
 
-function topLevelArgs(call, raw = call) {
-  const args = [];
-  let depth = 0;
-  let from = 1;
-  for (let at = 1; at < call.length - 1; at++) {
-    if ("([{".includes(call[at])) depth++;
-    else if (")]}".includes(call[at])) depth--;
-    else if (call[at] === "," && depth === 0) {
-      args.push(raw.slice(from, at).trim());
-      from = at + 1;
-    }
-  }
-  args.push(raw.slice(from, call.length - 1).trim());
-  return args;
-}
-
 function valueAt(code, from) {
   let depth = 0;
   for (let at = from; at < code.length; at++) {
@@ -3311,14 +3301,6 @@ function valueAt(code, from) {
     else if (code[at] === ";" && depth === 0) return code.slice(from, at).trim();
   }
   return code.slice(from).trim();
-}
-
-function closingBrace(text, open) {
-  for (let depth = 0, at = open; at < text.length; at++) {
-    if (text[at] === "{") depth++;
-    else if (text[at] === "}" && --depth === 0) return at;
-  }
-  return text.length;
 }
 
 function lastExpression(block) {
@@ -3830,93 +3812,6 @@ test("background mode belongs to the shell open command", () => {
   assert.deepEqual(unsafeLaunches('open -g -n \\\n  --env "ARDIA_BACKGROUND=1" "$bundle"'), []);
 });
 
-function requiresTest(predicate, negated = false) {
-  if (predicate === "test") return !negated;
-  const call = /^(all|any|not)\s*(\(.*\))$/.exec(predicate);
-  if (!call) return false;
-  const args = topLevelArgs(call[2]).filter(Boolean);
-  if (call[1] === "not") return requiresTest(args[0], !negated);
-  const required = (arg) => requiresTest(arg, negated);
-  return (call[1] === "all") !== negated ? args.some(required) : args.length > 0 && args.every(required);
-}
-
-function outOfLineTestRoots(path, text, code) {
-  const dir = /\/(?:lib|main|mod)\.rs$/.test(path) ? posix.dirname(path) : path.slice(0, -3);
-  const roots = [];
-  const parents = [];
-  for (const match of code.matchAll(/\b(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)\s*([;{])/g)) {
-    while (parents.at(-1)?.end < match.index) parents.pop();
-    const parent = parents.at(-1);
-    const attributes = attributesBefore(text.slice(0, match.index));
-    const gated = parent?.gated || attributes.some((attribute) => {
-      const cfg = /^#\[\s*cfg\s*\((.*)\)\s*\]$/.exec(attribute);
-      return cfg && requiresTest(maskLiterals(cfg[1]).replace(/,\s*$/, "").trim());
-    });
-    const file = attributes.join(" ").match(/#\[\s*path\s*=\s*"([^"]+)"\s*\]/)?.[1];
-    const base = parent?.dir ?? (file ? posix.dirname(path) : dir);
-    const target = posix.join(base, file ?? match[1]);
-    if (match[2] === "{") {
-      parents.push({ dir: target, gated, end: closingBrace(code, match.index + match[0].length - 1) });
-    } else if (gated) {
-      roots.push(target.replace(/(?:\/mod)?\.rs$/, ""));
-    }
-  }
-  return roots;
-}
-
-function structBodyStart(code, from) {
-  let angle = 0;
-  for (let at = from; at < code.length; at++) {
-    const ch = code[at];
-    if (ch === "<") angle++;
-    else if (ch === ">") angle = Math.max(0, angle - 1);
-    else if (angle === 0 && ch === "{") return at;
-    else if (angle === 0 && ch === ";") return -1;
-  }
-  return -1;
-}
-
-function checkRustStructure(paths, ceilings, source = read) {
-  const changes = [];
-  const testRoots = [];
-  const lineLimit = 600;
-  const oversized = new Map();
-  const productionLines = { ...ceilings.productionLines };
-  const structBools = { ...ceilings.structBools };
-  const structs = new Set();
-  function check(remaining, key, count, limit) {
-    if (count <= limit) return;
-    const allowed = remaining[key] ?? limit;
-    if (count > allowed) changes.push(`${key} ${count} exceeds ${allowed}`);
-  }
-  for (const path of paths) {
-    const text = source(path);
-    const uncommented = withoutComments(text);
-    const code = maskLiterals(uncommented);
-    if (!/\/(?:tests|race_lab|fixtures)\/|[/_]tests?\.rs$/.test(path) && !/^\s*#!\[cfg\(test\)\]/.test(text)) {
-      const lines = production(text).split("\n").filter((line) => line.trim()).length;
-      if (lines > lineLimit) oversized.set(path, lines);
-      testRoots.push(...outOfLineTestRoots(path, uncommented, code));
-    }
-    for (const match of code.matchAll(/\bstruct\s+((?:r#)?\w+)/g)) {
-      structs.add(`${path}::${match[1]}`);
-      const open = structBodyStart(code, match.index + match[0].length);
-      if (open < 0) continue;
-      const fields = topLevelArgs(code.slice(open, closingBrace(code, open) + 1));
-      const bools = fields.filter((field) => /\b\w+\s*:\s*bool$/.test(field)).length;
-      check(structBools, `${path}::${match[1]}`, bools, 3);
-    }
-  }
-  for (const [path, lines] of oversized) {
-    if (!testRoots.some((root) => path === `${root}.rs` || path.startsWith(`${root}/`))) {
-      check(productionLines, path, lines, lineLimit);
-    }
-  }
-  assert.deepEqual(changes, [], "split growing files or structs so they stay within their file in scripts/gpui-invariants/structure-baselines");
-  const gone = [...Object.keys(productionLines).filter((path) => !paths.includes(path)), ...Object.keys(structBools).filter((name) => !structs.has(name))];
-  assert.deepEqual(gone, [], "delete the scripts/gpui-invariants/structure-baselines entries of files and structs that no longer exist");
-}
-
 const crateRustPaths = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "crates/*.rs"], { cwd: root, encoding: "utf8" })
   .split("\0").filter((path) => path && existsSync(join(root, path))).sort();
 
@@ -4087,8 +3982,9 @@ test("a caught GPU call catches every kind of error, since any other kind ends t
   }
 });
 
-test("Rust files stay within 600 production lines and structs within three bool fields", () => {
-  checkRustStructure(crateRustPaths, splitBaselines.readStructure(root));
+test("Rust files stay within 600 production lines and structs within three bool fields", (t) => {
+  const already = checkRustStructure(crateRustPaths, splitBaselines.readStructure(root), read, overOnMain());
+  for (const over of already) t.diagnostic(`main is already over, not this change: ${over}`);
 });
 
 function viewsByAppearance(sources) {
@@ -6080,6 +5976,11 @@ test("folder_watch only attaches RecursiveMode::Recursive through streams::watch
   assert.match(restart, /super::streams::watches\(&state\.roots\)/, "backend::restart must plan watches through streams::watches");
   assert.match(restart, /watcher\.watch\(&watch\.path,\s*recursive_mode\(watch\.mode\)\)/, "backend::restart must translate WatchMode via recursive_mode");
   assert.doesNotMatch(restart, /\bRecursiveMode::Recursive\b/, "backend::restart must never hardcode RecursiveMode::Recursive");
+  const pollers = rust(app).filter((path) => /\b(?:RecommendedWatcher|recommended_watcher|ReadDirectoryChangesWatcher::new)\b/.test(production(read(path))));
+  assert.deepEqual(pollers, [`${app}/folder_watch/linux.rs`], "notify's Windows watcher wakes ten times a second per watcher, so Windows folders go through folder_watch/windows.rs");
+  const port = production(read(`${app}/folder_watch/windows.rs`));
+  assert.match(functionBody(port, "next"), /GetQueuedCompletionStatus\([^;]*\bINFINITE,?\s*\)/, "the Windows folder watcher sleeps until Windows reports a change");
+  assert.match(functionBody(port, "completed"), /folder\.close\(\);[\s\S]*\bdrop\(folders\);/, "a folder whose watch failed is closed before the lock is released, so whoever stops watching it can rename its parent right away");
   const streams = production(read(`${app}/folder_watch/streams.rs`));
   const streamMode = functionBody(streams, "stream_mode");
   assert.ok(streamMode, "streams::stream_mode exists");
