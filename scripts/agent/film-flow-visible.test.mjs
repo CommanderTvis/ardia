@@ -48,7 +48,8 @@ test("only a plan that asks for it films visibly, and what macOS draws can't be 
 });
 
 test("a 2x screen comes only with a visible film", { skip: process.platform === "win32" && "takes Mac apps" }, () => {
-  const args = ["--scenario", "sidebar", "--before", "/x/a.app", "--after", "/x/b.app", "--out", "/x/film.mp4", "--dry-run"];
+  const kind = process.platform === "linux" ? "tar.xz" : "app";
+  const args = ["--scenario", "sidebar", "--before", `/x/a.${kind}`, "--after", `/x/b.${kind}`, "--out", "/x/film.mp4", "--dry-run"];
   assert.throws(() => parseArgs([...args, "--retina"]), (error) => error instanceof UsageError && /add --visible/.test(error.message));
   const planned = (...more) => buildPlan(parseArgs([...args, ...more]), { runId: "t", home: homedir() }).retina;
   assert.deepEqual([planned(), planned("--visible"), planned("--visible", "--retina")], [false, false, true]);
