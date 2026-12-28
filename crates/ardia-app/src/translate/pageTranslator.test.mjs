@@ -269,6 +269,25 @@ pageTest("a script that says more in fewer characters gets a fair share of the s
   assert.ok(chinese.length > parts.length / 2, `${chinese.length} of ${parts.length}`);
 }, CHINESE_PROJECT("", 80));
 
+pageTest("a rare Chinese character counts as much as a common one", async (page) => {
+  const { parts } = await page.call("sample");
+  const chinese = parts.filter((part) => chars(part, "𠀀") > 100);
+  assert.ok(chinese.length > parts.length / 2, `${chinese.length} of ${parts.length}`);
+}, `<!doctype html><html><body><p>${"Terms and privacy ".repeat(80)}</p><p>${"𠀀".repeat(600)}</p></body></html>`);
+
+pageTest("half an emoji in a short text never breaks the sample", async (page) => {
+  await page.eval(`document.body.textContent = "Nur ein \\ud83d Satz."; true`);
+  const { parts } = await page.call("sample");
+  assert.deepEqual([parts.length, parts[0].isWellFormed()], [1, true]);
+}, "<!doctype html><html><body></body></html>");
+
+pageTest("a main part that isn't shown, such as a web app's last page, doesn't count", async (page) => {
+  const shown = async () => (await page.call("sample")).parts.join("");
+  assert.doesNotMatch(await shown(), /Weather/);
+  await page.eval("document.querySelectorAll('main')[1].remove(); true");
+  assert.match(await shown(), /插件/, "with none shown, the whole page is read");
+}, `<!doctype html><html lang="en"><body><main hidden>${ENGLISH_MENU}</main><main>${"<p>轻量简洁的桌面端插件框架。</p>".repeat(100)}</main><p>${"插件".repeat(400)}</p></body></html>`);
+
 pageTest("a page without a main part, or with an almost empty one, is sampled whole", async (page) => {
   assert.equal((await page.call("sample")).parts.length, 5);
   await page.eval("document.querySelector('main').remove(); true");

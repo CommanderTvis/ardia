@@ -52,13 +52,17 @@ if (!window[KEY]) {
   };
   const spread = (text) => {
     const count = Math.min(SAMPLE_PARTS, Math.ceil(text.length / SAMPLE_PART));
-    if (count < 2) return text ? [text] : [];
+    if (count < 2) return text ? [text.toWellFormed()] : [];
     const size = Math.min(SAMPLE_PART, Math.ceil(text.length / count));
     const sums = [];
-    for (let i = 0, sum = 0; i < text.length; i++) sums.push((sum += DENSE.test(text[i]) ? DENSE_WEIGHT : 1));
+    let sum = 0;
+    for (const char of text) {
+      sum += DENSE.test(char) ? DENSE_WEIGHT : 1;
+      for (let unit = 0; unit < char.length; unit++) sums.push(sum);
+    }
     let at = 0;
     return Array.from({ length: count }, (_, i) => {
-      while (sums[at] < (sums.at(-1) * (i + 0.5)) / count) at++;
+      while (sums[at] < (sum * (i + 0.5)) / count) at++;
       return text.substr(Math.min(Math.max(0, at - (size >> 1)), text.length - size), size).toWellFormed();
     });
   };
@@ -88,7 +92,7 @@ if (!window[KEY]) {
       return this.active && this.token === token;
     },
     sample() {
-      const main = document.querySelector("main,[role=main]");
+      const main = [...document.querySelectorAll("main,[role=main]")].find((part) => part.checkVisibility({ visibilityProperty: true }));
       let text = main ? textIn(main) : "";
       if (text.length < SAMPLE_PART) text = textIn(root());
       return { lang: document.documentElement.lang || "", parts: spread(text), active: this.active, born: performance.timeOrigin };
