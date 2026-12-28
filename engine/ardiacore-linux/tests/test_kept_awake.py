@@ -479,11 +479,10 @@ class KeptAwakeTests(unittest.TestCase):
         windows = (WINDOWS / 'ardia/win/kept_pages.cc').read_text()
         for platform, source in [('Mac', mac), ('Linux', linux), ('Windows', windows)]:
             with self.subTest(platform=platform):
-                for signal in ('UsesWebRTC', 'ArdiaFrameHasLiveConnection', 'ForEachRenderFrameHost',
+                for signal in ('HadUserActivation', 'GetMainFrameNodes', 'GetChildFrameNodes',
+                               'UsesWebRTC', 'ArdiaFrameHasLiveConnection', 'ForEachRenderFrameHost',
                                'IsHoldingWebLock', 'IsHoldingBlockingIndexedDBLock'):
                     self.assertIn(signal + '(', source)
-        for call in ('page->GetMainFrameNodes()', 'frame->GetChildFrameNodes()', 'frame->HadUserActivation()'):
-            self.assertIn(call, windows)
         common = {'PostedDocument', 'BeforeUnload', 'Download', 'LiveConnection', 'WebLock', 'IndexedDBLock'}
         self.assertEqual(set(re.findall(r'vetoes\.push_back\(DiscardVeto::k(\w+)\)', mac)),
                          common | {'CliHold', 'LiveWebRTC'})

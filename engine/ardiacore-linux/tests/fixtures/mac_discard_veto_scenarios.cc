@@ -74,10 +74,7 @@ struct Tab {
   void HoldForCli() {
     ardiacore::SetCliHeldTabs({{&contents, base::Time::Now() + base::Seconds(60), false}});
   }
-  void LeavePage() {
-    contents.main_frame.document_data.clear();
-    contents.main_frame.before_unload = false;
-  }
+  void LeavePage() { contents.main_frame.document_data.clear(); }
 };
 
 void APageWithNoHandlerIsNeverKeptByTheHandlerVeto() {
@@ -89,15 +86,32 @@ void APageWithNoHandlerIsNeverKeptByTheHandlerVeto() {
   CHECK(!tab.AskedByChrome());
 }
 
+void AHandlerOnAPageNobodyTouchedKeepsNothing() {
+  current_case = "a handler on a page that never had a user activation keeps nothing";
+  Tab tab;
+  tab.contents.main_frame.before_unload = true;
+  CHECK(tab.Keeps().empty());
+  CHECK(!tab.AskedByChrome());
+  const int rearms = ardiacore::g_rearms;
+  CHECK(!tab.AskedByMemorySaver());
+  CHECK(ardiacore::g_rearms == rearms);
+}
+
 void LiveWorkKeepsTheTabUntilItEnds() {
-  current_case = "independent live signals in an untouched page";
+  current_case = "only the handler requires prior use";
   using Feature = content::RenderFrameHost::Feature;
   Tab tab;
   for (auto* frame : {&tab.contents.main_frame, &tab.subframe}) {
     for (Feature feature : {Feature::kWebSocket, Feature::kWebSocketSticky,
                             Feature::kWebTransport, Feature::kWebTransportSticky,
                             Feature::kOutstandingNetworkRequestDirectSocket}) {
-      for (unsigned mask = 0; mask < 32; ++mask) {
+      for (unsigned mask = 0; mask < 128; ++mask) {
+        tab.LeavePage();
+        tab.nested.had_user_activation = mask & 32;
+        if (mask & 64) {
+          tab.HoldForCli();
+          ardiacore::SetCliHeldTabs({});
+        }
         frame->before_unload = mask & 1;
         tab.page.uses_web_rtc = mask & 2;
         frame->features.values = {Feature::kWebRTCSticky};
@@ -107,14 +121,17 @@ void LiveWorkKeepsTheTabUntilItEnds() {
         tab.page.web_lock = mask & 8;
         tab.page.indexed_db_lock = mask & 16;
         Vetoes expected;
-        for (auto [bit, code] : {std::pair{1, 101}, {2, 104}, {4, 106}, {8, 107}, {16, 108}}) {
+        if (frame->before_unload && (mask & (32 | 64))) {
+          expected.push_back(DiscardVeto::kBeforeUnload);
+        }
+        for (auto [bit, code] : {std::pair{2, 104}, {4, 106}, {8, 107}, {16, 108}}) {
           if (mask & bit) {
             expected.push_back(static_cast<DiscardVeto>(code));
           }
         }
         CHECK(tab.Keeps() == expected);
-        CHECK(tab.AskedByChrome() == (mask != 0));
-        CHECK(tab.AskedByMemorySaver() == (mask != 0));
+        CHECK(tab.AskedByChrome() == !expected.empty());
+        CHECK(tab.AskedByMemorySaver() == !expected.empty());
       }
       frame->live = false;
       tab.page.uses_web_rtc = tab.page.web_lock = tab.page.indexed_db_lock = false;
@@ -145,7 +162,7 @@ void AnyFrameOfThePageCanHoldTheHandlerOrTheActivation() {
   current_case = "the handler and the activation may be in different frames of the same page";
   Tab handler_below;
   handler_below.subframe.before_unload = true;
-  CHECK((handler_below.Keeps() == Vetoes{DiscardVeto::kBeforeUnload}));
+  CHECK(handler_below.Keeps().empty());
   handler_below.main.had_user_activation = true;
   CHECK((handler_below.Keeps() == Vetoes{DiscardVeto::kBeforeUnload}));
 
@@ -193,11 +210,11 @@ void TheSharedConnectionCheckStillIncludesWebRTCByDefault() {
 void TheOtherKeepsDoNotDependOnUserActivation() {
   current_case = "a posted document, a download, a CLI hold and a live WebRTC peer keep an untouched page";
   Tab tab;
+  tab.contents.main_frame.before_unload = true;
   tab.PostDocument();
   CHECK((tab.Keeps() == Vetoes{DiscardVeto::kPostedDocument}));
   tab.StartDownload();
   CHECK((tab.Keeps() == Vetoes{DiscardVeto::kPostedDocument, DiscardVeto::kDownload}));
-  tab.contents.main_frame.before_unload = true;
   tab.HoldForCli();
   CHECK((tab.Keeps() == Vetoes{DiscardVeto::kPostedDocument, DiscardVeto::kBeforeUnload, DiscardVeto::kDownload,
                                 DiscardVeto::kCliHold}));
@@ -216,7 +233,7 @@ void PassSeconds(int64_t seconds) {
   base::g_clock_microseconds += base::Seconds(seconds).microseconds();
 }
 
-void AHandlerOutlastsAnExpiredHold() {
+void APageTheCliHeldCountsAsUsedAfterTheHoldRanOut() {
   current_case = "a handler on a page the CLI held keeps it after the hold ran out, untouched or not";
   Tab tab;
   tab.contents.main_frame.before_unload = true;
@@ -228,7 +245,7 @@ void AHandlerOutlastsAnExpiredHold() {
   CHECK(tab.AskedByMemorySaver());
 }
 
-void AHandlerOutlastsAReleasedHold() {
+void APageTheCliReleasedCountsAsUsed() {
   current_case = "a handler on a page the CLI released keeps it";
   Tab tab;
   tab.contents.main_frame.before_unload = true;
@@ -237,8 +254,8 @@ void AHandlerOutlastsAReleasedHold() {
   CHECK((tab.Keeps() == Vetoes{DiscardVeto::kBeforeUnload}));
 }
 
-void AHandlerOnANewDocumentOutlastsAReleasedHold() {
-  current_case = "a new document with a handler stays awake when a hold ends";
+void APageTheHeldTabWentToCountsAsUsedOnceTheHoldEnds() {
+  current_case = "the page a held tab went to counts as used, though no hold was renewed on it";
   Tab tab;
   tab.HoldForCli();
   tab.LeavePage();
@@ -248,7 +265,7 @@ void AHandlerOnANewDocumentOutlastsAReleasedHold() {
 }
 
 void ThePageAfterTheOneTheCliHeldStartsAfresh() {
-  current_case = "navigation clears the old handler";
+  current_case = "leaving or reloading a page the CLI held forgets that it was used";
   Tab tab;
   tab.contents.main_frame.before_unload = true;
   tab.HoldForCli();
@@ -273,7 +290,7 @@ void AHoldOnOneTabMarksNoOther() {
   held.HoldForCli();
   Tab other;
   other.contents.main_frame.before_unload = true;
-  CHECK((other.Keeps() == Vetoes{DiscardVeto::kBeforeUnload}));
+  CHECK(other.Keeps().empty());
 }
 
 void ATabThatIsGoneIsNotMarked() {
@@ -282,7 +299,7 @@ void ATabThatIsGoneIsNotMarked() {
   tab.contents.main_frame.before_unload = true;
   tab.contents.being_destroyed = true;
   tab.HoldForCli();
-  CHECK((tab.Keeps() == Vetoes{DiscardVeto::kBeforeUnload}));
+  CHECK(tab.contents.main_frame.document_data.empty());
 }
 
 void ADownloadThatEndedOrBelongsToAnotherTabKeepsNothing() {
@@ -302,6 +319,7 @@ void ADownloadThatEndedOrBelongsToAnotherTabKeepsNothing() {
 
 int main() {
   APageWithNoHandlerIsNeverKeptByTheHandlerVeto();
+  AHandlerOnAPageNobodyTouchedKeepsNothing();
   LiveWorkKeepsTheTabUntilItEnds();
   AHandlerOnAPageThePersonUsedKeepsIt();
   AnyFrameOfThePageCanHoldTheHandlerOrTheActivation();
@@ -309,9 +327,9 @@ int main() {
   FrameVetoesSurviveMissingGraphData();
   TheSharedConnectionCheckStillIncludesWebRTCByDefault();
   TheOtherKeepsDoNotDependOnUserActivation();
-  AHandlerOutlastsAnExpiredHold();
-  AHandlerOutlastsAReleasedHold();
-  AHandlerOnANewDocumentOutlastsAReleasedHold();
+  APageTheCliHeldCountsAsUsedAfterTheHoldRanOut();
+  APageTheCliReleasedCountsAsUsed();
+  APageTheHeldTabWentToCountsAsUsedOnceTheHoldEnds();
   ThePageAfterTheOneTheCliHeldStartsAfresh();
   APageWithoutAHandlerTheCliHeldMaySleepAfterTheHold();
   AHoldOnOneTabMarksNoOther();

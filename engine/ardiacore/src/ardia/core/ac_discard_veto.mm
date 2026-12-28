@@ -11,6 +11,7 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "components/download/public/common/download_item.h"
+#include "components/performance_manager/public/graph/frame_node.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "content/public/browser/ardia_live_connection.h"
 #include "content/public/browser/browser_context.h"
@@ -43,6 +44,26 @@ class PostedDocument : public content::DocumentUserData<PostedDocument> {
 };
 
 DOCUMENT_USER_DATA_KEY_IMPL(PostedDocument);
+
+class AgentUsedDocument : public content::DocumentUserData<AgentUsedDocument> {
+ private:
+  explicit AgentUsedDocument(content::RenderFrameHost* frame)
+      : content::DocumentUserData<AgentUsedDocument>(frame) {}
+  friend class content::DocumentUserData<AgentUsedDocument>;
+  DOCUMENT_USER_DATA_KEY_DECL();
+};
+
+DOCUMENT_USER_DATA_KEY_IMPL(AgentUsedDocument);
+
+void NoteAgentUsed(content::WebContents* contents) {
+  AgentUsedDocument::GetOrCreateForCurrentDocument(
+      contents->GetPrimaryMainFrame());
+}
+
+bool AgentUsed(content::WebContents* contents) {
+  return AgentUsedDocument::GetForCurrentDocument(
+      contents->GetPrimaryMainFrame());
+}
 
 class CliHeldTab : public content::WebContentsUserData<CliHeldTab> {
  public:
@@ -112,6 +133,29 @@ bool RunsDownload(content::WebContents* contents) {
   return false;
 }
 
+bool FrameTreeHadUserActivation(const performance_manager::FrameNode* frame) {
+  if (frame->HadUserActivation()) {
+    return true;
+  }
+  for (const performance_manager::FrameNode* child :
+       frame->GetChildFrameNodes()) {
+    if (FrameTreeHadUserActivation(child)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool PageHadUserActivation(const performance_manager::PageNode* page) {
+  for (const performance_manager::FrameNode* main :
+       page->GetMainFrameNodes()) {
+    if (FrameTreeHadUserActivation(main)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool PageVetoed(const performance_manager::PageNode* page) {
   if (g_bypassed) {
     return false;
@@ -159,7 +203,8 @@ std::vector<DiscardVeto> DiscardVetoesFor(
         connection = connection || content::ArdiaFrameHasLiveConnection(
                                        frame, content::ArdiaWebRTC::kExclude);
       });
-  if (before_unload) {
+  if (before_unload &&
+      (!page || AgentUsed(contents) || PageHadUserActivation(page))) {
     vetoes.push_back(DiscardVeto::kBeforeUnload);
   }
   if (RunsDownload(contents)) {
@@ -206,6 +251,9 @@ std::vector<bool> SetCliHeldTabs(const std::vector<CliHold>& held) {
   for (const base::WeakPtr<content::WebContents>& contents : marked) {
     if (contents && std::ranges::find(kept, contents.get(), &Kept::contents) ==
                         kept.end()) {
+      if (!contents->IsBeingDestroyed()) {
+        NoteAgentUsed(contents.get());
+      }
       contents->RemoveUserData(CliHeldTab::UserDataKey());
     }
   }
@@ -219,6 +267,7 @@ std::vector<bool> SetCliHeldTabs(const std::vector<CliHold>& held) {
     }
     mark->until = now + hold.lasts;
     mark->KeepLive(hold.live, hold.lasts);
+    NoteAgentUsed(hold.contents);
     marked.push_back(hold.contents->GetWeakPtr());
   }
   return placed;
