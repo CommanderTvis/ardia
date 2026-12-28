@@ -468,6 +468,9 @@ fn count_for_start(config: &crate::cli::LaunchConfig, field: &'static str) {
 }
 
 pub fn import_for_start(config: &crate::cli::LaunchConfig) -> Result<(), String> {
+    if let Some(root) = crate::webui_return::returned_from(config) {
+        return import_earlier(config, &WINDOWS, Some(&root));
+    }
     import_earlier(config, &LINUX, config.kept_engine_dir.as_deref())
 }
 
@@ -527,4 +530,4 @@ fn import_earlier(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
