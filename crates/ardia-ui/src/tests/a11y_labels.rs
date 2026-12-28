@@ -242,17 +242,25 @@ fn every_kind_of_tab_is_a_tab_that_says_if_it_is_selected_and_opens_when_pressed
 
 #[gpui::test]
 fn a_tab_named_like_a_word_of_the_app_is_spoken_as_it_is_written(cx: &mut TestAppContext) {
-    use crate::i18n::{Locale, with_locale};
     use ardia_state::model::TabLayout;
 
-    with_locale(Locale::SimplifiedChinese, || {
-        assert_ne!(crate::i18n::t("Settings"), "Settings");
+    crate::i18n::with_locale(crate::i18n::active(), || {
         for layout in [TabLayout::Sidebar, TabLayout::Top] {
-            let browser = Browser::open(cx);
+            let browser = Browser::open_with(cx, |host| {
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new().set("language", "zh-Hans"),
+                    from_sync: false,
+                });
+            });
             browser.set_tab_layout(cx, layout);
             titled(&browser, cx, "https://one.example", "Settings");
             browser.redraw(cx);
             let tree = spoken(cx, browser.handle.into());
+            assert_eq!(
+                crate::i18n::t("Settings"),
+                "设置",
+                "{layout:?} is in Chinese"
+            );
             assert_eq!(find(&tree, Role::Tab, "Settings").selected, Some(true));
         }
     });
