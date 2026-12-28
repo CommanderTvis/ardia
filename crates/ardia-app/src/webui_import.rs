@@ -411,10 +411,6 @@ fn copy_bounded(
     copy.sync_all()
 }
 
-fn make_parent(path: &Path) -> std::io::Result<()> {
-    path.parent().map_or(Ok(()), std::fs::create_dir_all)
-}
-
 fn stamp_session(path: &Path) -> std::io::Result<()> {
     let mut bytes = std::fs::read(path)?;
     let mut session: serde_json::Value = serde_json::from_slice(&bytes)

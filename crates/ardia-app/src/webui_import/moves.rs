@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::{Earlier, Failure, Hook, Imported, SESSION, invalid, make_parent, there};
+use super::{Earlier, Failure, Hook, Imported, SESSION, invalid, there};
 use crate::sync_engine::store::durable::{Durable, RealFs, write_atomic};
 
 pub(super) fn real_sealed_folders(earlier: &Earlier, data_dir: &Path) -> std::io::Result<()> {
@@ -13,14 +13,48 @@ pub(super) fn real_sealed_folders(earlier: &Earlier, data_dir: &Path) -> std::io
     Ok(())
 }
 
+const MADE: &str = "made";
+const MOVED_FROM: &str = "moved from";
+const MOVED_TO: &str = "moved to";
+const SYNCED: &str = "synced";
+const SETTLED: &str = "settled";
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static STEPS: std::cell::RefCell<Vec<(&'static str, PathBuf)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn note(step: &'static str, folder: &Path) {
+    STEPS.with_borrow_mut(|steps| steps.push((step, folder.to_path_buf())));
+}
+
+#[cfg(not(test))]
+fn note(_: &'static str, _: &Path) {}
+
+fn sync(folder: &Path) -> std::io::Result<()> {
+    RealFs.fsync_dir(folder)?;
+    note(SYNCED, folder);
+    Ok(())
+}
+
+fn make(folder: &Path) -> std::io::Result<()> {
+    if !crate::adopt::real_dir(folder)? {
+        std::fs::create_dir(folder)?;
+        note(MADE, folder);
+    }
+    Ok(())
+}
+
 pub(super) fn sync_folders(earlier: &Earlier, root: &Path) -> std::io::Result<()> {
     for folder in earlier.sealed {
         let at = root.join(folder);
         if crate::adopt::real_dir(&at)? {
-            RealFs.fsync_dir(&at)?;
+            sync(&at)?;
         }
     }
-    RealFs.fsync_dir(root)
+    sync(root)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -42,15 +76,21 @@ fn carry(from: &Path, to: &Path, name: &str, next: Next<'_>) -> std::io::Result<
             format!("{} is already there", to.join(name).display()),
         ));
     }
-    make_parent(&to.join(name))?;
-    std::fs::rename(from.join(name), to.join(name))
+    if let Some((folder, _)) = name.split_once('/') {
+        make(&to.join(folder))?;
+        sync(to)?;
+    }
+    std::fs::rename(from.join(name), to.join(name))?;
+    note(MOVED_FROM, &from.join(name));
+    note(MOVED_TO, &to.join(name));
+    Ok(())
 }
 
 impl Moves {
     pub(super) fn save(&self, earlier: &Earlier, data_dir: &Path) -> std::io::Result<()> {
         let bytes = serde_json::to_vec_pretty(self)?;
         write_atomic(&RealFs, data_dir, earlier.moving, &bytes)?;
-        RealFs.fsync_dir(data_dir)
+        sync(data_dir)
     }
 
     pub(super) fn read(earlier: &Earlier, data_dir: &Path) -> std::io::Result<Option<Moves>> {
@@ -122,8 +162,8 @@ impl Moves {
         let copies = data_dir.join(format!("{}-copies", self.kept_aside(earlier)));
         let kept = crate::adopt::backups_folder(data_dir).and_then(|(backups, _)| {
             std::fs::rename(&staging, copies)?;
-            RealFs.fsync_dir(&backups)?;
-            RealFs.fsync_dir(data_dir)
+            sync(&backups)?;
+            sync(data_dir)
         });
         if let Err(problem) = kept {
             log::warn!(
@@ -183,11 +223,13 @@ impl Moves {
     fn finish(&self, earlier: &Earlier, data_dir: &Path, next: Next<'_>) -> std::io::Result<()> {
         let [staging, aside] = self.folders(earlier, data_dir)?;
         if !self.in_the_way.is_empty() {
-            let (backups, _) = crate::adopt::backups_folder(data_dir)?;
-            if !crate::adopt::real_dir(&aside)? {
-                std::fs::create_dir(&aside)?;
+            let (backups, made) = crate::adopt::backups_folder(data_dir)?;
+            if made {
+                note(MADE, &backups);
             }
-            RealFs.fsync_dir(&backups)?;
+            make(&aside)?;
+            sync(&backups)?;
+            sync(data_dir)?;
             for name in &self.in_the_way {
                 if there(&staging.join(name))? && !there(&aside.join(name))? {
                     carry(data_dir, &aside, name, next)?;
@@ -215,6 +257,7 @@ impl Moves {
             earlier.marker,
             &serde_json::to_vec_pretty(&marker)?,
         )?;
+        note(SETTLED, data_dir);
         std::fs::remove_file(data_dir.join(earlier.moving))?;
         next()
     }
@@ -222,6 +265,8 @@ impl Moves {
     fn put_back(&self, earlier: &Earlier, data_dir: &Path, next: Next<'_>) -> std::io::Result<()> {
         let folders = self.folders(earlier, data_dir)?;
         let [staging, aside] = &folders;
+        make(staging)?;
+        sync(data_dir)?;
         for name in &self.files {
             if self.imported(data_dir, &folders, name)? {
                 carry(data_dir, staging, name, next)?;
@@ -232,12 +277,12 @@ impl Moves {
                 carry(aside, data_dir, name, next)?;
             }
         }
-        std::fs::create_dir_all(staging)?;
         sync_folders(earlier, staging)?;
         sync_folders(earlier, data_dir)?;
         next()?;
         std::fs::remove_file(data_dir.join(earlier.moving))?;
-        RealFs.fsync_dir(data_dir)?;
+        note(SETTLED, data_dir);
+        sync(data_dir)?;
         for folder in earlier.sealed {
             let _ = std::fs::remove_dir(aside.join(folder));
         }

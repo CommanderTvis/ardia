@@ -704,6 +704,78 @@ fn a_linked_folder_in_the_copies_is_never_followed() {
     assert_eq!((snapshot(outside.path()), documents(data.path())), before);
 }
 
+fn assert_a_power_loss_never_loses_a_moved_file(case: &str) {
+    let (mut unsynced_entries, mut unsynced_moves) = (Vec::new(), Vec::new());
+    let steps = super::moves::STEPS.take();
+    assert!(!steps.is_empty(), "{case}");
+    for (step, folder) in steps {
+        match step {
+            "made" => unsynced_entries.push(folder),
+            "synced" => {
+                unsynced_entries.retain(|made: &PathBuf| made.parent() != Some(&folder));
+                unsynced_moves.retain(|file: &PathBuf| file.parent() != Some(&folder));
+            }
+            "moved from" => unsynced_moves.retain(|file| *file != folder),
+            "moved to" => {
+                let lost = unsynced_entries
+                    .iter()
+                    .find(|made| folder.starts_with(made));
+                assert_eq!(
+                    lost, None,
+                    "{case}: a file moved into a folder that can vanish"
+                );
+                unsynced_moves.push(folder);
+            }
+            "settled" => assert_eq!(unsynced_moves, Vec::<PathBuf>::new(), "{case}"),
+            other => panic!("{case}: {other}"),
+        }
+    }
+}
+
+#[test]
+fn every_folder_reaches_the_disk_before_a_file_moves_into_it_and_every_move_before_the_flag_goes() {
+    type Case = (&'static Earlier, fn() -> tempfile::TempDir);
+    let cases: [Case; 2] = [
+        (&LINUX, || three_documents().0),
+        (&WINDOWS, || windows_profile().0),
+    ];
+    for (earlier, profile) in cases {
+        let start = || {
+            let data = fresh_nightly_start();
+            if !earlier.sealed.is_empty() {
+                std::fs::create_dir(data.path().join("Sync")).unwrap();
+                std::fs::write(data.path().join("Sync/sync-key-x64.dpapi"), "older key").unwrap();
+            }
+            data
+        };
+        super::moves::STEPS.take();
+        let data = start();
+        import_with(earlier, profile().path(), data.path(), 30, &|_| Ok(())).unwrap();
+        assert_a_power_loss_never_loses_a_moved_file(&format!("{} import", earlier.app));
+        let mut undone = 0;
+        for stop in 1..12 {
+            let (root, data) = (profile(), start());
+            let fail = |at: usize| match at == stop {
+                true => Err(std::io::Error::other("the disk filled")),
+                false => Ok(()),
+            };
+            let result = import_with(earlier, root.path(), data.path(), 31, &fail);
+            undone += usize::from(result.is_err());
+            assert_a_power_loss_never_loses_a_moved_file(&format!("{} undo {stop}", earlier.app));
+            let data = start();
+            if crashes(earlier, root.path(), data.path(), stop) {
+                super::moves::STEPS.take();
+                if let Some(done) = resume(earlier, data.path(), &|_| Ok(())) {
+                    let case = format!("{} resume {stop}", earlier.app);
+                    assert!(done.is_ok(), "{case}: {done:?}");
+                    assert_a_power_loss_never_loses_a_moved_file(&case);
+                }
+            }
+        }
+        assert!(undone > 4, "only {undone} imports were undone");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_data_folder_that_is_a_link_imports_finishes_and_undoes_like_any_other() {
