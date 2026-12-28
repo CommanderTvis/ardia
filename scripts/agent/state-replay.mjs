@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { build, counted, grouped, testRuns } from "./state-hunt.mjs";
+import { build, counted, grouped, startProblem, testRuns } from "./state-hunt.mjs";
 
 const TESTS = "crates/ardia-state/tests/integration/action_sequences.rs";
 const VERDICTS = [
@@ -23,19 +24,19 @@ export function savedInputs(text) {
   return [...new Set(inputs)];
 }
 
-const testName = (commit, at) => `state_hunt_replay_${commit.slice(0, 11)}_${at}`;
+const testName = (id, at) => `state_hunt_replay_${id}_${at}`;
 
 export function checkOf(source, test) {
-  const body = new RegExp(`fn ${test}\\(ops in [^{]*\\{\\s*(\\w+)\\(&ops\\)\\?;\\s*\\}`).exec(source);
+  const body = new RegExp(`fn ${test.split("::").at(-1)}\\(ops in [^{]*\\{\\s*(\\w+)\\(&ops\\)\\?;\\s*\\}`).exec(source);
   if (!body) throw new Error(`${test} isn't a random test whose inputs can be replayed`);
   return body[1];
 }
 
-export function replayTests(inputs, commit, check) {
+export function replayTests(inputs, id, check) {
   const tests = inputs.map(
     (input, at) => `
 #[test]
-fn ${testName(commit, at)}() {
+fn ${testName(id, at)}() {
     #[allow(unused_imports)]
     use Lane::*;
     use Op::*;
@@ -90,17 +91,21 @@ function commitOf(root, ref) {
 
 function checkoutAsCommit(root, scratch) {
   const env = { GIT_INDEX_FILE: join(scratch, "index") };
-  git(root, ["read-tree", "HEAD"], env);
+  const index = resolve(root, git(root, ["rev-parse", "--git-path", "index"]));
+  if (existsSync(index)) copyFileSync(index, env.GIT_INDEX_FILE);
   git(root, ["add", "--all"], env);
   const person = { GIT_AUTHOR_NAME: "state-hunt", GIT_AUTHOR_EMAIL: "state-hunt@localhost", GIT_COMMITTER_NAME: "state-hunt", GIT_COMMITTER_EMAIL: "state-hunt@localhost" };
   return git(root, ["commit-tree", "-p", "HEAD", "-m", "state-hunt replay", git(root, ["write-tree"], env)], person);
 }
 
 async function replayAt(tree, commit, inputs, { jobs, targetDir, test }) {
+  const id = `${commit.slice(0, 11)}_${randomBytes(4).toString("hex")}`;
   git(tree, ["checkout", "--quiet", "--force", "--detach", commit]);
-  appendFileSync(join(tree, TESTS), replayTests(inputs, commit, checkOf(readFileSync(join(tree, TESTS), "utf8"), test)));
-  const exe = build(tree, targetDir);
-  if (!exe) return null;
+  appendFileSync(join(tree, TESTS), replayTests(inputs, id, checkOf(readFileSync(join(tree, TESTS), "utf8"), test)));
+  const built = build(tree, targetDir);
+  if (!built) return null;
+  const exe = join(tree, "..", `tests-${id}`);
+  copyFileSync(built, exe);
   const tests = testRuns(exe, { cwd: join(tree, "crates/ardia-state"), cases: 1 });
   const found = Array(inputs.length);
   let next = 0;
@@ -108,10 +113,11 @@ async function replayAt(tree, commit, inputs, { jobs, targetDir, test }) {
   const worker = async () => {
     while (!broken && next < inputs.length) {
       const at = next++;
-      const run = await tests.start(`action_sequences::${testName(commit, at)}`, "--exact").catch((error) => {
+      const run = await tests.start(`action_sequences::${testName(id, at)}`, "--exact").catch((error) => {
         broken ??= error;
         tests.callOff();
       });
+      broken ??= run ? startProblem(run) : null;
       if (run?.missing) broken ??= new Error(`the replay of input ${at + 1} isn't in the test program, which is from another build`);
       found[at] = run?.failure ?? null;
     }

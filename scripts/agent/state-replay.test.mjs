@@ -61,8 +61,8 @@ test("a list with other code in it is refused as a whole", () => {
 
 test("every input becomes a test of its own", () => {
   const rust = replayTests(INPUTS.slice(0, 2), "0123456789abcdef", "keeps_it_whole");
-  assert.match(rust, /fn state_hunt_replay_0123456789a_0\(\) \{[^}]*let ops: Vec<Op> = vec!\[Clear\(1\)\];/);
-  assert.match(rust, /fn state_hunt_replay_0123456789a_1\(\) \{[^}]*let ops: Vec<Op> = vec!\[Clear\(2\)\];/);
+  assert.match(rust, /fn state_hunt_replay_0123456789abcdef_0\(\) \{[^}]*let ops: Vec<Op> = vec!\[Clear\(1\)\];/);
+  assert.match(rust, /fn state_hunt_replay_0123456789abcdef_1\(\) \{[^}]*let ops: Vec<Op> = vec!\[Clear\(2\)\];/);
   assert.equal(rust.match(/#\[test\]/g).length, 2);
   assert.match(rust, /catch_unwind\(\|\| keeps_it_whole\(ops\)\)/);
 });
@@ -73,6 +73,7 @@ test("a replay asks what the random test itself asks", () => {
   assert.ok(tests.length > 1);
   assert.equal(checkOf(source, "any_sequence_of_actions_keeps_the_state_consistent"), "keeps_the_state_consistent");
   for (const name of tests) assert.match(source, new RegExp(`fn ${checkOf(source, name)}\\(ops: &\\[Op\\]\\)`), name);
+  assert.equal(checkOf(source, "action_sequences::any_sequence_of_actions_keeps_the_state_consistent"), "keeps_the_state_consistent", "a hunt takes the full name too");
   assert.throws(() => checkOf(source, "no_such_test"), /no_such_test isn't a random test whose inputs can be replayed/);
 });
 
@@ -111,6 +112,7 @@ const project = (name) => {
 name="\${1##*::}"
 at="\${name##*_}"
 grep -q "fn $name()" tests/integration/action_sequences.rs || { echo "test result: ok. 0 passed; 0 failed"; exit 0; }
+echo "running 1 test"
 said="$(sed -n "s/^$at //p" says)"
 case "$said" in
   fine) echo "test result: ok. 1 passed; 0 failed" ;;
@@ -166,6 +168,43 @@ test("a replay says what a change that isn't committed yet fixes, and leaves the
   const tree = builds[0].slice(join(repo, "target/hunt/build").length + 1);
   assert.ok(!tree.startsWith(join(repo, "target")), "cargo doesn't notice changes to a copy inside its target folder");
   assert.ok(!existsSync(tree), "the copy is gone");
+});
+
+test("a file that is ignored but staged is part of the checkout", () => {
+  const { repo, bin, says, commit, replay } = project("staged");
+  says(["fine", "fine", "fine", "fine", "fine"]);
+  commit();
+  writeFileSync(join(repo, ".git/info/exclude"), "target/\n*.new\n");
+  writeFileSync(join(repo, "crates/ardia-state/staged.new"), "");
+  git(repo, "add", "-f", "crates/ardia-state/staged.new");
+  const cargo = readFileSync(join(bin, "cargo"), "utf8");
+  writeFileSync(join(bin, "cargo"), cargo.replace("[ ! -e", "[ -e crates/ardia-state/staged.new ] || exit 101\n[ ! -e"));
+  const run = replay();
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /0 of 5 inputs fail here/);
+  assert.equal(git(repo, "status", "--short"), "A  crates/ardia-state/staged.new");
+});
+
+test("another replay that builds in the same folder can't change what this one runs", () => {
+  const { bin, says, commit, replay } = project("shared");
+  says(["lost a", "fine", "fine", "fine", "fine"]);
+  commit();
+  const exe = join(bin, "integration-1a2b");
+  writeFileSync(exe, readFileSync(exe, "utf8").replace("#!/bin/bash\n", `#!/bin/bash\nprintf '#!/bin/bash\\necho "test result: ok. 1 passed; 0 failed"\\n' > "${exe}.other"; chmod +x "${exe}.other"; mv "${exe}.other" "${exe}"\nsleep 0.2\n`));
+  const run = replay("--jobs", "1");
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /1 of 5 inputs fail here/);
+  assert.match(readFileSync(exe, "utf8"), /^#!\/bin\/bash\necho "test result: ok/, "the shared program was replaced meanwhile");
+});
+
+test("a test program that ends before its test starts stops the replay", () => {
+  const { bin, says, commit, replay } = project("unstarted");
+  says(["fine", "fine", "fine", "fine", "fine"]);
+  commit();
+  writeFileSync(join(bin, "integration-1a2b"), "#!/bin/bash\necho 'cannot open shared object file' >&2\nexit 127\n");
+  const run = replay();
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /state-hunt: the test program ended before its test started: cannot open shared object file; exited with code 127/);
 });
 
 test("without --before a replay lists what fails here", () => {

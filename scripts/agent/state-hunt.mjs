@@ -33,7 +33,8 @@ kind can be missing by chance. A replay takes 2 to 3 minutes:
 
   --replay LIST    run every input in LIST once more: a failures.txt, or any text with inputs at the end of its lines, such
                    as what a hunt printed. Steps of the random test are all an input may hold; with any other code in the
-                   list nothing runs. Keep it where git doesn't ignore it, or scripts/agent/run leaves it out
+                   list nothing runs. Keep it where git doesn't ignore it, or scripts/agent/run leaves it out.
+                   With --ci the file goes on a public branch, so never pass one with private notes or diagnostics
   --test NAME      the test the inputs come from, if the hunt had one too
   --before COMMIT  replay at this commit too, and say which inputs are fixed, fail the same way or fail only here
 
@@ -104,7 +105,12 @@ export function readRun(output, cases, ended = "") {
   }
   if (ended === CALLED_OFF) return { missing, sequences: 0 };
   const end = output.trim().split("\n").slice(-5).join(" ").slice(-600) || "it printed nothing";
-  return { missing, sequences: 0, failure: { kind: "ended without a report", message: ended ? `${end}; ${ended}` : end, input: "" } };
+  const started = /^running \d+ tests?$/m.test(output);
+  return { missing, started, sequences: 0, failure: { kind: "ended without a report", message: ended ? `${end}; ${ended}` : end, input: "" } };
+}
+
+export function startProblem(run) {
+  return run.started === false && !run.missing ? new Error(`the test program ended before its test started: ${run.failure.message}`) : null;
 }
 
 export function grouped(failures) {
@@ -199,6 +205,8 @@ async function main() {
     do {
       const run = await tests.start(values.test).catch(giveUp);
       if (!run) return;
+      const problem = startProblem(run);
+      if (problem) return giveUp(problem);
       if (run.missing) giveUp(new Error(`no test is called ${values.test}`));
       runs += 1;
       sequences += run.sequences;
