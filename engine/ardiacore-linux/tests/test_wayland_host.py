@@ -34,6 +34,12 @@ def added_lines(patch_text, path):
     return '\n'.join(line[1:] for line in sections[path] if line.startswith('+'))
 
 
+def surface_method(patch_text, signature):
+    methods = added_lines(patch_text, 'ui/ozone/platform/wayland/host/wayland_surface.h')
+    start = methods.index(signature)
+    return methods[start:methods.index('\n  }', start) + 4]
+
+
 def patched_function(patch_text, path, signature):
     sections = file_sections(patch_text)
     assert path in sections, f'{path} is not in the patch'
@@ -109,10 +115,9 @@ class WaylandHostTests(unittest.TestCase):
             self.assertLess(restore.index('hooks.create_browser.Run('), restore.index(start))
         method = patched_function(PATCH.read_text(), 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc',
                                   'void WaylandHostedWindow::InheritViewport(')
-        surface = added_lines(PATCH.read_text(), 'ui/ozone/platform/wayland/host/wayland_surface.h')
-        start = surface.index('  float InheritPreferredScale(')
+        scale = surface_method(PATCH.read_text(), '  float InheritPreferredScale(')
         with tempfile.TemporaryDirectory() as directory:
-            pathlib.Path(directory, 'inherit_scale.inc').write_text(surface[start:surface.index('\n  }', start) + 4])
+            pathlib.Path(directory, 'inherit_scale.inc').write_text(scale)
             pathlib.Path(directory, 'inherit_viewport.inc').write_text(method)
             output = compile_and_run(self, 'restore-viewport', [ROOT / 'tests/fixtures/restore_viewport.cc'],
                                      extra_includes=[directory])
@@ -384,7 +389,7 @@ int main() {
         request = request[:request.index('\n  }\n') + 4]
         destination = surface[surface.index('          dst_to_set[0] > 0.f'):]
         destination = destination[:destination.index(');')]
-        reapply = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_surface.h')
+        reapply = surface_method(text, '  void ReapplyCrop(')
         fixture = (ROOT / 'tests/fixtures/hosted_page_crop.cc').read_text()
         source = fixture.replace('PATCHED_REAPPLY_CROP', reapply).replace('PATCHED_FUNCTIONS', functions).replace('PATCHED_REQUEST', request).replace('PATCHED_DESTINATION', destination)
         self.assertNotIn('PATCHED_', source)
