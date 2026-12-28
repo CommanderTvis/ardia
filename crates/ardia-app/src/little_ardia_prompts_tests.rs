@@ -34,6 +34,7 @@ struct Little {
     little: WindowId,
     tab: TabId,
     handle: AnyWindowHandle,
+    _scope: crate::control_scope::Entered,
 }
 
 fn settle(app: &AppCoordinator, cx: &mut TestAppContext) {
@@ -45,6 +46,7 @@ fn settle(app: &AppCoordinator, cx: &mut TestAppContext) {
 
 impl Little {
     fn open(cx: &mut TestAppContext) -> Little {
+        let scope = crate::control_scope::ControlScope::isolated();
         cx.update(ardia_ui::bind_global_keybindings);
         let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("little-prompts"),
@@ -100,6 +102,7 @@ impl Little {
             little,
             tab,
             handle,
+            _scope: scope,
         }
     }
 

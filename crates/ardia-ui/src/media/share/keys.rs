@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, TabId, WindowId};
 use gpui::{Context, KeyDownEvent, Subscription, Window};
 
@@ -22,8 +23,21 @@ impl Asked<'_> {
     }
 
     fn answers(&self, key: &str) -> bool {
-        asking_tab(self.host, self.state, self.window)
-            .is_some_and(|tab| picker_key(self.host, &tab, key))
+        asking_tab(self.host, self.state, self.window).is_some_and(|tab| {
+            (key == "escape" || self.in_main_page(&tab) || pressed_last(self.host, &tab))
+                && picker_key(self.host, &tab, key)
+        })
+    }
+
+    fn in_main_page(&self, tab: &TabId) -> bool {
+        let window = self.window.as_str();
+        self.state
+            .window(window)
+            .is_some_and(|window| window.kind != WindowKind::LittleArdia)
+            && self
+                .state
+                .active_tab(window)
+                .is_some_and(|active| active.id == *tab)
     }
 
     fn answers_over_page(&self, event: &KeyDownEvent) -> bool {

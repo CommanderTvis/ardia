@@ -40,6 +40,14 @@ fn shared(calls: &[HostCall]) -> bool {
     calls.iter().any(shares)
 }
 
+fn below(picker: Bounds<Pixels>) -> gpui::Point<Pixels> {
+    gpui::point(picker.center().x, picker.bottom() + px(20.0))
+}
+
+fn card(tab: &TabId) -> &'static str {
+    Box::leak(format!("share-card:tab:{tab}").into_boxed_str())
+}
+
 fn pressed(key: &'static str) -> KeyDownEvent {
     KeyDownEvent {
         keystroke: Keystroke::parse(key).expect("a key"),
@@ -200,10 +208,16 @@ fn escape_in_little_ardia_refuses_the_request_and_only_then_closes_the_call(
 }
 
 #[gpui::test]
-fn enter_in_little_ardia_shares_what_is_picked(cx: &mut TestAppContext) {
+fn enter_in_little_ardia_shares_only_after_a_press_in_the_picker(cx: &mut TestAppContext) {
     let call = Call::in_little_ardia(cx);
     call.host.set_display_request(&call.tab, asks("entered"));
     assert!(call.bounds(cx, "share-picker").is_some());
+    for key in ["right", "enter"] {
+        cx.simulate_keystrokes(call.handle.into(), key);
+        cx.run_until_parked();
+        assert!(!shared(&call.host.calls()), "{key} was no consent");
+    }
+    call.click(cx, card(&call.tab));
     cx.simulate_keystrokes(call.handle.into(), "enter");
     cx.run_until_parked();
     assert!(shared(&call.host.calls()));
@@ -241,8 +255,7 @@ fn cancel_and_share_stay_in_reach_in_the_smallest_little_ardia(cx: &mut TestAppC
             );
         }
     }
-    let source = || format!("share-card:tab:{}", call.tab);
-    let source: &'static str = Box::leak(source().into_boxed_str());
+    let source = card(&call.tab);
     let list = call.drawn(cx, "share-picker").center();
     call.visual(cx).simulate_event(gpui::ScrollEvent {
         position: list,
@@ -318,18 +331,24 @@ fn enter_shares_over_the_page_only_after_a_press_in_the_picker(cx: &mut TestAppC
     for key in ["enter", "right", "a"] {
         assert!(!taken_over_page(cx, window, key), "{key} is for the page");
     }
-    call.click(cx, "share-segments");
+    call.click(cx, card(&call.tab));
     assert!(call.page_has_the_keyboard(cx));
     assert!(taken_over_page(cx, window, "right"));
     assert!(!taken_over_page(cx, window, "a"));
     assert!(!taken_over_page(cx, window, "cmd-enter"));
 
     let picker = call.drawn(cx, "share-picker");
-    let outside = gpui::point(picker.center().x, picker.bottom() + px(20.0));
     let mut visual = call.visual(cx);
-    visual.simulate_click(outside, gpui::Modifiers::none());
+    visual.simulate_click(below(picker), gpui::Modifiers::none());
     assert!(!taken_over_page(cx, window, "enter"));
+
+    cx.simulate_keystrokes(window, "enter");
+    cx.run_until_parked();
     assert!(!shared(&call.host.calls()));
+
+    call.click(cx, card(&call.tab));
+    assert!(taken_over_page(cx, window, "enter"));
+    assert!(shared(&call.host.calls()));
 }
 
 #[gpui::test]
@@ -354,14 +373,22 @@ fn escape_and_enter_over_a_peek_page_answer_its_picker(cx: &mut TestAppContext) 
     browser.redraw(cx);
     let window: AnyWindowHandle = browser.handle.into();
     assert!(!taken_over_page(cx, window, "enter"));
+    browser.keys(cx, "enter");
+    assert!(
+        !shared(&browser.host.calls()),
+        "the page left Return unused"
+    );
     assert!(taken_over_page(cx, window, "escape"));
     assert!(browser.host.calls().contains(&refused(&peek)));
     assert_eq!(shown(&browser), Some(peek.clone()));
 
     browser.host.set_display_request(&peek, asks("shared"));
     browser.redraw(cx);
-    let card = format!("share-card:tab:{peek}");
-    browser.click(cx, Box::leak(card.into_boxed_str()));
+    browser.click(cx, card(&peek));
+    let picker = browser.drawn(cx, "share-picker");
+    browser.click_at(cx, below(picker));
+    assert!(!taken_over_page(cx, window, "enter"));
+    browser.click(cx, card(&peek));
     assert!(!shared(&browser.host.calls()));
     assert!(taken_over_page(cx, window, "enter"));
     assert!(shared(&browser.host.calls()));
@@ -376,7 +403,7 @@ fn the_command_bar_keeps_its_keys_while_a_page_asks_to_share(cx: &mut TestAppCon
         .set_display_request(&tab, asks("behind-the-bar"));
     browser.redraw(cx);
     assert!(browser.bounds(cx, "share-picker").is_some());
-    browser.click(cx, "share-segments");
+    browser.click(cx, card(&tab));
     browser.keys(cx, "cmd-l");
     assert!(bar_open(&browser, cx));
     for key in ["enter", "escape"] {
