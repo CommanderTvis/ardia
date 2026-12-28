@@ -443,14 +443,24 @@
   addEventListener("pageshow", (e) => e.isTrusted && e.persisted && schedule());
 
   let typed = false;
-  const picked = new Set(["checkbox", "radio", "range", "color", "file", "button", "submit", "reset", "image"]);
-  const takesText = (field) => field.tagName !== "SELECT" && !(field.tagName === "INPUT" && picked.has(field.type));
-  const noteTyping = (e) => {
-    if (typed || !e.isTrusted || !takesText(e.composedPath()[0] || e.target)) return;
+  const nonEditableInputs = new Set(["hidden", "button", "submit", "reset", "image"]);
+  const scriptClicks = new WeakSet();
+  addEventListener("click", (e) => {
+    if (typed || e.isTrusted || navigator.userActivation?.isActive) return;
+    const field = e.composedPath()[0] || e.target;
+    if (field.tagName !== "INPUT" || (field.type !== "checkbox" && field.type !== "radio")) return;
+    scriptClicks.add(field);
+    queueMicrotask(() => scriptClicks.delete(field));
+  }, true);
+  const noteEdit = (e) => {
+    if (typed || !e.isTrusted) return;
+    const field = e.composedPath()[0] || e.target;
+    if (scriptClicks.has(field) || (field.tagName === "INPUT" && nonEditableInputs.has(field.type))) return;
+    if (e.type === "change" && !["INPUT", "SELECT", "TEXTAREA"].includes(field.tagName)) return;
     typed = true;
     post("typed");
   };
-  for (const type of ["beforeinput", "input"]) addEventListener(type, noteTyping, true);
+  for (const type of ["beforeinput", "input", "change"]) addEventListener(type, noteEdit, true);
   addEventListener("pageshow", (e) => e.isTrusted && e.persisted && typed && post("typed"));
 
   let hovered = "";

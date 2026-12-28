@@ -481,7 +481,7 @@ test("every close Ardia dispatches says who picked the tab, and an automatic one
     "a close nobody picked goes through BrowserStore::close_unless_in_use or close_group_unless_in_use; add a site here only when a person, page, extension or other device asked for that tab to close");
 });
 
-test("every clean-up asks the engine which pages hold typed text before it closes a tab (#15863)", () => {
+test("every clean-up protects edits in both WebKit and Chromium (#15863, #18915)", () => {
   const cleanUps = {};
   for (const path of [...rust(app), ...rust(ui), ...rust(sync)]) {
     const built = production(read(path)).match(/\bAction::CleanUpTabs\s*\{(?!\s*\.\.)/g);
@@ -493,6 +493,11 @@ test("every clean-up asks the engine which pages hold typed text before it close
   assert.match(body(`${ui}/sidebar/clean_up_upsell.rs`, "clean_up_now"), /host\.tabs_safe_to_clean_up\([\s\S]*Action::CleanUpTabs/);
   assert.match(body(`${app}/coordinator/ui_host.rs`, "tabs_safe_to_clean_up"), /self\.without_unsaved_work\(tabs\)/);
   assert.match(body(`${app}/auto_clean_up.rs`, "sweep"), /safe_to_close\([\s\S]*self\.clean_up_window\(/);
+  assert.match(body(`${app}/tab_lifecycle/unsaved_work.rs`, "without_unsaved_work"),
+    /tabs\.retain\(\|tab\| self\.webkit_page_holds\(&live_page_of\(&state, tab\)\)\.is_none\(\)\);[\s\S]*self\.engine\(/,
+    "check the live WebKit page for edits even when Chromium is unavailable");
+  assert.match(body(`${app}/webkit/tabs/sleep.rs`, "webkit_kept_by"), /self\.webkit_page_holds\(&listed\.id\)/,
+    "menu sleep and cleanup must honor the same WebKit page protection");
 });
 
 test("every sidebar and bookmarks bar overlay that takes the keyboard gives it back when it closes (#12607)", () => {
