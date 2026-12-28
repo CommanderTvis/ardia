@@ -2,30 +2,28 @@ use std::cell::{Cell, RefCell};
 
 use ardia_state::TabId;
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL,
     IsWindowEnabled, SetFocus, ToUnicodeEx, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
-    VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT, VK_SPACE,
+    VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, EnableMenuItem, GA_ROOT, GW_OWNER, GWL_STYLE, GetAncestor, GetClassNameW,
-    GetSystemMenu, GetWindow, GetWindowLongW, GetWindowRect, HC_ACTION, HHOOK, IsWindow,
-    MF_ENABLED, MF_GRAYED, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW, SC_MAXIMIZE,
-    SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW, SetWindowsHookExW, TPM_RETURNCMD,
-    TrackPopupMenu, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP,
-    WM_KILLFOCUS, WM_NCDESTROY, WM_NULL, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
-    WS_THICKFRAME,
+    CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
+    IsWindow, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW, SendMessageW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN,
+    WM_KEYUP, WM_KILLFOCUS, WM_NCDESTROY, WM_NULL, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 mod snap;
+mod window_menu;
 
 pub(crate) use snap::page_may_focus;
 use snap::{Shown, Snap, WINDOWS_KEYS, give_back, watch_for_snap_key, windows_key_let_go};
+use window_menu::{WINDOW_MENU_OPEN, track_window_menu, window_menu_key};
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 const PAGE_WINDOW_CLASS_PREFIX: &str = "Chrome_WidgetWin_";
@@ -185,7 +183,6 @@ thread_local! {
         })
     };
     static KEYBOARD: Cell<Keyboard> = const { Cell::new(Keyboard::SYSTEM) };
-    static WINDOW_MENU_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Clone, Copy)]
@@ -505,72 +502,6 @@ fn forward_page_escape(target: HWND) -> bool {
     forwarded
 }
 
-fn window_menu_items(style: u32) -> [(u32, bool); 5] {
-    let has = |bit: u32| style & bit != 0;
-    let maximized = has(WS_MAXIMIZE);
-    [
-        (SC_RESTORE, maximized),
-        (SC_MOVE, !maximized),
-        (SC_SIZE, has(WS_THICKFRAME) && !maximized),
-        (SC_MINIMIZE, has(WS_MINIMIZEBOX)),
-        (SC_MAXIMIZE, has(WS_MAXIMIZEBOX) && !maximized),
-    ]
-}
-
-fn track_window_menu(owner: HWND) {
-    let style = unsafe { GetWindowLongW(owner, GWL_STYLE) } as u32;
-    let menu = unsafe { GetSystemMenu(owner, 0) };
-    if style & WS_SYSMENU == 0 || menu.is_null() {
-        return;
-    }
-    for (command, enabled) in window_menu_items(style) {
-        let state = if enabled { MF_ENABLED } else { MF_GRAYED };
-        unsafe { EnableMenuItem(menu, command, state) };
-    }
-    let (mut frame, mut bounds) = (RECT::default(), RECT::default());
-    let command = unsafe {
-        AdjustWindowRectExForDpi(&mut frame, style | WS_CAPTION, 0, 0, GetDpiForWindow(owner));
-        GetWindowRect(owner, &mut bounds);
-        TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD,
-            bounds.left - frame.left,
-            bounds.top - frame.top,
-            0,
-            owner,
-            std::ptr::null(),
-        )
-    };
-    if command != 0 && unsafe { IsWindow(owner) } != 0 {
-        unsafe { PostMessageW(owner, WM_SYSCOMMAND, command as WPARAM, 0) };
-    }
-}
-
-fn window_menu_key(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<Route> {
-    let alt_held = lparam & (1 << 29) != 0;
-    if message != WM_SYSCHAR || wparam != usize::from(VK_SPACE) || !alt_held {
-        return None;
-    }
-    let owner = hosted_page_owner(target)?;
-    let cx = PAGE_KEYS.with_borrow(|keys| {
-        let watched = keys.watched.iter().find(|watched| watched.owner == owner)?;
-        Some(watched.cx.clone())
-    })?;
-    let repeat = lparam & (1 << 30) != 0;
-    if !repeat {
-        cx.spawn(async move |_| {
-            let keyboard = KEYBOARD.get();
-            let page_has_keyboard = hosted_page_owner((keyboard.holder)()) == Some(owner);
-            if page_has_keyboard && !WINDOW_MENU_OPEN.replace(true) {
-                (keyboard.window_menu)(owner as HWND);
-                WINDOW_MENU_OPEN.set(false);
-            }
-        })
-        .detach();
-    }
-    Some(Route::Drop)
-}
-
 fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN if WINDOW_MENU_OPEN.get() => Route::Leave,
@@ -677,6 +608,7 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
 #[cfg(test)]
 mod tests {
     use super::snap::{NextPage, SNAP_LIMIT, SNAP_SETTLES, next_page, snap_hook};
+    use super::window_menu::window_menu_items;
     use super::*;
     use gpui::{Context, InteractiveElement, IntoElement, Render, Window};
     use std::time::Duration;
@@ -685,12 +617,12 @@ mod tests {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         ActivateKeyboardLayout, EnableWindow, KLF_NOTELLSHELL, LoadKeyboardLayoutW,
         MAPVK_VK_TO_VSC, MapVirtualKeyExW, SetKeyboardState, VK_LEFT, VK_OEM_5, VK_PACKET,
-        VK_PROCESSKEY, VK_RIGHT, VK_TAB, VK_UP,
+        VK_PROCESSKEY, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HWNDPARENT, KBDLLHOOKSTRUCT,
         PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowLongPtrW, ShowWindow,
-        WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
     };
 
     struct Browser {
