@@ -53,7 +53,8 @@ test("a missing log says why, and stdout stays empty", (t) => {
   job(51, "in_progress", null);
   job(52, "completed", "skipped");
   job(53, "completed", "failure");
-  assert.match(refused(["--job-log", "51"]), /no log for job 51: it is in_progress, .* wait with --run 900 --wait/);
+  assert.match(refused(["--job-log", "51"]), /no log for job 51: it is in_progress, .* wait with scripts\/agent\/ci-status --run 900 --wait/);
+  assert.match(refused(["--job-log", "https://github.com/other/repo/actions/runs/900/job/51"]), /wait with AC_CI_REPO=other\/repo scripts\/agent\/ci-status --run 900 --wait/);
   assert.match(refused(["--job-log", "52"]), /no log for job 52: it was skipped/);
   assert.match(refused(["--job-log", "53"]), /no log for job 53: it finished \(failure\), but GitHub has no log/);
   assert.match(refused(["--job-log", "54"]), /no log for job 54: example\/repo has no such job; the job ids of a run/);
@@ -68,6 +69,31 @@ test("a spent limit, an empty log, a slow GitHub and a wrong argument are errors
   assert.equal(calls().length, 2, "a spent limit isn't asked again");
   assert.match(refused(["--job-log", "62", "--deadline", "0.2"], { FAKE_GH_SLOW: "3" }), /no log for job 62: GitHub didn't send it within 0\.2s/);
   assert.match(refused(["--job-log", "https://example.invalid/42"]), /neither a job id nor the URL of a job/);
+});
+
+test("a gh that fails without a word is still a failure", (t) => {
+  const { log, refused } = jobs(t);
+  log(63, "text\n");
+  assert.match(refused(["--job-log", "63"], { FAKE_GH_SILENT: "1" }), /no log for job 63: gh failed without saying why/);
+});
+
+test("--deadline covers the question why there is no log, too", (t) => {
+  const { job, refused, calls } = jobs(t);
+  job(55, "completed", "failure");
+  const started = Date.now();
+  assert.match(refused(["--job-log", "55", "--deadline", "2"], { FAKE_GH_JOB_SLOW: "15" }), /no log for job 55: gh: HTTP 404; asked about the job: .* timed out after [01]\.\d+ seconds/);
+  assert.ok(Date.now() - started < 10_000, "a fresh 20 seconds would have waited for the answer");
+  assert.equal(calls().length, 2);
+});
+
+test("a URL can't lead gh to another address than a job's", (t) => {
+  const { log, refused, calls } = jobs(t);
+  log(42, "text\n");
+  for (const repo of ["../..", "other/..", "./repo", "other%2Fx/repo", "other?x=/repo", "other/re#po", "a/b/c", "other/"]) {
+    assert.match(refused(["--job-log", `https://github.com/${repo}/actions/runs/900/job/42`]), /neither a job id nor the URL of a job/, repo);
+  }
+  assert.match(refused(["--job-log", "\u0664\u0662"]), /neither a job id/);
+  assert.deepEqual(calls(), []);
 });
 
 test("a reader that stops early leaves no error behind", (t) => {

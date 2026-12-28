@@ -29,6 +29,8 @@ echo "$*" >> "$FAKE_GH_LOG"
 [ -n "$FAKE_GH_LISTS_DOWN" ] && case "$*" in *"actions/runs?status=$FAKE_GH_LISTS_DOWN"*) echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;; esac
 [ -n "$FAKE_GH_SPENT_UNTIL" ] && { printf 'HTTP/2.0 403 Forbidden\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: %s\\r\\n\\r\\n{"message":"API rate limit exceeded"}' "$FAKE_GH_SPENT_UNTIL"; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }
 [ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"
+[ -n "$FAKE_GH_SILENT" ] && exit 1
+case "$*" in *"/logs -i") [ -n "$FAKE_GH_LOG_SLOW" ] && sleep "$FAKE_GH_LOG_SLOW" ;; *"actions/jobs/"*) [ -n "$FAKE_GH_JOB_SLOW" ] && sleep "$FAKE_GH_JOB_SLOW" ;; esac
 case "$*" in "api graphql"*) [ -n "$FAKE_GH_GRAPHQL_DOWN" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; } ;; esac
 [ "$*" = "api rate_limit" ] && { echo '{"resources":{"core":{"remaining":4000,"reset":0},"graphql":{"remaining":0,"reset":'$(( $(date +%s) + 3600 ))'}}}'; exit 0; }
 case "$*" in

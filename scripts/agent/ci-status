@@ -79,7 +79,8 @@ LAND_LABEL = "land"
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 FAILING = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSING = {"SUCCESS", "SKIPPED", "NEUTRAL"}
-JOB = re.compile(r"(?:https://github\.com/([^/\s]+/[^/\s]+)/actions/runs/\d+/job/)?(\d+)(?:[?#]\S*)?")
+SLUG = r"(?!\.+/)[A-Za-z0-9._-]+"
+JOB = re.compile(rf"(?:https://github\.com/({SLUG}/{SLUG})/actions/runs/[0-9]+/job/)?([0-9]+)(?:[?#]\S*)?")
 CONTROL_CODES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
@@ -628,17 +629,20 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what, 
     return record or asked, 124
 
 
-def why_no_log(repo, job, refusal):
+def why_no_log(repo, job, refusal, left):
     if refusal.limited or "HTTP 404" not in str(refusal):
-        return str(refusal)
+        return str(refusal) or "gh failed without saying why"
+    if left <= 0:
+        return f"{refusal}; the deadline left no time to ask why"
     try:
-        found = gh(f"repos/{repo}/actions/jobs/{job}", timeout=20)
+        found = gh(f"repos/{repo}/actions/jobs/{job}", timeout=min(20, left))
     except (Refused, ValueError, subprocess.TimeoutExpired) as error:
         if "HTTP 404" in str(error):
             return f"{repo} has no such job; the job ids of a run are in `gh api repos/{repo}/actions/runs/<run>/jobs`"
         return f"{refusal}; asked about the job: {error}"
+    elsewhere = "" if repo == repository() else f"AC_CI_REPO={repo} "
     if found.get("status") != "completed":
-        return f"it is {found.get('status')}, and GitHub gives a log only once the job has finished; wait with --run {found.get('run_id')} --wait"
+        return f"it is {found.get('status')}, and GitHub gives a log only once the job has finished; wait with {elsewhere}scripts/agent/ci-status --run {found.get('run_id')} --wait"
     if found.get("conclusion") == "skipped":
         return "it was skipped, so it has no log"
     return f"it finished ({found.get('conclusion')}), but GitHub has no log for it; it may not be stored yet, or be past its retention ({refusal})"
@@ -650,10 +654,11 @@ def job_log(asked, timeout):
         print(f"ci-status: {asked!r} is neither a job id nor the URL of a job", file=sys.stderr)
         return 2
     repo, job = named.group(1) or repository(), named.group(2)
+    ends_at = time.time() + timeout
     try:
         code, body, refusal = ask("--allow-escape-sequences", f"repos/{repo}/actions/jobs/{job}/logs", timeout=timeout)
         text = CONTROL_CODES.sub("", body.removeprefix("\ufeff"))
-        problem = why_no_log(repo, job, refusal) if code else "" if text.strip() else "GitHub answered with an empty log"
+        problem = why_no_log(repo, job, refusal, ends_at - time.time()) if code else "" if text.strip() else "GitHub answered with an empty log"
     except subprocess.TimeoutExpired:
         problem = f"GitHub didn't send it within {timeout:g}s"
     if problem:
