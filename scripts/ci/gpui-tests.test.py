@@ -4402,6 +4402,7 @@ class RunnerTest(unittest.TestCase):
     def test_every_dump_is_deleted_when_the_run_ends(self):
         registry, windows = MagicMock(), MagicMock()
         windows.windll.kernel32.GetErrorMode.return_value = 3
+        registry.DeleteValue.side_effect = [FileNotFoundError("already gone"), None, None]
         with patch.dict(sys.modules, winreg=registry, ctypes=windows), patch.object(gpui.sys, "platform", "win32"), \
                 patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_TEMP": str(self.scratch)}), \
                 self.assertRaisesRegex(ValueError, "a test failed"), gpui.keep_crash_dumps():

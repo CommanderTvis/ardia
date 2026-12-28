@@ -2005,7 +2005,8 @@ def keep_crash_dumps():
         crash_dumps = None
         with suppress(OSError), winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, CRASH_DUMPS_KEY, access=access) as key:
             for name in values:
-                winreg.DeleteValue(key, name)
+                with suppress(OSError):
+                    winreg.DeleteValue(key, name)
         shutil.rmtree(folder, ignore_errors=True)
 
 
