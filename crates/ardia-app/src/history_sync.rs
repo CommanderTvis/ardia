@@ -491,6 +491,26 @@ impl AppCoordinator {
         self.wake();
     }
 
+    pub(crate) fn forget_visits_between(
+        &self,
+        profile: &ProfileId,
+        since: Option<ardia_state::Millis>,
+        until: ardia_state::Millis,
+    ) {
+        let state = self.store.snapshot();
+        let engine = state.engine_profile(profile);
+        for owner in state.profile_order.iter() {
+            if !owner.is_incognito() && state.engine_profile(owner) == engine {
+                self.reload_engine_history(owner);
+            }
+        }
+        self.dispatch_quietly(Action::ClearHistory {
+            profile: profile.clone(),
+            since,
+            until,
+        });
+    }
+
     pub(crate) fn load_engine_history(&self) {
         let state = self.store.snapshot();
         for profile in state.profile_order.iter() {

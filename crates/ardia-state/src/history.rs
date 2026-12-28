@@ -7,6 +7,7 @@ pub use rows::{SharedEntry, same_entry};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::ops::Range;
 
 mod map;
 mod rows;
@@ -118,6 +119,28 @@ pub struct HistoryEntry {
 }
 
 impl HistoryEntry {
+    fn without_visits(&self, gone: &Range<Millis>) -> Option<HistoryEntry> {
+        let mut visit_times = self.visit_times.clone();
+        visit_times.retain(|at| !gone.contains(at));
+        let last_visit = if gone.contains(&self.last_visit) {
+            *visit_times.iter().max()?
+        } else {
+            self.last_visit
+        };
+        let left = u32::try_from(visit_times.len()).unwrap_or(u32::MAX).max(1);
+        let removed = u32::try_from(self.visit_times.len() - visit_times.len()).unwrap_or(u32::MAX);
+        Some(HistoryEntry {
+            visits: self.visits.saturating_sub(removed).max(left),
+            last_visit,
+            visit_times,
+            ..self.clone()
+        })
+    }
+
+    fn visited_in(&self, range: &Range<Millis>) -> bool {
+        range.contains(&self.last_visit) || self.visit_times.iter().any(|at| range.contains(at))
+    }
+
     pub fn row(&self) -> PageRow<'_> {
         PageRow {
             url: &self.url,
@@ -235,7 +258,16 @@ impl History {
 
     pub fn remove_between(&mut self, from: Millis, to: Millis) -> usize {
         let before = self.len();
-        let keep = |e: &HistoryEntry| e.last_visit < from || e.last_visit >= to;
+        let gone = from..to;
+        let left: Vec<HistoryEntry> = self
+            .entries()
+            .filter(|entry| entry.visited_in(&gone))
+            .filter_map(|entry| entry.without_visits(&gone))
+            .collect();
+        for entry in left {
+            self.entries.insert(entry);
+        }
+        let keep = |entry: &HistoryEntry| !gone.contains(&entry.last_visit);
         if !self.entries().any(keep) {
             self.clear();
             return before;
@@ -461,6 +493,45 @@ mod tests {
             1
         );
         assert!(history.remove("b"));
+        assert!(history.is_empty());
+    }
+
+    #[test]
+    fn a_cleared_range_takes_only_its_own_visits() {
+        let page = |url: &str, visit_times: Vec<Millis>, unlisted: u32| HistoryEntry {
+            url: url.into(),
+            title: "Kept".into(),
+            favicon: Some("icon".into()),
+            visits: visit_times.len() as u32 + unlisted,
+            last_visit: visit_times.iter().copied().max().unwrap_or(9),
+            visit_times,
+        };
+        for visited in 1..1_u32 << 5 {
+            let times: Vec<Millis> = (1..=5).filter(|at| visited & 1 << (at - 1) != 0).collect();
+            for (from, to) in (0..=6).flat_map(|from| (from..=7).map(move |to| (from, to))) {
+                for unlisted in [0, 7] {
+                    let before = page("https://a.example/", times.clone(), unlisted);
+                    let other = page("https://other.example/", vec![9], 0);
+                    let mut history = History::from_entries([before.clone(), other.clone()]);
+                    let left: Vec<Millis> = times
+                        .iter()
+                        .copied()
+                        .filter(|at| !(from..to).contains(at))
+                        .collect();
+                    let gone = usize::from(left.is_empty());
+                    let case = format!("{times:?} without {from}..{to}");
+                    assert_eq!(history.remove_between(from, to), gone, "{case}");
+                    assert_eq!(history.get(&other.url), Some(&other), "{case}");
+                    let expected = (gone == 0).then(|| page(&before.url, left, unlisted));
+                    assert_eq!(history.get(&before.url), expected.as_ref(), "{case}");
+                }
+            }
+        }
+        let undated = page("https://undated.example/", Vec::new(), 3);
+        let mut history = History::from_entries([undated.clone()]);
+        assert_eq!(history.remove_between(1, 9), 0);
+        assert_eq!(history.get(&undated.url), Some(&undated));
+        assert_eq!(history.remove_between(9, 10), 1);
         assert!(history.is_empty());
     }
 }
