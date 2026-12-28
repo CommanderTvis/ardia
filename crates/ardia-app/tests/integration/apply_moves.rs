@@ -131,7 +131,7 @@ fn a_script_that_repeats_the_icon_a_tile_has_keeps_its_letters() {
         assert_eq!(answer["applied"], 1, "{answer}");
         let tab = h.state().tabs[&tile].clone();
         assert_eq!(tab.custom_icon.as_deref(), Some(icon));
-        tab.tile_letters
+        tab.tile_letters.clone()
     };
     set_icon("symbol:star");
     h.act(Action::SetTileLetters {
