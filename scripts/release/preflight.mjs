@@ -160,6 +160,8 @@ async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH
   for (let attempt = 1; attempt <= fetchAttempts; attempt++) {
     try {
       const response = await fetchImpl(source, { redirect: "follow", signal: AbortSignal.timeout(fetchTimeoutMs) });
+      const bytes = Number(response.headers?.get?.("content-length") ?? 0);
+      if (!response.ok || bytes > MAX_FEED_BYTES) await response.body?.cancel().catch(() => {});
       if (response.status === 404 && allowNoFeed) return { xml: "", none: true, note: `${source} answers 404: no feed yet, this release starts it` };
       if (!response.ok) {
         if ((response.status === 429 || response.status >= 500) && attempt < fetchAttempts) {
@@ -168,7 +170,7 @@ async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH
         }
         return { error: `${source} answered HTTP ${response.status}` };
       }
-      if (Number(response.headers?.get?.("content-length") ?? 0) > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
+      if (bytes > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
       const text = await boundedText(response);
       if (text === null) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
       return { xml: text };

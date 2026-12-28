@@ -86,6 +86,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
   const n = src.length;
   const comments = [];
   const strings = [];
+  const regexes = [];
   let i = 0;
   let regexOk = true;
 
@@ -187,7 +188,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
     i += src.startsWith(close, i) ? close.length : 1;
   };
   const regex = () => {
-    i++;
+    const start = i++;
     let inClass = false;
     while (i < n && src[i] !== "\n") {
       const c = src[i];
@@ -201,6 +202,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
       else if (c === "/" && !inClass) break;
     }
     while (i < n && /[a-z]/.test(src[i])) i++;
+    regexes.push([start, i]);
   };
   const code = (closer) => {
     let depth = 0;
@@ -284,7 +286,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
     const text = withoutHoles(src, s).replace(/\\([\s\S])/g, (_, ch) => (ch === "\\" ? "  " : ` ${ch}`));
     for (const [start, end] of scanSource(text, "js", true).stray) stray.push([s.start + start, s.start + end]);
   }
-  return { comments, strings, stray, codeAndStrings };
+  return { comments, strings, regexes, stray, codeAndStrings };
 }
 
 function closesJsxTag(src, slash) {
@@ -413,7 +415,7 @@ function scanFile(src, lang, { embedded = false, codeInStrings = true, helpPrint
     const scanned = scanSource(src, lang, false, codeInStrings);
     const code = blank(scanned.codeAndStrings, scanned.strings.flatMap(stringContentRanges));
     const exempt = embedded ? () => false : helpExempt(lang, src, scanned, helpPrinters);
-    return { ...scanned, stray: scanned.stray.filter((range) => !exempt(range)), code, parts: [{ lang, src, code, codeAndStrings: scanned.codeAndStrings, strings: scanned.strings }] };
+    return { ...scanned, stray: scanned.stray.filter((range) => !exempt(range)), code, parts: [{ lang, src, code, codeAndStrings: scanned.codeAndStrings, strings: scanned.strings, regexes: scanned.regexes }] };
   }
   const isMarkup = lang === "html" || lang === "astro" || lang === "xml";
   const scanned = isMarkup ? scanMarkup(src, lang) : lang === "yaml" ? scanYaml(src, { executable: EXECUTABLE_YAML.test(path) }) : HASH_SCANNERS[lang](src);
@@ -489,7 +491,7 @@ function houseRules(path, src, lang, parts, add, markers) {
       add("exit-output", path, jsOutputReadAtExit(part.code, part.codeAndStrings));
     }
   }
-  if (!TEST_FILE.test(path)) for (const part of parts) if (part.lang === "js") add("process-exit", path, [...part.code.matchAll(/(?<![\w$.])process\s*\.\s*exit\s*\(/g)].length);
+  if (!TEST_FILE.test(path)) for (const part of parts) if (part.lang === "js") add("process-exit", path, [...blank(part.code, part.regexes).matchAll(/(?<![\w$.])process\s*\.\s*exit\s*\(/g)].length);
   for (const part of parts) {
     if (part.lang !== "shell") continue;
     add("mkdir-lock", path, countInShell(part, shellMkdirLocks));
@@ -920,7 +922,8 @@ if (ARGS.includes("--expired")) {
     const exits = (path, body) => violationsOf(path, body)["process-exit"] ?? 0;
     assert.equal(exits("scripts/hello.mjs", "if (bad) process.exit(1);\nprocess . exit();\n"), 2);
     assert.equal(exits("apps/bot/src/hello.ts", "process.exit(0);\n"), 1);
-    assert.equal(exits("scripts/hello.mjs", 'process.exitCode = 1;\nprocess.on("exit", done);\nconst text = "process.exit(1)";\nmy.process.exit(1);\n'), 0);
+    assert.equal(exits("scripts/hello.mjs", 'process.exitCode = 1;\nprocess.on("exit", done);\nconst text = "process.exit(1)";\nconst matcher = /process.exit(1)/;\nmy.process.exit(1);\n'), 0);
+    assert.equal(exits("scripts/hello.mjs", "if (/^a$/.test(b)) process.exit(1);\n"), 1);
     assert.equal(exits("scripts/hello.test.mjs", "process.exit(0);\n"), 0);
   });
   test("a shell lock taken with a bare mkdir counts, since a SIGKILLed holder leaves it behind (#12194)", () => {

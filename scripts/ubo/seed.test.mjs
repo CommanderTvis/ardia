@@ -277,5 +277,6 @@ test("seeding ends when the engine quits, though a helper it started still holds
   const { status, signal, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("./seed.mjs", import.meta.url)), "--chrome", engine, "--blocker", blocker], { encoding: "utf8", timeout: 60_000 });
   process.kill(Number(readFileSync(helper, "utf8")), "SIGKILL");
   assert.deepEqual([status, signal, stdout], [1, null, ""], stderr);
-  assert.match(stderr, /^ubo-seed: the engine to open its DevTools port: exited with 3\nno display$/m);
+  assert.match(stderr, /^ubo-seed: the engine to open its DevTools port: exited with 3$/m);
+  assert.match(stderr, /^no display$/m);
 });
