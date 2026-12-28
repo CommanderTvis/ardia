@@ -56,7 +56,8 @@ class AndroidPatchesTest(unittest.TestCase):
 
     def test_depot_bootstrap_and_interpreter_run_before_sync(self):
         script = Path(__file__).with_name("build.sh").read_text()
-        bootstrap = script.split("depot_tools.git", 1)[1].split("\n", 1)[1].split("  mkdir chromium", 1)[0]
+        self.assertIn("gn check out/Ardia //ardia/android:*", script)
+        bootstrap = script.split("  fi\n", 1)[1].split("  mkdir -p \"$tree/chromium\"", 1)[0]
         with tempfile.TemporaryDirectory() as folder:
             depot = Path(folder, "depot_tools")
             python = depot / "python-bin/python3"
@@ -66,7 +67,7 @@ class AndroidPatchesTest(unittest.TestCase):
             python.write_text('#!/bin/bash\ntest -f depot_tools/ready && touch checked\n')
             for program in (setup, python):
                 program.chmod(0o755)
-            command = ["bash", "-c", 'set -eu\nwork="$PWD"\n' + bootstrap]
+            command = ["bash", "-c", 'set -eu\ntree="$PWD"\n' + bootstrap]
             subprocess.run(command, cwd=folder, check=True)
             self.assertTrue(Path(folder, "checked").exists())
             setup.write_text("#!/bin/bash\nexit 0\n")

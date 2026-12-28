@@ -32,7 +32,13 @@ def check(system, bundled, abi):
             if not entry.file_size or entry.compress_type != ZIP_STORED:
                 raise ValueError(f"Missing or compressed Chromium data: {path}")
     before, after = system.stat().st_size, bundled.stat().st_size
-    report = f"Android {abi} debug APK bytes with WebView {before:,}, with Chromium {after:,}, delta {after - before:+,}."
+    delta = after - before
+    mb = 1024 * 1024
+    report = (
+        f"Android {abi} debug APK: WebView {before:,} B ({before / mb:.1f} MiB), "
+        f"Chromium {after:,} B ({after / mb:.1f} MiB), "
+        f"delta {delta:+,} B ({delta / mb:+.1f} MiB)."
+    )
     print(report)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:

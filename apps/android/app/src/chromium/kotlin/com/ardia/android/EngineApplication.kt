@@ -8,6 +8,7 @@ import android.view.animation.PathInterpolator
 import com.ardia.browser.BundledTabs
 import com.ardia.browser.Page
 import com.ardia.browser.PageSetup
+import kotlin.concurrent.thread
 import org.chromium.ardia.ArdiaTabManager
 import org.chromium.base.ApplicationStatus
 import org.chromium.base.CommandLine
@@ -48,6 +49,9 @@ open class EngineApplication : Application() {
         if (!engineChild) {
             NetworkChangeNotifier.init()
             NetworkChangeNotifier.setAutoDetectConnectivityState(true)
+            thread(isDaemon = true, name = "ardia-chromium-preload") {
+                runCatching { LibraryLoader.getInstance().ensureInitialized() }
+            }
         }
     }
 }
