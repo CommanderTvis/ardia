@@ -25,7 +25,13 @@ export function savedInputs(text) {
 
 const testName = (commit, at) => `state_hunt_replay_${commit.slice(0, 11)}_${at}`;
 
-export function replayTests(inputs, commit) {
+export function checkOf(source, test) {
+  const body = new RegExp(`fn ${test}\\(ops in [^{]*\\{\\s*(\\w+)\\(&ops\\)\\?;\\s*\\}`).exec(source);
+  if (!body) throw new Error(`${test} isn't a random test whose inputs can be replayed`);
+  return body[1];
+}
+
+export function replayTests(inputs, commit, check) {
   const tests = inputs.map(
     (input, at) => `
 #[test]
@@ -40,7 +46,7 @@ fn ${testName(commit, at)}() {
   );
   return `
 fn state_hunt_replay(ops: &[Op]) {
-    let said = match std::panic::catch_unwind(|| keeps_the_state_consistent(ops)) {
+    let said = match std::panic::catch_unwind(|| ${check}(ops)) {
         Ok(Ok(())) => return,
         Ok(Err(failed)) => failed.to_string().trim_start_matches("Case failed: ").to_owned(),
         Err(panic) => panic
@@ -55,7 +61,11 @@ fn state_hunt_replay(ops: &[Op]) {
 ${tests.join("")}`;
 }
 
-const withoutPlace = (message) => message.replace(/ at \S+\.rs:\d+\.?$/, "");
+const withoutPlace = (message) =>
+  message
+    .replace(/ at \S+\.rs:\d+\.?$/, "")
+    .replace(/state_hunt_replay_\w+/g, "")
+    .replace(/(thread '[^']*') \(\d+\)/g, "$1");
 
 export function verdictOf(before, here) {
   if (!before) return here ? "new" : "fine";
@@ -86,9 +96,9 @@ function checkoutAsCommit(root, scratch) {
   return git(root, ["commit-tree", "-p", "HEAD", "-m", "state-hunt replay", git(root, ["write-tree"], env)], person);
 }
 
-async function replayAt(tree, commit, inputs, { jobs, targetDir }) {
+async function replayAt(tree, commit, inputs, { jobs, targetDir, test }) {
   git(tree, ["checkout", "--quiet", "--force", "--detach", commit]);
-  appendFileSync(join(tree, TESTS), replayTests(inputs, commit));
+  appendFileSync(join(tree, TESTS), replayTests(inputs, commit, checkOf(readFileSync(join(tree, TESTS), "utf8"), test)));
   const exe = build(tree, targetDir);
   if (!exe) return null;
   const tests = testRuns(exe, { cwd: join(tree, "crates/ardia-state"), cases: 1 });
@@ -120,7 +130,7 @@ function report(title, failures, show) {
   }
 }
 
-export async function replay(root, { list, before, jobs, show, out }) {
+export async function replay(root, { list, before, jobs, show, out, test }) {
   const inputs = savedInputs(readFileSync(resolve(list), "utf8"));
   if (!inputs.length) throw new Error(`${list} has no input: a line that ends in vec![…]`);
   const scratch = mkdtempSync(join(tmpdir(), "state-hunt-replay-"));
@@ -132,7 +142,7 @@ export async function replay(root, { list, before, jobs, show, out }) {
     const found = {};
     for (const [side, commit] of sides) {
       console.log(`state-hunt: replaying ${counted(inputs.length, "input")} ${side === "here" ? "here" : `at ${commit.slice(0, 11)}`}`);
-      found[side] = await replayAt(tree, commit, inputs, { jobs, targetDir: join(out, "build") });
+      found[side] = await replayAt(tree, commit, inputs, { jobs, targetDir: join(out, "build"), test });
       if (!found[side]) throw new Error(side === "here" ? "the inputs didn't build here" : `the inputs didn't build at ${before}, which may be older than a step they use`);
     }
     const named = (failure, at) => failure && { ...failure, input: inputs[at] };

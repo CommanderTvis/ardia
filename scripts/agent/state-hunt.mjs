@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 const HELP = `Runs a random state test of crates/ardia-state for minutes instead of seconds, and groups what fails by kind.
 
   scripts/agent/state-hunt [--seconds 540] [--cases 1500] [--jobs <cores>] [--show 3] [--test NAME] [--out DIR]
-  scripts/agent/state-hunt --replay LIST [--before COMMIT] [--jobs <cores>] [--show 3]
+  scripts/agent/state-hunt --replay LIST [--before COMMIT] [--test NAME] [--jobs <cores>] [--show 3]
 
 It uses every core, so run it on CI: its 8 cores try about 2.5 million sequences in 9 minutes.
 
@@ -34,6 +34,7 @@ kind can be missing by chance. A replay takes 2 to 3 minutes:
   --replay LIST    run every input in LIST once more: a failures.txt, or any text with inputs at the end of its lines, such
                    as what a hunt printed. Steps of the random test are all an input may hold; with any other code in the
                    list nothing runs. Keep it where git doesn't ignore it, or scripts/agent/run leaves it out
+  --test NAME      the test the inputs come from, if the hunt had one too
   --before COMMIT  replay at this commit too, and say which inputs are fixed, fail the same way or fail only here
 
 Exits 0 when the hunt ran, whatever it found, and 1 when the test didn't build or didn't run.`;
@@ -174,7 +175,7 @@ async function main() {
   if (values.replay) {
     mkdirSync(out, { recursive: true });
     const { replay } = await import("./state-replay.mjs");
-    return replay(root, { list: values.replay, before: values.before, jobs, show, out });
+    return replay(root, { list: values.replay, before: values.before, jobs, show, out, test: values.test });
   }
   const exe = build(root);
   if (!exe) throw new Error("the test didn't build");

@@ -5,13 +5,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { replayTests, savedInputs, verdictOf } from "./state-replay.mjs";
+import { checkOf, replayTests, savedInputs, verdictOf } from "./state-replay.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "state replay-test-")));
 test.after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const PLACE = "at crates/ardia-state/tests/integration/action_sequences.rs:1144";
+const TESTS = "crates/ardia-state/tests/integration/action_sequences.rs";
+const SOURCE = "fn any_sequence_of_actions_keeps_the_state_consistent(ops in vec(op())) {\n    keeps_it(&ops)?;\n}\n";
 const INPUTS = ["vec![Clear(1)]", "vec![Clear(2)]", "vec![Clear(3)]", "vec![Clear(4)]", "vec![Clear(5)]"];
 
 test("a list is every input at the end of a line, each once", () => {
@@ -58,10 +60,26 @@ test("a list with other code in it is refused as a whole", () => {
 });
 
 test("every input becomes a test of its own", () => {
-  const rust = replayTests(INPUTS.slice(0, 2), "0123456789abcdef");
+  const rust = replayTests(INPUTS.slice(0, 2), "0123456789abcdef", "keeps_it_whole");
   assert.match(rust, /fn state_hunt_replay_0123456789a_0\(\) \{[^}]*let ops: Vec<Op> = vec!\[Clear\(1\)\];/);
   assert.match(rust, /fn state_hunt_replay_0123456789a_1\(\) \{[^}]*let ops: Vec<Op> = vec!\[Clear\(2\)\];/);
   assert.equal(rust.match(/#\[test\]/g).length, 2);
+  assert.match(rust, /catch_unwind\(\|\| keeps_it_whole\(ops\)\)/);
+});
+
+test("a replay asks what the random test itself asks", () => {
+  const source = readFileSync(join(here, "../..", TESTS), "utf8");
+  const tests = [...source.matchAll(/fn (\w+)\(ops in /g)].map(([, name]) => name);
+  assert.ok(tests.length > 1);
+  assert.equal(checkOf(source, "any_sequence_of_actions_keeps_the_state_consistent"), "keeps_the_state_consistent");
+  for (const name of tests) assert.match(source, new RegExp(`fn ${checkOf(source, name)}\\(ops: &\\[Op\\]\\)`), name);
+  assert.throws(() => checkOf(source, "no_such_test"), /no_such_test isn't a random test whose inputs can be replayed/);
+});
+
+test("the same crash is the same in both versions", () => {
+  const crash = (name, id, signal = "SIGABRT") => ({ message: `running 1 test thread 'action_sequences::state_hunt_replay_${name}' (${id}) has overflowed its stack; ended by ${signal}` });
+  assert.equal(verdictOf(crash("0123456789a_4", 812), crash("ba987654321_4", 97)), "same");
+  assert.equal(verdictOf(crash("0123456789a_4", 812), crash("ba987654321_4", 97, "SIGSEGV")), "changed");
 });
 
 test("two failures are the same when only their place in the file differs", () => {
@@ -74,7 +92,6 @@ test("two failures are the same when only their place in the file differs", () =
   assert.equal(verdictOf(null, null), "fine");
 });
 
-const TESTS = "crates/ardia-state/tests/integration/action_sequences.rs";
 const git = (repo, ...args) => {
   const run = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
@@ -86,7 +103,7 @@ const project = (name) => {
   const bin = join(scratch, `${name} bin`);
   for (const folder of [bin, join(repo, "scripts/agent"), join(repo, dirname(TESTS))]) mkdirSync(folder, { recursive: true });
   for (const file of ["state-hunt", "state-hunt.mjs", "state-replay.mjs"]) cpSync(join(here, file), join(repo, "scripts/agent", file));
-  writeFileSync(join(repo, TESTS), "// the tests\n");
+  writeFileSync(join(repo, TESTS), SOURCE);
   const says = (lines) => writeFileSync(join(repo, "crates/ardia-state/says"), lines.map((line, at) => `${at} ${line}\n`).join(""));
   const exe = join(bin, "integration-1a2b");
   writeFileSync(exe, `#!/bin/bash
@@ -141,7 +158,7 @@ test("a replay says what a change that isn't committed yet fixes, and leaves the
   assert.match(run.stdout, / 1 {2}fixed here\n +1x lost a\n +vec!\[Clear\(1\)\]\n/);
   assert.match(run.stdout, / 1 {2}fail the same way in both\n +1x lost b\n$/);
   assert.equal(git(repo, "status", "--short"), status, "the index and the files are as they were");
-  assert.equal(readFileSync(join(repo, TESTS), "utf8"), "// the tests\n");
+  assert.equal(readFileSync(join(repo, TESTS), "utf8"), SOURCE);
   const builds = readFileSync(join(bin, "builds"), "utf8").trim().split("\n");
   assert.equal(builds.length, 2);
   assert.equal(builds[0], builds[1], "cargo sees one copy change, so it builds what differs");
@@ -182,6 +199,7 @@ test("a replay that can't run fails and says why", () => {
   const run = replay("--before", broken);
   assert.equal(run.status, 1);
   assert.match(run.stderr, new RegExp(`state-hunt: the inputs didn't build at ${broken}, which may be older`));
+  assert.match(replay("--test", "another").stderr, /state-hunt: another isn't a random test/);
   assert.match(replay("--before", "no-such-commit").stderr, /state-hunt: no-such-commit isn't a commit in this checkout/);
   const hunt = (...args) => spawnSync(join(here, "state-hunt"), args, { cwd: scratch, encoding: "utf8" });
   assert.match(hunt("--before", "HEAD").stderr, /--before goes with --replay/);
