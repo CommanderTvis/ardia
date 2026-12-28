@@ -2,6 +2,7 @@ use base64::Engine as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::profile_folder::windows_profile_directory;
 use super::*;
 use crate::wire_engine::{field_desktop as field, kept_by, typed_desktop as typed};
 
@@ -40,24 +41,6 @@ fn opened_tab(answer: &Value) -> Result<bool, String> {
         Some(tab) if tab.as_i64().is_some_and(|tab| i32::try_from(tab).is_ok()) => Ok(true),
         _ => Err(format!("opening a tab answered {answer}")),
     }
-}
-
-fn windows_profile_directory(wire_name: &str) -> String {
-    if wire_name.is_empty() {
-        return "Default".to_owned();
-    }
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut dir = String::from("Ardia ");
-    for byte in wire_name.bytes() {
-        if byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' {
-            dir.push(byte as char);
-        } else {
-            dir.push('_');
-            dir.push(HEX[(byte >> 4) as usize] as char);
-            dir.push(HEX[(byte & 0xf) as usize] as char);
-        }
-    }
-    dir
 }
 
 fn normalize_profile_info_path(
@@ -525,6 +508,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.window_op_payload(window, payload_of(&command)?)
     }
 
+    pub(super) fn window_query(
+        &self,
+        window: EngineWindowId,
+        request: Value,
+    ) -> EngineResult<Value> {
+        self.now("window.op", self.window_target(window, request))
+    }
+
     pub(super) fn window_op_payload(
         &self,
         window: EngineWindowId,
@@ -532,6 +523,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     ) -> EngineResult<()> {
         self.now("window.op", self.window_target(window, payload))
             .map(|_| ())
+    }
+
+    pub(super) fn note_page_in_front(&self, window: EngineWindowId, key: &str) -> EngineResult<()> {
+        self.now(
+            "window.op",
+            self.window_target(window, json!({ "op": "pageInFront", "key": key })),
+        )
+        .map(|_| ())
     }
 
     fn open_by_op(
@@ -596,8 +595,10 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         profile: EngineProfileId,
         kind: ExtensionViewKind,
     ) -> EngineResult<Option<EngineTabId>> {
+        let view = json!(kind);
         let payload = json!({
-            "op": "openExtensionView", "source": source, "url": url, "profile": profile, "kind": kind
+            "op": "openExtensionView", "source": source, "url": url, "profile": profile,
+            "kind": view["kind"], "request": view["request"]
         });
         self.open_by_op(window, profile, true, payload)
     }
@@ -1152,6 +1153,34 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_offered_to_the_extensions_of_its_tab_and_an_older_engine_runs_none() {
+        let s = setup(true);
+        let key = PressedKey {
+            code: 0x39,
+            modifiers: Modifiers::CONTROL | Modifiers::SHIFT,
+            layout: 1,
+            is_repeat: false,
+        };
+        for ran in [true, false] {
+            answer(&s.host, "window.op extensionShortcut", json!(ran));
+            assert_eq!(s.engine.run_extension_shortcut(s.tab, key), Ok(ran));
+        }
+        let (verb, args, _) = last(&s.host);
+        assert_eq!(verb, "window.op");
+        assert_eq!(
+            args,
+            json!({ "op": "extensionShortcut", "tab": key_of(&s), "keyCode": 0x39,
+                "modifiers": (1 << 17) | (1 << 18), "layout": 1, "repeat": false })
+        );
+        answer(
+            &s.host,
+            "window.op extensionShortcut",
+            json!({ "error": "unsupported" }),
+        );
+        assert_eq!(s.engine.run_extension_shortcut(s.tab, key), Ok(false));
+    }
+
+    #[test]
     fn a_windows_engine_older_than_the_extension_tab_calls_answers_unsupported() {
         let s = setup(false);
         answer(&s.host, "tab.call ", json!({ "error": "unknown method" }));
@@ -1278,12 +1307,36 @@ mod tests {
     }
 
     #[test]
+    fn the_linux_engine_is_told_to_ask_before_a_quit_it_starts() {
+        let s = setup(true);
+        s.engine.ask_before_terminating().unwrap();
+        let asks = json!({ "op": "askBeforeTerminating", "enabled": true });
+        assert_eq!(*s.host.calls.lock(), [("engine.op".into(), asks, 0)]);
+
+        for (backend, v2) in [
+            (EngineBackend::Linux, false),
+            (EngineBackend::Windows, true),
+        ] {
+            let s = setup_backend(backend, v2);
+            assert!(matches!(
+                s.engine.ask_before_terminating(),
+                Err(EngineError::Unsupported(_))
+            ));
+            assert!(s.host.calls.lock().is_empty());
+        }
+
+        let s = setup(true);
+        answer(
+            &s.host,
+            "engine.op askBeforeTerminating",
+            json!({ "error": "unsupported" }),
+        );
+        assert!(s.engine.ask_before_terminating().is_err());
+    }
+
+    #[test]
     fn a_quit_answer_without_an_attempt_never_reaches_the_host() {
         let s = setup(true);
-        assert!(matches!(
-            s.engine.global(GlobalCommand::AskBeforeTerminating),
-            Err(EngineError::Unsupported(_))
-        ));
         assert!(matches!(
             s.engine.global(GlobalCommand::AnswerTerminate {
                 quit: true,
@@ -1930,6 +1983,7 @@ mod tests {
             Err(EngineError::Unsupported(_))
         ));
         assert_eq!(v1.engine.unsupported_ops(), 5);
+        answer(&v1.host, "peek.config ", json!({ "error": "unsupported" }));
         assert!(matches!(
             v1.engine.set_link_keys("alt", "shift"),
             Err(EngineError::Unsupported(_))
@@ -1984,6 +2038,22 @@ mod tests {
             .tab_command(v2.tab, TabCommand::ResolveUnresponsive { terminate: true })
             .unwrap();
         assert_eq!(v2.engine.unsupported_ops(), 5);
+        v2.engine.set_link_keys("alt", "altShift").unwrap();
+        assert_eq!(
+            last(&v2.host),
+            (
+                "peek.config".into(),
+                json!({ "peek": "alt", "split": "altShift" }),
+                0
+            )
+        );
+        assert_eq!(v2.engine.unsupported_ops(), 5);
+        answer(&v2.host, "peek.config ", json!({ "error": "unsupported" }));
+        assert!(matches!(
+            v2.engine.set_link_keys("shift", "altShift"),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert_eq!(v2.engine.unsupported_ops(), 6);
     }
 
     #[test]
@@ -2043,7 +2113,7 @@ mod tests {
                 s.tab,
                 "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/popup.html",
                 s.profile,
-                ExtensionViewKind::Popup,
+                ExtensionViewKind::Popup { request: Some(7) },
             )
             .unwrap()
             .unwrap();
@@ -2051,6 +2121,7 @@ mod tests {
         assert_eq!((verb.as_str(), native), ("window.op", WINDOW));
         assert_eq!(args["op"], "openExtensionView");
         assert_eq!(args["kind"], "popup");
+        assert_eq!(args["request"], 7);
         assert_eq!(args["source"], key_of(&s));
         let popup_key = args["key"].as_str().unwrap().to_owned();
 
@@ -2066,6 +2137,23 @@ mod tests {
         assert_eq!(last(&s.host).0, "tab.op");
         assert_eq!(last(&s.host).1["key"], popup_key);
         assert_eq!(last(&s.host).1["op"], "nativeView");
+
+        let limit = TabCommand::SetPopupMaxHeight { height: 380 };
+        answer(&s.host, "tab.op setPopupMaxHeight", json!({ "ok": true }));
+        s.engine.tab_command(popup, limit.clone()).unwrap();
+        assert_eq!(
+            last(&s.host).1,
+            json!({ "key": popup_key, "op": "setPopupMaxHeight", "height": 380 })
+        );
+        answer(
+            &s.host,
+            "tab.op setPopupMaxHeight",
+            json!({ "error": "unsupported" }),
+        );
+        assert!(matches!(
+            s.engine.tab_command(popup, limit),
+            Err(EngineError::Unsupported(_))
+        ));
 
         let sink = s.host.sink.lock().clone().unwrap();
         sink(
@@ -2169,6 +2257,17 @@ mod tests {
             (last(&s.host).0.as_str(), last(&s.host).1["op"].as_str()),
             ("profile.op", Some("clearBrowsingData"))
         );
+        for refusal in [json!({ "ok": false }), json!({}), Value::Null] {
+            answer(&s.host, "profile.op clearBrowsingData", refusal.clone());
+            let cleared = s
+                .engine
+                .clear_browsing_data(s.profile, &[BrowsingDataKind::Cache], None)
+                .block();
+            assert!(
+                matches!(cleared, Err(EngineError::BadReply(_))),
+                "{refusal}: {cleared:?}"
+            );
+        }
 
         sink(
             "tab",

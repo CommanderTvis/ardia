@@ -258,7 +258,8 @@ test("release Cargo caches scope on main, fall back to main read-only, and hash 
     if (name === "intel-build") {
       const start = steps.find((s) => s.run?.includes("start_bg engine"));
       const metal = steps.find((s) => s.id === "metal");
-      for (const s of [hashStep, rust, start, restore, metal, save]) assert.match(s.if, /steps.engine.outputs.available == 'true'/);
+      for (const s of [hashStep, rust, start, restore, metal, save, steps.find((s) => s.id === "paths")]) assert.match(s.if, /steps.engine.outputs.available == 'true'/);
+      assert.match(steps.find((s) => s.id === "gpui-cache-copy").if, /^steps\.paths\.outcome == 'success' && /, "a release without an Intel engine restores no copy");
       assert.ok(steps.indexOf(start) < steps.indexOf(rust) && steps.indexOf(rust) < steps.indexOf(restore));
       assert.match(metal.run, /metal-inputs.py cached/);
       assert.equal(jobs[name].env.METAL_PROFILE, "x86_64-apple-darwin/release");
@@ -322,9 +323,9 @@ test("failed Intel dry runs report validation without claiming publication", (t)
   assert.equal(readFileSync(summary, "utf8").trim(), "- Intel Mac validation failed. Apple Silicon validation succeeded.");
 });
 
-const repositoryShards = [1, 2, 3, 4].map((n) => `repository, vouch and stale tests (${n}/4)`);
+const repositoryShards = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `repository, vouch and stale tests (${n}/10)`);
 
-test("macOS release checks only reuse main coverage with all four repository shards and covered sync", (t) => {
+test("macOS release checks only reuse main coverage with all ten repository shards and covered sync", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "macos-coverage-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const output = join(dir, "output");

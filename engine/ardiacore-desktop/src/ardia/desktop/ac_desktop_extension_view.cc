@@ -5,6 +5,7 @@
 #include <memory>
 #include <utility>
 
+#include "ardia/desktop/ac_desktop_extension_requests.h"
 #include "base/functional/bind.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/extensions/extension_view_host.h"
@@ -20,6 +21,7 @@
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
@@ -82,6 +84,11 @@ std::unique_ptr<DesktopExtensionView> DesktopExtensionView::Open(
        !extensions::util::IsIncognitoEnabled(extension->id(), profile))) {
     return nullptr;
   }
+  if (options.popup_request != 0 &&
+      !IsExtensionPopupWaiting(options.popup_request, browser,
+                               extension->id())) {
+    return nullptr;
+  }
   std::unique_ptr<extensions::ExtensionViewHost> host =
       kind == DesktopExtensionViewKind::kPopup
           ? extensions::ExtensionViewHostFactory::CreatePopupHost(*extension,
@@ -95,6 +102,10 @@ std::unique_ptr<DesktopExtensionView> DesktopExtensionView::Open(
       std::move(host), browser, kind, std::move(resized), std::move(closed),
       std::move(options.before_widget_close)));
   view->BuildWidget(std::move(options.configure_params));
+  view->popup_request_ = options.popup_request;
+  CloseExtensionPopupIfTabMoves(
+      options.popup_request, base::BindOnce(&DesktopExtensionView::CloseSoon,
+                                            view->weak_factory_.GetWeakPtr()));
   view->host_->CreateRendererSoon();
   return view;
 }
@@ -127,6 +138,7 @@ DesktopExtensionView::DesktopExtensionView(
 DesktopExtensionView::~DesktopExtensionView() {
   weak_factory_.InvalidateWeakPtrs();
   closed_.Reset();
+  AnswerExtensionPopup(popup_request_, nullptr);
   Observe(nullptr);
   if (web_view_) {
     web_view_->SetWebContents(nullptr);
@@ -188,9 +200,35 @@ void DesktopExtensionView::ShowInactive() {
   }
 }
 
+void DesktopExtensionView::TakenByApp() {
+  taken_by_app_ = true;
+  AnswerPopupRequest();
+}
+
 void DesktopExtensionView::SetMaximumWidth(int width) {
-  const gfx::Size maximum(std::clamp(width, kPopupMinWidth, kPopupMaxWidth),
-                          kPopupMaxHeight);
+  SetMaximumSize(gfx::Size(std::clamp(width, kPopupMinWidth, kPopupMaxWidth),
+                           maximum_size_.height()));
+}
+
+bool DesktopExtensionView::SetMaximumHeight(int height) {
+  if (height <= 0 || kind_ != DesktopExtensionViewKind::kPopup) {
+    return false;
+  }
+  SetMaximumSize(
+      gfx::Size(maximum_size_.width(),
+                std::clamp(height, kPopupMinHeight, kPopupMaxHeight)));
+  return true;
+}
+
+void DesktopExtensionView::SetCornerRadii(const gfx::RoundedCornersF& radii) {
+  if (!web_view_ || radii == corner_radii_) {
+    return;
+  }
+  corner_radii_ = radii;
+  web_view_->holder()->SetNativeViewCornerRadii(radii);
+}
+
+void DesktopExtensionView::SetMaximumSize(const gfx::Size& maximum) {
   if (maximum == maximum_size_) {
     return;
   }
@@ -265,7 +303,9 @@ bool DesktopExtensionView::HandleKeyboardEvent(
   return false;
 }
 
-void DesktopExtensionView::OnLoaded() {}
+void DesktopExtensionView::OnLoaded() {
+  AnswerPopupRequest();
+}
 
 void DesktopExtensionView::RenderFrameHostChanged(
     content::RenderFrameHost* old_host,
@@ -324,6 +364,14 @@ void DesktopExtensionView::EnableAutoResize(content::RenderFrameHost* frame) {
   frame->GetView()->EnableAutoResize(kPopupMinimum, maximum_size_);
 }
 
+void DesktopExtensionView::AnswerPopupRequest() {
+  const bool drawn =
+      host_->IsRendererLive() && host_->document_element_available();
+  if (PopupRequestIsOver(host_->has_loaded_once(), drawn, taken_by_app_)) {
+    AnswerExtensionPopup(popup_request_, drawn ? host_.get() : nullptr);
+  }
+}
+
 void DesktopExtensionView::ClosedByChrome(extensions::ExtensionHost* host) {
   CloseSoon();
 }
@@ -332,6 +380,7 @@ void DesktopExtensionView::CloseSoon() {
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(&DesktopExtensionView::CloseNow,
                                 weak_factory_.GetWeakPtr()));
+  AnswerExtensionPopup(popup_request_, nullptr);
 }
 
 void DesktopExtensionView::CloseNow() {
