@@ -6,9 +6,24 @@ pub use ardia_webkit::telemetry::*;
 mod tests {
     use ardia_telemetry::{Consent, SharingSource};
     use ardia_ui::UiHost;
+    use serde_json::Value;
 
     use super::*;
     use crate::tab_lifecycle::tests::World;
+    use crate::telemetry::test_client::{Started, start_beside};
+
+    fn notifications(consent: Option<&Consent>) -> Value {
+        take_for(consent)["webkit_notifications"].clone()
+    }
+
+    fn stop_sharing(other: &World, telemetry: &Started) {
+        assert!(ardia_telemetry::consent_now().is_some(), "it shares first");
+        other.app.set_sharing(false, SharingSource::Settings, None);
+        telemetry
+            .client
+            .set_sharing(false, SharingSource::Settings, None);
+        assert!(ardia_telemetry::consent_now().is_none(), "it stopped");
+    }
 
     #[test]
     fn counts_need_consent_and_reset_when_taken() {
@@ -63,19 +78,22 @@ mod tests {
 
     #[test]
     fn nothing_another_app_does_changes_what_this_one_counts() {
-        type Act = fn(&World, Option<&Consent>);
+        type Act = fn(&World, &Started, Option<&Consent>);
         let acts: [(&str, Act); 4] = [
-            ("offers WebKit with sharing off", |other, _| {
+            ("offers WebKit with sharing off", |other, telemetry, _| {
+                stop_sharing(other, telemetry);
                 let _offering = crate::race_lab::offer_webkit();
                 other.app.reconcile_webkit(&other.app.store().snapshot());
             }),
-            ("turns sharing off", |other, _| {
-                other.app.set_sharing(false, SharingSource::Settings, None);
+            ("turns sharing off", |other, telemetry, _| {
+                stop_sharing(other, telemetry);
             }),
-            ("takes its own counts", |_, _| {
-                take_for(ardia_telemetry::consent_now().as_ref());
+            ("takes its own counts", |_, _, _| {
+                note_webkit_count("notification");
+                let own = ardia_telemetry::consent_now();
+                assert_eq!(notifications(own.as_ref()), 1);
             }),
-            ("takes these counts", |_, theirs| {
+            ("takes these counts", |_, _, theirs| {
                 assert!(take_for(theirs).is_empty());
             }),
         ];
@@ -89,14 +107,15 @@ mod tests {
             note_webkit_count("notification");
             let theirs = consent.clone();
             std::thread::spawn(move || {
-                let _telemetry = ardia_telemetry::scope::isolated();
+                let telemetry = start_beside(true);
                 let _control = crate::control_scope::ControlScope::isolated();
-                act(&World::new(1), theirs.as_ref());
+                assert_ne!(ardia_telemetry::consent_now(), theirs);
+                act(&World::new(1), &telemetry, theirs.as_ref());
             })
             .join()
             .expect("the other app ran");
             note_webkit_count("notification");
-            let counted = take_for(consent.as_ref())["webkit_notifications"].clone();
+            let counted = notifications(consent.as_ref());
             if counted != 2 {
                 changed.push(format!("another app {what}: counted {counted} of 2"));
             }
