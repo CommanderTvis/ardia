@@ -44,7 +44,7 @@ import { parseArgs } from "node:util";
 import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../lib/instance.mjs";
 import { median } from "./median.mjs";
 import { kindOf, processRows } from "./processes.mjs";
-import { onCancel, openApp, stopApps } from "./rival-stop.mjs";
+import { onCancel, openApp, runLocked, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -811,16 +811,15 @@ function plan(names) {
 
 const lockOwner = `energy-${process.pid}`;
 function takeLock() {
-  const held = lockHeld;
-  const r = spawnSync(join(repoRoot, "scripts/agent/locked"), ["perflab", "--take", lockOwner, "--ttl", "30", "--wait", "0"], { encoding: "utf8" });
-  lockHeld = r.status === 0;
-  if (held && !lockHeld) releaseLock();
-  return lockHeld;
+  const { status } = runLocked(["perflab", "--take", lockOwner, "--ttl", "30", "--wait", lockHeld ? "5" : "0"]);
+  if (status === 0) lockHeld = true;
+  else if (lockHeld) releaseLock();
+  return status === 0;
 }
 const clearLeftoverHold = () => spawn(join(repoRoot, "scripts/agent/locked"), ["perflab", "--wait", "20", "--", "true"], { stdio: "ignore" }).unref();
 function releaseLock() {
-  lockHeld = false;
-  spawnSync(join(repoRoot, "scripts/agent/locked"), ["perflab", "--release", lockOwner, "--wait", "5"], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
+  const { status } = runLocked(["perflab", "--release", lockOwner, "--wait", "5"]);
+  if (status === 0 || status === 1) lockHeld = false;
 }
 
 async function run(names) {
@@ -936,7 +935,7 @@ onCancel(() => {
       app.prefs?.restore();
     } catch {}
   } finally {
-    releaseLock();
+    if (lockHeld) releaseLock();
   }
 });
 const command = positionals[0];

@@ -94,8 +94,10 @@ test("every bench that takes perflab owns a browser before opening it and never 
       `${bench}: open a browser with await openApp(argv) from rival-stop.mjs, which a ^C doesn't cut off and which leaves the cancel able to run`);
     const opened = source.indexOf("await openApp(");
     if (opened !== -1) assert.ok(source.slice(0, opened).includes("live.add(this)"), `${bench}: call live.add(this) before await openApp(argv), or a cancel during the launch leaves the browser running`);
-    assert.doesNotMatch(source, /["'`]--take["'`](?![^\]]*["'`]--wait["'`],\s*["'`]0["'`]\])|perflab --take(?![^\n]*--wait 0\b)/,
-      `${bench}: take perflab with "--wait", "0" and sleep between tries. A take that waits inside locked holds the cancel, or outlives a killed bench`);
+    assert.doesNotMatch(source, /["'`]--take["'`](?![^\]]*["'`]--wait["'`],\s*(?:lockHeld \? "5" : )?["'`]0["'`]\])|perflab --take(?![^\n]*--wait 0\b)/,
+      `${bench}: take perflab with "--wait", "0" and sleep between tries (lockHeld ? "5" : "0" to renew a take it holds). A take that waits inside locked holds the cancel, or outlives a killed bench`);
+    assert.doesNotMatch(source, /\b(?:execFileSync|execSync|spawnSync)\([^\n]*scripts\/agent\/locked/,
+      `${bench}: call runLocked(args) from rival-stop.mjs, which ends a hung locked so a ^C can run`);
   }
 });
 
@@ -207,8 +209,10 @@ const running = (pid) => {
   return state !== "" && !state.startsWith("Z");
 };
 
-const takeOf = (parent, call = "perflab --take") => spawnSync("ps", ["-eo", "ppid=,args="], { encoding: "utf8" }).stdout
-  .split("\n").some((line) => Number(line.trim().split(/\s+/)[0]) === parent && line.includes(call));
+const callsOf = (parent, call) => spawnSync("ps", ["-eo", "pid=,ppid=,args="], { encoding: "utf8" }).stdout
+  .split("\n").filter((line) => Number(line.trim().split(/\s+/)[1]) === parent && line.includes(call)).map((line) => Number(line.trim().split(/\s+/)[0]));
+
+const takeOf = (parent, call = "perflab --take") => callsOf(parent, call).length > 0;
 
 const until = async (done, ms = 10_000) => {
   for (let i = 0; i < ms / 25; i++) {
@@ -245,7 +249,7 @@ for (const [name, signal, code] of [
     t.after(() => child.kill("SIGKILL"));
     let said = "";
     child.stderr.on("data", (data) => (said += data));
-    const exited = once(child, "exit");
+    const exited = once(child, "close");
     assert.ok(await until(() => said.includes("perflab is busy") || takeOf(child.pid)), `the bench never tried to take perflab: ${said}`);
     const sent = Date.now();
     if (signal === "SIGKILL") process.kill(-child.pid, signal);
@@ -404,12 +408,74 @@ test("a bench that can't renew its take gives it back", { timeout: 40_000 }, asy
   const { child, output, exited } = bench.start(ENERGY, ["run", "--browsers", "dia", "--app", `dia=${bench.app}`, "--rounds", "1", "--launches", "hidden,visible", "--max-load", "1000"]);
   assert.ok(await until(() => existsSync(join(bench.cwd, "open"))), output.stderr);
   const kernel = await holdKernelLock(t, join(bench.cwd, "lock"));
-  assert.ok(await until(() => takeOf(child.pid, "perflab --release")), `the bench kept a take it could not renew: ${output.stderr}`);
+  assert.ok(await until(() => takeOf(child.pid, "perflab --release"), 20_000), `the bench kept a take it could not renew: ${output.stderr}`);
   kernel.release();
   assert.ok(await until(() => output.stderr.includes("perflab is busy")), output.stderr);
   assert.equal(existsSync(holder), false, "the bench waits for perflab while it still holds it");
   child.kill("SIGTERM");
   assert.equal((await exited)[0], 143, output.stderr);
+});
+
+test("a bench keeps its take when a renewal finds the kernel lock busy for a moment", { timeout: 40_000 }, async (t) => {
+  const bench = await fakeBench(t, "rival-brief-", { open: `fs.appendFileSync("open", "x"); process.exit(1);` });
+  const opens = () => (existsSync(join(bench.cwd, "open")) ? readFileSync(join(bench.cwd, "open"), "utf8").length : 0);
+  const { child, output, exited } = bench.start(ENERGY, ["run", "--browsers", "dia", "--app", `dia=${bench.app}`, "--rounds", "1", "--launches", "hidden,visible", "--max-load", "1000"]);
+  assert.ok(await until(() => opens() === 1), output.stderr);
+  const kernel = await holdKernelLock(t, join(bench.cwd, "lock"));
+  let waiting;
+  let since;
+  assert.ok(await until(() => {
+    const [take] = callsOf(child.pid, "perflab --take");
+    if (take !== waiting) [waiting, since] = [take, Date.now()];
+    return (take && Date.now() - since > 300) || takeOf(child.pid, "perflab --release") || output.stderr.includes("perflab is busy");
+  }, 20_000), `the bench never tried to renew its take: ${output.stderr}`);
+  kernel.release();
+  assert.ok(await until(() => opens() === 2, 20_000), output.stderr);
+  assert.doesNotMatch(output.stderr, /perflab is busy/, "the bench gave perflab up over a momentary kernel lock");
+  child.kill("SIGTERM");
+  await exited;
+});
+
+test("a take the bench couldn't give back is given back when the run ends", { timeout: 90_000 }, async (t) => {
+  const bench = await fakeBench(t, "rival-kept-", {
+    open: `fs.writeFileSync("open", ""); setInterval(() => fs.existsSync("go") && process.exit(1), 20); setTimeout(() => process.exit(1), 30000);`,
+  });
+  const { child, output, exited } = bench.start(ENERGY, ["run", "--browsers", "dia", "--app", `dia=${bench.app}`, "--rounds", "1", "--launches", "hidden,visible", "--max-load", "1000",
+    "--settle", "0", "--idle", "0", "--active", "0", "--video", "0", "--deadline", "1.75"]);
+  assert.ok(await until(() => existsSync(join(bench.cwd, "open"))), output.stderr);
+  const kernel = await holdKernelLock(t, join(bench.cwd, "lock"));
+  writeFileSync(join(bench.cwd, "go"), "");
+  const releases = new Set();
+  await until(() => {
+    for (const pid of callsOf(child.pid, "perflab --release")) releases.add(pid);
+    return releases.size === 2 || child.exitCode !== null;
+  }, 45_000);
+  kernel.release();
+  assert.equal((await exited)[0], 75, output.stderr);
+  assert.equal(existsSync(join(bench.cwd, "lock", "ac-perflab.holder")), false, `the run ended and left its take behind: ${output.stderr}`);
+});
+
+test("a cancel while another command holds perflab doesn't wait for it", { timeout: 30_000 }, async (t) => {
+  const bench = await fakeBench(t, "rival-held-", { open: "process.exit(1);" });
+  await holdKernelLock(t, join(bench.cwd, "lock"));
+  const { child, output, exited } = bench.energy();
+  assert.ok(await until(() => output.stderr.includes("perflab is busy")), output.stderr);
+  const sent = Date.now();
+  child.kill("SIGTERM");
+  assert.equal((await exited)[0], 143, output.stderr);
+  assert.ok(Date.now() - sent < 3000, `the cancel took ${Date.now() - sent} ms`);
+});
+
+test("a cancel during a take that hangs ends the bench and leaves no take running", { timeout: 90_000 }, async (t) => {
+  const bench = await fakeBench(t, "rival-hung-take-", { open: "process.exit(1);", ps: hungPs });
+  const { child, output, exited } = bench.energy();
+  assert.ok(await until(() => takeOf(child.pid)), output.stderr);
+  const sent = Date.now();
+  child.kill("SIGTERM");
+  assert.equal((await exited)[0], 143, output.stderr);
+  assert.ok(Date.now() - sent < 20_000, `the cancel took ${Date.now() - sent} ms`);
+  const taking = () => spawnSync("ps", ["-eo", "args="], { encoding: "utf8" }).stdout.includes(`perflab --take energy-${child.pid} `);
+  assert.equal(await until(() => !taking(), 2000), true, "the hung take outlived the bench");
 });
 
 test("a bench waiting for perflab clears a hold whose command is gone", { timeout: 40_000 }, async (t) => {

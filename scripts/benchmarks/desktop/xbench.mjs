@@ -89,7 +89,7 @@ import { median } from "./median.mjs";
 import { kindOf, processRows } from "./processes.mjs";
 import { isGpuiApp } from "./gpui-driver.mjs";
 import { chromiumSwitches, gpuiSwitchArgs } from "./scroll-frames-arm.mjs";
-import { onCancel, openApp, stopApps } from "./rival-stop.mjs";
+import { onCancel, openApp, runLocked, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -964,17 +964,16 @@ const ESTIMATE_MS = { link: 25_000, restore: 25_000, session: opt.fast ? 120_000
 
 const lockOwner = `xbench-${process.pid}`;
 function takeLock() {
-  const held = lockHeld;
-  const r = spawnSync(join(repoRoot, "scripts/agent/locked"), ["perflab", "--take", lockOwner, "--ttl", "30", "--wait", "0"], { encoding: "utf8" });
-  lockHeld = r.status === 0;
-  if (held && !lockHeld) releaseLock();
-  return lockHeld;
+  const { status } = runLocked(["perflab", "--take", lockOwner, "--ttl", "30", "--wait", lockHeld ? "5" : "0"]);
+  if (status === 0) lockHeld = true;
+  else if (lockHeld) releaseLock();
+  return status === 0;
 }
 const clearLeftoverHold = () => spawn(join(repoRoot, "scripts/agent/locked"), ["perflab", "--wait", "20", "--", "true"], { stdio: "ignore" }).unref();
-const releaseLock = () => {
-  lockHeld = false;
-  return spawnSync(join(repoRoot, "scripts/agent/locked"), ["perflab", "--release", lockOwner, "--wait", "5"], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
-};
+function releaseLock() {
+  const { status } = runLocked(["perflab", "--release", lockOwner, "--wait", "5"]);
+  if (status === 0 || status === 1) lockHeld = false;
+}
 
 async function run(names) {
   const deadline = Date.now() + +opt.deadline * 60_000;
@@ -998,7 +997,6 @@ async function run(names) {
   log(`${items.length} items to run (${done.size} done)`);
   gate.start();
   await sleep(500);
-  let locked = false;
   try {
     for (const item of items) {
       if (Date.now() + ESTIMATE_MS[item.kind] > deadline) {
@@ -1009,7 +1007,7 @@ async function run(names) {
       let said = 0;
       for (;;) {
         if (!(waited = await gate.wait(deadline - ESTIMATE_MS[item.kind]))) break;
-        if (!(locked = takeLock())) {
+        if (!takeLock()) {
           if (Date.now() - said > 150_000) said = Date.now(), log("perflab is busy; waiting"), clearLeftoverHold();
           await sleep(3000);
           continue;
@@ -1038,18 +1036,18 @@ async function run(names) {
           record({ ...item, ok: false, at: new Date(started).toISOString(), [e instanceof Aborted ? "aborted" : "failed"]: e.message });
           log(`${item.key} ${e instanceof Aborted ? "thrown away" : "failed (retried on the next run)"}: ${e.message}`);
           if (!(e instanceof Aborted)) break;
-          if (locked) releaseLock(), (locked = false);
+          if (lockHeld) releaseLock();
         }
       }
       if (!waited) {
         log("deadline while waiting for the owner to be away; run again to resume");
         break;
       }
-      if (gate.on && !gate.away() && locked) releaseLock(), (locked = false);
+      if (gate.on && !gate.away() && lockHeld) releaseLock();
     }
   } finally {
     gate.stop();
-    if (locked) releaseLock();
+    if (lockHeld) releaseLock();
   }
   const left = plan(names).filter((i) => !new Set(readSamples().filter((s) => s.ok).map((s) => s.key)).has(i.key)).length;
   log(left ? `${left} items left` : "all items done");
@@ -1344,7 +1342,7 @@ onCancel(() => {
     } catch {}
   } finally {
     gate.stop();
-    releaseLock();
+    if (lockHeld) releaseLock();
   }
 });
 if (command === "report") {

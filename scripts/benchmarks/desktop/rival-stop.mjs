@@ -1,10 +1,20 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:os";
+import { fileURLToPath } from "node:url";
 import { isAlive } from "../../lib/pid.mjs";
 import { boundedProcessTable } from "./processes.mjs";
 
 const PS_TIMEOUT_MS = 3000;
+const LOCKED = fileURLToPath(new URL("../../agent/locked", import.meta.url));
+
+export function runLocked(args) {
+  const run = spawnSync(LOCKED, args, { encoding: "utf8", detached: true, timeout: 10_000, killSignal: "SIGKILL" });
+  if (run.error?.code === "ETIMEDOUT") try {
+    process.kill(-run.pid, "SIGKILL");
+  } catch {}
+  return run;
+}
 
 export async function openApp(args) {
   const child = spawn("open", args, { detached: true, stdio: ["ignore", "ignore", "pipe"] });
