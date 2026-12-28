@@ -98,6 +98,7 @@ fn rename_in_place(browser: &Browser, cx: &mut TestAppContext, group: &GroupId, 
 
 #[gpui::test]
 fn blank_group_from_the_sidebar_stays_visible_after_escape(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
     let browser = Browser::open(cx);
     browser.new_tab(cx, "https://a.example/");
     super::support::apply_settings(
@@ -117,7 +118,10 @@ fn blank_group_from_the_sidebar_stays_visible_after_escape(cx: &mut TestAppConte
     browser.click(cx, "menu-newGroup");
     browser.redraw(cx);
     let blank = browser.active();
+    assert!(!super::support::bar_open(&browser, cx));
+    assert!(browser.bounds(cx, "rename-input").is_some());
     browser.keys(cx, "escape");
+    assert_eq!(renaming(&browser, cx), None);
     browser.redraw(cx);
     browser.settle_rows(cx);
     let state = browser.state();
