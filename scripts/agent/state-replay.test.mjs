@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import "../lib/scratch-git.mjs";
 import { checkOf, replayTests, savedInputs, verdictOf } from "./state-replay.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
