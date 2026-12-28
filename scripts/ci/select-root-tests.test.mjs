@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { chooseShards, CONVENTIONS_OWNED_TESTS, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits, testSource } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 import { isAlive } from "../lib/pid.mjs";
@@ -487,6 +488,70 @@ test("a pull request runs the scans that list folders or search text, and leaves
   const python = "scripts/engine/fetch-ci-engine.test.mjs";
   assert.ok(!picksFor("scripts/agent/new", () => "#!/usr/bin/env node\n")(python) && !picksFor("scripts/linux/new.mjs", () => "")(python) && !picksFor("third_party/gpui/new.py")(python));
   assert.ok(picksFor("scripts/agent/new", () => "#!/usr/bin/env python3\n")(python) && picksFor("scripts/agent/new", () => null)(python));
+});
+
+test("the plan counts the tests picked by a changed file's text though its checkout leaves that file out", (t) => {
+  const box = mkdtempSync(join(tmpdir(), "checks-plan-text-"));
+  t.after(() => rmSync(box, { recursive: true, force: true }));
+  const full = join(box, "full");
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const write = (path, text) => {
+    mkdirSync(dirname(join(full, path)), { recursive: true });
+    writeFileSync(join(full, path), text);
+  };
+  mkdirSync(full);
+  git(full, "init", "-q", "-b", "base");
+  git(full, "config", "uploadpack.allowFilter", "true");
+  git(full, "config", "uploadpack.allowAnySHA1InWant", "true");
+  write("package.json", JSON.stringify({ scripts: { "test:root": 'node --test "scripts/**/*.test.mjs"' } }));
+  const [python, cargo, signedIn, sparkle] = ["engine/fetch-ci-engine", "lib/cargo-path", "agent/run", "release/sparkle-key"].map((name) => `scripts/${name}.test.mjs`);
+  for (const testFile of [python, cargo, signedIn, sparkle]) write(testFile, 'import { test } from "node:test"; for (let n = 0; n < 6; n++) test(`ok ${n}`, () => {});');
+  write("infra/docs/gone", "#!/usr/bin/env python3\n");
+  git(full, "add", ".");
+  git(full, "commit", "-qm", "base");
+  const plans = (changed, { offline = false } = {}) => {
+    git(full, "checkout", "-q", "-B", "topic", "base");
+    for (const [path, text] of Object.entries(changed)) {
+      if (text === null) rmSync(join(full, path));
+      else write(path, text);
+    }
+    git(full, "add", "-A");
+    git(full, "commit", "-qm", "change");
+    const head = git(full, "rev-parse", "HEAD");
+    git(full, "checkout", "-q", "-B", "merge", "base");
+    git(full, "merge", "-q", "--no-ff", "--no-edit", "topic");
+    const sparse = mkdtempSync(join(box, "sparse-"));
+    git(box, "clone", "-q", "--no-checkout", "--filter=blob:none", "--depth=2", "--branch=merge", pathToFileURL(full).href, sparse);
+    git(sparse, "sparse-checkout", "set", "--no-cone", "/package.json", "/scripts/**/*.test.mjs");
+    git(sparse, "checkout", "-q", "merge");
+    for (const [path, text] of Object.entries(changed)) if (text !== null) assert.ok(!existsSync(join(sparse, path)), `${path} is left out of the checkout`);
+    if (offline) git(sparse, "remote", "set-url", "origin", pathToFileURL(join(box, "nowhere")).href);
+    const event = join(box, "event");
+    writeFileSync(event, JSON.stringify({ pull_request: { head: { sha: head } } }));
+    const run = (cwd, mode, env = {}) => execFileSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), mode], {
+      cwd, encoding: "utf8", env: { PATH: process.env.PATH, EVENT_NAME: "pull_request", GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event, RUN_DOCS: "", RUN_PIN: "", ...env },
+    });
+    const plan = run(sparse, "--plan");
+    const ran = [...run(full, "--run", { SHARD: "1", SHARDS: "1" }).matchAll(/^PASS (\S+)/gm)].map(([, file]) => file);
+    const fetched = (path) => spawnSync("git", ["cat-file", "-e", git(full, "rev-parse", `merge:${path}`)], { cwd: sparse, env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } }).status === 0;
+    return { plan, planInFull: run(full, "--plan"), ran: [...new Set(ran)].sort(), fetched };
+  };
+  const planned = (count, shards) => `Planned root tests: full=false files=${count} shards=${JSON.stringify(shards)}\n`;
+  const picked = plans({
+    "scripts/windows/new.ps1": '$env:USERPROFILE\\.cargo\\bin\n',
+    "infra/docs/new": "#!/usr/bin/env python3\n",
+    "engine/new.sh": `${["gh", "auth", "status"].join(" ")}\n`,
+    "apps/docs/new.md": "text no scan reads\n",
+  });
+  assert.deepEqual(picked.ran, [signedIn, python, cargo].sort());
+  assert.deepEqual([picked.plan, picked.planInFull], [planned(3, [1, 2]), planned(3, [1, 2])]);
+  assert.ok(picked.fetched("scripts/windows/new.ps1") && !picked.fetched("apps/docs/new.md"), "only a file some scan may read is fetched");
+  const plain = plans({ "scripts/windows/new.ps1": "Get-Date\n", "infra/docs/new": "#!/bin/sh\n" });
+  assert.deepEqual([plain.plan, plain.planInFull, plain.ran], [planned(0, [1]), planned(0, [1]), []]);
+  const deleted = plans({ "infra/docs/gone": null, "infra/docs/new": "#!/bin/sh\n" });
+  assert.deepEqual([deleted.plan, deleted.planInFull, deleted.ran], [planned(1, [1]), planned(1, [1]), [python]]);
+  const offline = plans({ "scripts/windows/new.ps1": "Get-Date\n" }, { offline: true });
+  assert.deepEqual([offline.plan, offline.planInFull], [planned(3, [1]), planned(0, [1])], "a file that can't be read counts as one its scans may fail on");
 });
 
 test("the named-path contract reads literal, relative and folder paths and flags each gap", () => {

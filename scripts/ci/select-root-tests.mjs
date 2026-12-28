@@ -189,7 +189,7 @@ const SCANNED_TEXT = new Map([
   ["scripts/agent/run.test.mjs", [/^(?:scripts|infra|engine|packages|\.agents\/skills)\//, /gh auth (?:status)/]],
   ["scripts/ci/metal-toolchain.test.mjs", [/^(?:\.github|scripts)\//, /-downloadComponent (?:MetalToolchain)/]],
   ["scripts/lib/cargo-path.test.mjs", [/^(?:scripts|(?:apps|packages)\/[^/]+\/scripts)\/(?!.*\.test\.(?:[cm]?[jt]s|ps1)$)/s, /\.cargo\}?[\\/]bin|rustup(?:\.sh)?"?\s+target\s+add\b/i]],
-  ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.md$)/s, /generate_(?:keys|appcast)|sign_(?:update)/]],
+  ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.(?:md|mp4|mov|wav|mp3|m4a|png|jpe?g|webp|avif|gif|icns|ico|pdf|zip|woff2?|ttf|otf)$)/s, /generate_(?:keys|appcast)|sign_(?:update)/]],
 ]);
 const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|packages|scripts\/windows\/engine)\/|^spec\/privacy\.md$|^apps\/browser\/official-plugins\.json$/;
 const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/linux/runtime_files.py", "scripts/linux/elf_fixture.py"]);
@@ -228,9 +228,32 @@ function textOnDisk(file) {
   }
 }
 
-function runsPython(file, textOf) {
-  if (file.startsWith("third_party/") || !PYTHON_SCRIPT_PATTERN.test(file)) return false;
-  return file.endsWith(".py") || /^#!.*python/.test(textOf(file) ?? "#!python");
+const mayRunPython = (file) => !file.startsWith("third_party/") && PYTHON_SCRIPT_PATTERN.test(file);
+const runsPython = (file, textOf) => mayRunPython(file) && (file.endsWith(".py") || /^#!.*python/.test(textOf(file) ?? "#!python"));
+const pickedByText = (file) => (mayRunPython(file) && !file.endsWith(".py")) || [...SCANNED_TEXT.values()].some(([paths]) => paths.test(file));
+
+export function changedTexts(changedFiles) {
+  const git = (args, options = {}) => spawnSync("git", args, {
+    encoding: "utf8", maxBuffer: 1 << 28, ...options, env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+  });
+  const absent = new Set((changedFiles ?? []).filter((file) => pickedByText(file) && textOnDisk(file) === null));
+  if (!absent.size) return textOnDisk;
+  const tree = git(["ls-tree", "-r", "-z", "--full-tree", "HEAD"]);
+  const blobs = new Map((tree.stdout ?? "").split("\0").flatMap((entry) => {
+    const [, blob, file] = entry.match(/^\d+ blob ([0-9a-f]+)\t(.*)$/s) ?? [];
+    return absent.has(file) ? [[file, blob]] : [];
+  }));
+  const known = git(["cat-file", "--batch-check"], { input: [...blobs.values(), ""].join("\n") }).stdout ?? "";
+  const missing = [...known.matchAll(/^([0-9a-f]+) missing$/gm)].map(([, blob]) => blob);
+  if (missing.length) {
+    git(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin"], { input: `${missing.join("\n")}\n`, timeout: 45_000 });
+  }
+  return (file) => {
+    const text = textOnDisk(file);
+    if (text !== null || (tree.status === 0 && !blobs.has(file))) return text;
+    const { status, stdout } = git(["cat-file", "blob", blobs.get(file) ?? `HEAD:${file}`]);
+    return status === 0 ? stdout : undefined;
+  };
 }
 
 export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles, textOf = textOnDisk }) {
@@ -259,7 +282,11 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles, textOf 
     if (END_GROUP_SCAN_PATTERN.test(file)) selected.add("scripts/lib/end-group.test.mjs");
     if (runsPython(file, textOf)) selected.add("scripts/engine/fetch-ci-engine.test.mjs");
     for (const [testFile, paths] of SCANNED_PATHS) if (paths.test(file)) selected.add(testFile);
-    for (const [testFile, [paths, text]] of SCANNED_TEXT) if (paths.test(file) && text.test(textOf(file) ?? "")) selected.add(testFile);
+    for (const [testFile, [paths, text]] of SCANNED_TEXT) {
+      if (!paths.test(file)) continue;
+      const found = textOf(file);
+      if (found === undefined || text.test(found ?? "")) selected.add(testFile);
+    }
     if (TEST_FILE_PATTERN.test(file)) {
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
@@ -733,6 +760,7 @@ function runPlan() {
     fullCi: process.env.FULL_CI ?? "",
     allGlobs,
     changedFiles,
+    textOf: changedTexts(changedFiles),
   });
   const files = full ? null : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromGitTree, namedPathsOf: namedPathsOnDisk })?.filter((file) => !CONVENTIONS_OWNED_TESTS.has(file)) ?? null;
   const shards = chooseShards({ full, files, penalty: shardOnePenalty(process.env) });
@@ -768,6 +796,7 @@ async function runTests() {
     fullCi: process.env.FULL_CI ?? "",
     allGlobs,
     changedFiles,
+    textOf: changedTexts(changedFiles),
   });
   const selected = full ? expandFromDisk(globs) : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromDisk, namedPathsOf: namedPathsOnDisk });
   const files = selected.filter((file) => !CONVENTIONS_OWNED_TESTS.has(file));
