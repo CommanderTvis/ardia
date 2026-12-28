@@ -10,6 +10,7 @@ struct PrivateList {
     saved: SystemTime,
     profile: String,
     list: SavedList,
+    fallback: Option<u64>,
 }
 
 #[derive(Default)]
@@ -18,7 +19,18 @@ struct PrivateLists {
 }
 
 impl PrivateLists {
+    fn discard_other_profile(&mut self, tab: &TabId, profile: Option<&str>) {
+        if self
+            .lists
+            .get(tab)
+            .is_some_and(|kept| Some(kept.profile.as_str()) != profile)
+        {
+            self.lists.remove(tab);
+        }
+    }
+
     fn keep(&mut self, tab: TabId, profile: String, saved: SystemTime, list: SavedList) -> bool {
+        self.discard_other_profile(&tab, Some(&profile));
         let used: usize = self.lists.values().map(|kept| kept.list.1.len()).sum();
         if self.lists.contains_key(&tab) || list.1.len() > MOST_PRIVATE_BYTES - used {
             return false;
@@ -29,6 +41,7 @@ impl PrivateLists {
                 saved,
                 profile,
                 list,
+                fallback: None,
             },
         );
         true
@@ -45,6 +58,15 @@ impl PrivateLists {
             .get(tab)
             .is_some_and(|kept| std::ptr::eq(&*kept.list.1, state))
         {
+            self.lists.remove(tab);
+        }
+    }
+
+    fn replacement(&mut self, tab: &TabId, view: u64, url: &str) {
+        if let Some(kept) = self.lists.get_mut(tab) {
+            if kept.fallback.take() == Some(view) && text::same_page(&kept.list.0, url) {
+                return;
+            }
             self.lists.remove(tab);
         }
     }
@@ -94,6 +116,38 @@ pub(super) fn keep_as_it_closes(delegate: &PageDelegate, destination: Option<&st
     with_lists(|lists| lists.keep(tab, profile, SystemTime::now(), list))
 }
 
+pub(super) fn bind(spec: &PageSpec) {
+    with_lists(|lists| {
+        lists.discard_other_profile(&spec.tab, spec.private.then_some(&spec.profile))
+    });
+}
+
+pub(super) fn fallback(tab: &TabId, state: &[u8], view: u64) {
+    with_lists(|lists| {
+        if let Some(kept) = lists.lists.get_mut(tab)
+            && std::ptr::eq(&*kept.list.1, state)
+        {
+            kept.fallback = Some(view);
+        }
+    });
+}
+
+pub(super) fn committed(delegate: &PageDelegate, web: &WKWebView) {
+    let ivars = delegate.ivars();
+    if known_safety(delegate, |s| {
+        s.private && !s.showing_error && s.history_generation.is_some()
+    }) == Some(true)
+        && !ivars.first_load.waiting()
+        && let Some(tab) = ivars.tab.borrow().as_ref()
+        && owns_view(tab, web)
+    {
+        let url = committed_url(web);
+        if !url.is_empty() {
+            with_lists(|lists| lists.replacement(tab, ivars.generation.get(), &url));
+        }
+    }
+}
+
 pub(super) fn get(spec: &PageSpec) -> Option<SavedList> {
     with_lists(|lists| lists.get(&spec.tab, &spec.profile))
 }
@@ -120,10 +174,11 @@ mod tests {
 
     #[test]
     fn a_private_list_is_there_for_its_own_waking_tab_and_for_nobody_else_in_every_order() {
-        const STEPS: [&str; 8] = [
+        const STEPS: [&str; 9] = [
             "a sleeps",
             "a wakes",
             "gate interrupted",
+            "replacement commits",
             "a closes",
             "b sleeps",
             "window ends",
@@ -165,6 +220,10 @@ mod tests {
                             of_a = None;
                         }
                     }
+                    "replacement commits" => {
+                        lists.replacement(&a, 1, "https://replacement.test/");
+                        of_a = None;
+                    }
                     "a closes" => {
                         lists.retain_open(|tab| *tab != a);
                         of_a = None;
@@ -196,6 +255,43 @@ mod tests {
                 assert_eq!((kept(&a), kept(&b)), (of_a, of_b), "order {order}: {step}");
             }
         }
+    }
+
+    #[test]
+    fn a_fallback_load_keeps_the_list_until_a_replacement_commits() {
+        let tab = TabId::new("fallback");
+        let url = "https://same.test/";
+        let list: SavedList = (url.into(), [1].into());
+        with_lists(|lists| {
+            assert!(lists.keep(
+                tab.clone(),
+                "one@Home".into(),
+                SystemTime::UNIX_EPOCH,
+                list.clone()
+            ));
+        });
+        fallback(&tab, &list.1, 1);
+        with_lists(|lists| {
+            lists.replacement(&tab, 1, url);
+            assert_eq!(lists.get(&tab, "one@Home"), Some(list));
+            lists.replacement(&tab, 1, "https://another.test/");
+            assert!(lists.get(&tab, "one@Home").is_none());
+        });
+    }
+
+    #[test]
+    fn a_changed_profile_can_sleep_without_reusing_the_previous_profiles_list() {
+        let mut lists = PrivateLists::default();
+        let tab = TabId::new("moved");
+        let now = SystemTime::UNIX_EPOCH;
+        let first = ("https://same.test/".to_owned(), Arc::from([1]));
+        let second = ("https://same.test/".to_owned(), Arc::from([2]));
+        assert!(lists.keep(tab.clone(), "one@Home".into(), now, first.clone()));
+        assert!(!lists.keep(tab.clone(), "one@Home".into(), now, second.clone()));
+        assert!(lists.keep(tab.clone(), "two@Work".into(), now, second.clone()));
+        lists.restored(&tab, &first.1);
+        assert_eq!(lists.get(&tab, "one@Home"), None);
+        assert_eq!(lists.get(&tab, "two@Work"), Some(second));
     }
 
     #[test]

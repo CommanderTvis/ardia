@@ -1887,6 +1887,7 @@ fn provisional_started(delegate: &PageDelegate, web: &WKWebView) {
 }
 
 fn committed(delegate: &PageDelegate, web: &WKWebView) {
+    private_lists::committed(delegate, web);
     page_changed(delegate);
     let item = current_item(web);
     with_safety(delegate, |s| {
@@ -3964,8 +3965,8 @@ mod history_tests {
         );
         assert!(!folder.join("TAB").exists());
         assert!(
-            saved_lists::again(&folder.join("TAB")).is_some(),
-            "in memory"
+            saved_lists::again(&folder.join("TAB")).is_none(),
+            "terminal captures release their reservation"
         );
         assert!(history_queue().backlog().waiting.is_empty());
     }

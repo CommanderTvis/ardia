@@ -27,3 +27,13 @@ test("WebKit sleep requires retained history and a gated wake cannot consume it 
     assert.doesNotMatch(production(read(`crates/ardia-webkit/src/page_safety/${file}.rs`)), /min_by_key/, "never evict another sleeping tab");
   }
 });
+
+test("a replacement document releases private history only on a live commit (#18910)", () => {
+  const safety = production(read("crates/ardia-webkit/src/page_safety.rs"));
+  assert.match(functionBody(safety, "committed") ?? "", /private_lists::committed\(delegate, web\)/);
+  const code = production(read("crates/ardia-webkit/src/page_safety/private_lists.rs"));
+  const commit = functionBody(code, "committed") ?? "";
+  assert.match(commit, /!.*first_load\.waiting\(\)/);
+  assert.match(commit, /owns_view\(tab, web\)/);
+  assert.match(commit, /!s\.showing_error/);
+});

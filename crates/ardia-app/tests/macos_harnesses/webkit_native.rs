@@ -3683,6 +3683,17 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             page::prepare_sleep(&tab, &third),
         );
         page::close(&tab);
+        let replacement = Seen::default();
+        let replaced = page::open(private(format!("{base}/strict"), &replacement)).is_some()
+            && wait(10, titled(&replacement, "strict"));
+        page::load(&tab, &third);
+        run.check(
+            "a different page committed during private wake can sleep again",
+            replaced
+                && wait(10, || landed(&replacement, true))
+                && page::prepare_sleep(&tab, &third),
+        );
+        page::close(&tab);
         let ordinary = TabId::new("native-ordinary-sleep");
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let opened = page::open(spec(&ordinary, format!("{base}/strict"), &seen)).is_some()

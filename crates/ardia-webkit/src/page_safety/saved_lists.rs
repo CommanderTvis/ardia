@@ -50,7 +50,7 @@ struct Kept {
 pub(super) struct Unwritten(HashMap<PathBuf, Kept>);
 
 impl Unwritten {
-    fn fits(&self, file: &Path, bytes: usize) -> bool {
+    fn available(&self, file: &Path) -> usize {
         let used: usize = self
             .0
             .iter()
@@ -58,7 +58,27 @@ impl Unwritten {
             .filter_map(|(_, kept)| kept.list.as_ref())
             .map(|list| list.1.len())
             .sum();
-        bytes <= MOST_KEPT_AFTER_A_FAILURE - used
+        MOST_KEPT_AFTER_A_FAILURE - used
+    }
+
+    fn reserve(&mut self, file: &Path, bytes: usize) -> bool {
+        let Some(mut spare) = self.available(file).checked_sub(bytes) else {
+            return false;
+        };
+        for (path, kept) in &mut self.0 {
+            if path != file
+                && kept.failed
+                && !kept.reserved
+                && let Some((_, state)) = &kept.list
+            {
+                if state.len() > spare {
+                    kept.list = None;
+                } else {
+                    spare -= state.len();
+                }
+            }
+        }
+        true
     }
 
     fn keep(
@@ -71,7 +91,7 @@ impl Unwritten {
         if self.0.get(file).is_some_and(|kept| kept.ticket > ticket) {
             return false;
         }
-        let reserved = self.fits(file, list.1.len());
+        let reserved = self.reserve(file, list.1.len());
         let kept = Kept {
             ticket,
             generation,
@@ -84,7 +104,7 @@ impl Unwritten {
         reserved
     }
 
-    fn settle(&mut self, file: &Path, ticket: u64, written: bool) -> bool {
+    fn settle(&mut self, file: &Path, ticket: u64, written: bool, oversized: bool) -> bool {
         let Some(kept) = self.0.get(file).filter(|kept| kept.ticket == ticket) else {
             return false;
         };
@@ -92,23 +112,23 @@ impl Unwritten {
             self.0.remove(file);
             return false;
         }
-        let room = kept.reserved
-            || kept
-                .list
-                .as_ref()
-                .is_some_and(|list| self.fits(file, list.1.len()));
+        let bytes = kept.list.as_ref().map(|list| list.1.len());
+        let room = kept.reserved || bytes.is_some_and(|size| self.reserve(file, size));
         if let Some(kept) = self.0.get_mut(file) {
             kept.failed = true;
-            kept.reserved = room;
+            kept.reserved = room && !oversized;
             if !room {
                 kept.list = None;
             }
         }
-        !room
+        !room || oversized
     }
 
     fn again(&self, file: &Path) -> Option<HistorySave> {
-        let kept = self.0.get(file).filter(|kept| kept.failed)?;
+        let kept = self
+            .0
+            .get(file)
+            .filter(|kept| kept.failed && kept.reserved)?;
         let list = kept.list.as_ref()?;
         Some(HistorySave {
             file: file.to_path_buf(),
@@ -182,6 +202,7 @@ impl HistoryQueue {
 
 pub(super) fn write_and_settle(save: HistorySave) -> HistoryOutcome {
     let (file, ticket, generation) = (save.file.clone(), save.ticket, save.generation);
+    let fits = save.fits();
     let result = write_history(save);
     if let Err(problem) = &result {
         log::warn!("[webkit] a tab history snapshot couldn't be written: {problem}");
@@ -189,14 +210,13 @@ pub(super) fn write_and_settle(save: HistorySave) -> HistoryOutcome {
     let written = matches!(result, Ok(true));
     let (mut waits, mut lost) = (false, result.is_err());
     if let Ok(mut writes) = history_writes().lock() {
-        let dropped = writes.unwritten.settle(&file, ticket, written);
+        let oversized = !fits
+            && result
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::FileTooLarge);
+        let dropped = writes.unwritten.settle(&file, ticket, written, oversized);
         let kept = writes.unwritten.0.get(&file);
-        let oversized = result
-            .as_ref()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::FileTooLarge);
-        lost = dropped
-            || (result.is_err() && kept.is_none())
-            || (oversized && kept.is_some_and(|kept| kept.ticket == ticket));
+        lost = dropped || (result.is_err() && kept.is_none());
         waits = !lost
             && kept.is_some_and(|kept| {
                 kept.ticket == ticket && (result.is_err() || kept.generation != generation)
@@ -369,7 +389,7 @@ mod tests {
                             "order {order}"
                         );
                         (disk, memory) = (memory, None);
-                        unwritten.settle(file, retried.ticket, true);
+                        unwritten.settle(file, retried.ticket, true, false);
                     }
                     _ => {
                         let Some(((saved, at_save), from)) = queued.pop_front() else {
@@ -380,7 +400,7 @@ mod tests {
                             disk = Some((saved, at_save));
                             memory = memory.filter(|(newest, _)| *newest != saved);
                         }
-                        unwritten.settle(file, saved, written);
+                        unwritten.settle(file, saved, written, false);
                     }
                 }
                 let woken = unwritten.list(file, generation);
@@ -395,11 +415,40 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_capture_releases_its_reservation_but_shadows_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pHUGE");
+        std::fs::create_dir(&folder).unwrap();
+        let tab = TabId::new("huge");
+        let file = folder.join(text::hex_upper(tab.as_str()));
+        let older = br#"{"version":1,"url":"https://1.example/","state":"AQEB"}"#;
+        write_dated(&file, older, at(1)).unwrap();
+        let mut local = Unwritten::default();
+        let newest = (list(1).0, [2; 3].into());
+        local.keep(&file, (2, 0), at(2), newest.clone());
+        assert!(local.settle(&file, 2, false, true));
+        assert!(!local.0[&file].reserved);
+        assert_eq!(local.list(&file, 0), Some(newest));
+        assert!(local.again(&file).is_none());
+        assert!(local.reserve(Path::new("/other/profile/tab"), MOST_KEPT_AFTER_A_FAILURE));
+        let kept = local.0.remove(&file).unwrap();
+        assert!(kept.list.is_none());
+        history_writes()
+            .lock()
+            .unwrap()
+            .unwritten
+            .0
+            .insert(file.clone(), kept);
+        assert_eq!(saved_history(&folder, &tab), None);
+        history_writes().lock().unwrap().unwritten.0.remove(&file);
+    }
+
+    #[test]
     fn a_written_list_leaves_memory_and_failed_ones_are_bounded() {
         let mut unwritten = Unwritten::default();
         let file = |name: u64| PathBuf::from(format!("/tabs/p1/{name}"));
         unwritten.keep(&file(0), (1, 0), at(0), list(1));
-        unwritten.settle(&file(0), 1, true);
+        unwritten.settle(&file(0), 1, true, false);
         assert!(unwritten.0.is_empty());
         let big = MOST_KEPT_AFTER_A_FAILURE / 2;
         let bytes: Arc<[u8]> = vec![0; big].into();
@@ -408,7 +457,7 @@ mod tests {
             unwritten.keep(&file(name), (name, 0), at(0), state)
         });
         assert_eq!(reserved, [true, true, false]);
-        let dropped = [3, 1, 2].map(|name| unwritten.settle(&file(name), name, false));
+        let dropped = [3, 1, 2].map(|name| unwritten.settle(&file(name), name, false, false));
         assert_eq!(dropped, [true, false, false]);
         let kept = |name| unwritten.list(&file(name), 0).is_some();
         assert_eq!([kept(1), kept(2), kept(3)], [true, true, false]);
@@ -429,7 +478,7 @@ mod tests {
         let latest = (list(1).0, [2; 3].into());
         unwritten(&|lists| {
             lists.keep(&file, (2, 0), at(2), latest.clone());
-            lists.settle(&file, 2, false);
+            lists.settle(&file, 2, false, false);
         });
         assert_eq!(saved_history(&folder, &tab), Some(latest));
         unwritten(&|lists| {
@@ -439,7 +488,7 @@ mod tests {
                 at(3),
                 (list(1).0, vec![0; MOST_KEPT_AFTER_A_FAILURE + 1].into())
             ));
-            assert!(lists.settle(&file, 3, false));
+            assert!(lists.settle(&file, 3, false, false));
         });
         assert_eq!(saved_history(&folder, &tab), None);
         unwritten(&|lists| drop(lists.0.remove(&file)));
