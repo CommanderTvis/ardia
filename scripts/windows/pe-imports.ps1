@@ -319,6 +319,20 @@ function Get-PeFiles([string]$Root) {
   }
 }
 
+$script:OptionalWindowsParts = @(
+  "cldapi.dll", "dxcore.dll", "icu.dll", "icuin.dll", "icuuc.dll", "mf.dll", "mfplat.dll", "mfreadwrite.dll"
+)
+
+function Find-OptionalImports([object[]]$Files) {
+  foreach ($file in $Files) {
+    foreach ($name in $file.Image.Imports) {
+      if ($script:OptionalWindowsParts -notcontains $name.ToLowerInvariant()) { continue }
+      if (Test-Path -LiteralPath (Join-Path $file.Folder $name) -PathType Leaf) { continue }
+      [pscustomobject]@{ Name = $name.ToLowerInvariant(); By = $file.Relative }
+    }
+  }
+}
+
 function Find-UnmetDependencies([string]$Root, [string[]]$System, [object[]]$Files = $null) {
   $root = (Resolve-Path -LiteralPath $Root).Path
   $badSystem = @($System | Where-Object { (Test-VcRuntimeName $_) -or (Test-ApiSetName $_) })
