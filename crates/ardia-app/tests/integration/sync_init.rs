@@ -30,26 +30,10 @@ pub(super) fn wait_for_the_cold_start_to_read(app: &AppCoordinator, held: &HeldF
     held.wait_for_readers(1);
 }
 
-fn without_waiting<T: Send + 'static>(
-    held: &str,
-    pumping: impl FnOnce() -> T + Send + 'static,
-) -> T {
-    let (tell, done) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tell.send(pumping());
-    });
-    match done.recv_timeout(GIVE_UP) {
-        Ok(value) => value,
-        Err(problem) => panic!("the pump didn't finish while {held} was held: {problem}"),
-    }
-}
-
-fn cold_start_without_waiting(dir: &Path, held: &HeldFile, name: &str) -> Arc<AppCoordinator> {
-    let data = dir.to_path_buf();
-    let app = without_waiting(name, move || coordinator(&data));
+fn cold_start_pumped_while_held(dir: &Path, held: &HeldFile) -> Arc<AppCoordinator> {
+    let app = coordinator(dir);
     wait_for_the_cold_start_to_read(&app, held);
-    let pumped = Arc::clone(&app);
-    without_waiting(name, move || refresh_and_pump(&pumped));
+    refresh_and_pump(&app);
     app
 }
 
@@ -85,7 +69,7 @@ pub(super) fn coordinator(dir: &Path) -> Arc<AppCoordinator> {
 fn a_cold_sync_start_never_reads_the_sync_document_on_the_pumping_thread() {
     let dir = tempfile::tempdir().unwrap();
     let doc = held_sync_doc(dir.path());
-    let app = cold_start_without_waiting(dir.path(), &doc, "the sync document");
+    let app = cold_start_pumped_while_held(dir.path(), &doc);
     doc.wait_for_readers(2);
     assert!(ui_bridge::running(&app).is_none());
     doc.let_go();
@@ -301,7 +285,7 @@ fn saved_doc(dir: &Path) -> Option<serde_json::Value> {
 fn an_enabled_cold_start_unlocks_and_loads_off_the_pumping_thread() {
     let dir = tempfile::tempdir().unwrap();
     let key = enabled_with_held_key(dir.path());
-    let app = cold_start_without_waiting(dir.path(), &key, "the sync key");
+    let app = cold_start_pumped_while_held(dir.path(), &key);
     assert!(ui_bridge::running(&app).is_none());
     key.let_go();
     pump_until(&app, |app| ui_bridge::running(app).is_some());

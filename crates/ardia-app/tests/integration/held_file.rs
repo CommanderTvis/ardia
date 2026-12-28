@@ -3,7 +3,9 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
 
@@ -14,6 +16,7 @@ struct Reads {
     waiting: Vec<File>,
     begun: usize,
     let_go: bool,
+    gave_up: bool,
 }
 
 struct Gate {
@@ -21,7 +24,7 @@ struct Gate {
     fifos: tempfile::TempDir,
     bytes: Vec<u8>,
     reads: Mutex<Reads>,
-    begun: Condvar,
+    changed: Condvar,
 }
 
 impl Gate {
@@ -52,39 +55,63 @@ impl Gate {
             self.hold_next(turn + 1);
             reads.waiting.push(reader);
             reads.begun += 1;
-            self.begun.notify_all();
+            self.changed.notify_all();
+        }
+    }
+
+    fn give_up_after(&self, limit: Duration) {
+        let mut reads = self.reads.lock();
+        self.changed
+            .wait_while_for(&mut reads, |reads| !reads.let_go, limit);
+        if !reads.let_go {
+            reads.gave_up = true;
+            let _ = self.serve(&mut reads);
         }
     }
 
     fn let_go(&self) -> std::io::Result<()> {
         let mut reads = self.reads.lock();
-        if std::mem::replace(&mut reads.let_go, true) {
+        if reads.let_go {
             return Ok(());
         }
-        let ready = self.link.with_extension("ready");
-        let later =
-            std::fs::write(&ready, &self.bytes).and_then(|()| std::fs::rename(&ready, &self.link));
+        self.serve(&mut reads)
+    }
+
+    fn serve(&self, reads: &mut Reads) -> std::io::Result<()> {
+        reads.let_go = true;
+        self.changed.notify_all();
+        let later = self.put_plain_file(&self.link);
         reads
             .waiting
             .drain(..)
             .map(|mut reader| reader.write_all(&self.bytes))
             .fold(later, Result::and)
     }
+
+    fn put_plain_file(&self, at: &Path) -> std::io::Result<()> {
+        let ready = at.with_extension("ready");
+        std::fs::write(&ready, &self.bytes)?;
+        std::fs::rename(&ready, at)
+    }
 }
 
 pub(super) struct HeldFile {
     gate: Arc<Gate>,
-    opener: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl HeldFile {
     pub(super) fn new(dir: &Path, name: &str, bytes: impl Into<Vec<u8>>) -> Self {
+        Self::giving_up_after(GIVE_UP, dir, name, bytes)
+    }
+
+    fn giving_up_after(limit: Duration, dir: &Path, name: &str, bytes: impl Into<Vec<u8>>) -> Self {
         let gate = Arc::new(Gate {
             link: dir.join(format!(".held-{name}")),
             fifos: tempfile::tempdir().expect("the held reads' own folder"),
             bytes: bytes.into(),
             reads: Mutex::default(),
-            begun: Condvar::new(),
+            changed: Condvar::new(),
         });
         gate.hold_next(0);
         symlink(&gate.link, dir.join(name)).expect("the file points at its gate");
@@ -92,17 +119,23 @@ impl HeldFile {
             let gate = Arc::clone(&gate);
             move || gate.admit_readers()
         });
+        let stuck = std::thread::spawn({
+            let gate = Arc::clone(&gate);
+            move || gate.give_up_after(limit)
+        });
         Self {
             gate,
-            opener: Some(opener),
+            threads: vec![opener, stuck],
         }
     }
 
     pub(super) fn wait_for_readers(&self, count: usize) {
         let mut reads = self.gate.reads.lock();
-        self.gate
-            .begun
-            .wait_while_for(&mut reads, |reads| reads.begun < count, GIVE_UP);
+        self.gate.changed.wait_while_for(
+            &mut reads,
+            |reads| reads.begun < count && !reads.let_go,
+            GIVE_UP,
+        );
         assert!(
             reads.begun >= count,
             "{} of {count} reads of {} began",
@@ -112,20 +145,29 @@ impl HeldFile {
     }
 
     pub(super) fn let_go(&self) {
+        self.wait_for_readers(1);
         self.gate.let_go().expect("the held reads get the file");
+        assert!(
+            !self.gate.reads.lock().gave_up,
+            "the test was stuck until {} was let go for it: something it ran waited on the file",
+            self.gate.link.display()
+        );
     }
 
     fn close(&mut self) -> bool {
         let _ = self.gate.let_go();
-        let Some(opener) = self.opener.take() else {
+        let threads = std::mem::take(&mut self.threads);
+        if threads.is_empty() {
             return true;
-        };
+        }
         let last = self.gate.reads.lock().begun;
         let read_end = File::options()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(self.gate.fifo(last));
-        read_end.is_ok() && opener.join().is_ok()
+        let replaced =
+            (0..=last).all(|turn| self.gate.put_plain_file(&self.gate.fifo(turn)).is_ok());
+        read_end.is_ok() && replaced && threads.into_iter().all(|thread| thread.join().is_ok())
     }
 }
 
@@ -138,8 +180,16 @@ impl Drop for HeldFile {
 const TEXT: &[u8] =
     br#"{"v":1,"enabled":false,"deviceId":"a device id longer than one small read"}"#;
 
-fn read_in_background(path: PathBuf) -> JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || std::fs::read(path).expect("the held file"))
+fn read_in_background(path: PathBuf) -> Receiver<Vec<u8>> {
+    let (tell, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(std::fs::read(path).expect("the held file"));
+    });
+    read
+}
+
+fn assert_whole(read: &Receiver<Vec<u8>>) {
+    assert_eq!(read.recv_timeout(GIVE_UP).expect("the read ends"), TEXT);
 }
 
 #[test]
@@ -147,19 +197,17 @@ fn a_held_file_gives_every_waiting_reader_all_of_it_and_later_reads_never_wait()
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sync.json");
     let held = HeldFile::new(dir.path(), "sync.json", TEXT);
-    let readers: Vec<_> = (1..=3)
+    let reads: Vec<_> = (1..=3)
         .map(|count| {
-            let reader = read_in_background(path.clone());
+            let read = read_in_background(path.clone());
             held.wait_for_readers(count);
-            reader
+            read
         })
         .collect();
-    assert!(readers.iter().all(|reader| !reader.is_finished()));
+    assert!(reads.iter().all(|read| read.try_recv().is_err()));
     held.let_go();
-    for reader in readers {
-        assert_eq!(reader.join().unwrap(), TEXT);
-    }
-    assert_eq!(std::fs::read(&path).unwrap(), TEXT);
+    reads.iter().for_each(assert_whole);
+    assert_whole(&read_in_background(path));
 }
 
 #[test]
@@ -167,25 +215,49 @@ fn a_reader_that_found_the_gate_just_before_it_let_go_still_gets_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let held = HeldFile::new(dir.path(), "sync.json", TEXT);
     let found = held.gate.fifo(0);
+    held.gate.let_go().unwrap();
+    assert_whole(&read_in_background(found));
+}
+
+#[test]
+fn a_reader_delayed_until_the_hold_has_closed_still_gets_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut held = HeldFile::new(dir.path(), "sync.json", TEXT);
+    let first = read_in_background(dir.path().join("sync.json"));
+    held.wait_for_readers(1);
+    let found = [held.gate.fifo(0), held.gate.fifo(1)];
     held.let_go();
-    assert_eq!(read_in_background(found).join().unwrap(), TEXT);
+    assert_whole(&first);
+    assert!(held.close());
+    for delayed in found {
+        assert_whole(&read_in_background(delayed));
+    }
 }
 
 #[test]
 fn a_dropped_held_file_frees_its_waiting_reader() {
     let dir = tempfile::tempdir().unwrap();
     let held = HeldFile::new(dir.path(), "sync.json", TEXT);
-    let reader = read_in_background(dir.path().join("sync.json"));
+    let read = read_in_background(dir.path().join("sync.json"));
     held.wait_for_readers(1);
     drop(held);
-    assert_eq!(reader.join().unwrap(), TEXT);
+    assert_whole(&read);
 }
 
 #[test]
-fn a_held_file_nobody_reads_ends_its_thread_even_after_the_data_folder_is_gone() {
+fn a_held_file_nobody_reads_ends_its_threads_even_after_the_data_folder_is_gone() {
     let dir = tempfile::tempdir().unwrap();
     let mut held = HeldFile::new(dir.path(), "sync.json", TEXT);
     drop(dir);
-    assert!(held.close(), "the thread waiting for a reader ends");
-    assert!(held.opener.is_none());
+    assert!(held.close(), "the threads waiting for a reader end");
+    assert!(held.threads.is_empty());
+}
+
+#[test]
+fn a_test_stuck_on_its_own_held_file_is_freed_and_then_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = HeldFile::giving_up_after(Duration::ZERO, dir.path(), "sync.json", TEXT);
+    assert_whole(&read_in_background(dir.path().join("sync.json")));
+    let let_go = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| held.let_go()));
+    assert!(let_go.is_err(), "a hold that gave up can't pass as held");
 }

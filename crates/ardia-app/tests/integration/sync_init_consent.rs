@@ -32,6 +32,7 @@ fn a_cold_sync_start_begun_with_sharing_off_counts_nothing_after_sharing_turns_o
     wait_for_the_cold_start_to_read(&app, &doc);
     app.sync_command(ardia_ui::host::SyncCommand::Refresh);
     app.pump();
+    doc.wait_for_readers(2);
     client.set_sharing(true, ardia_telemetry::SharingSource::Settings, None);
     let on = ardia_telemetry::consent_now();
     assert!(on.is_some());
