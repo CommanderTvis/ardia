@@ -1,0 +1,5 @@
+id: synced-deletion-forgets-redirects
+valid:
+  - "fn f() { forget_deleted_pages(&mut next, profile, &plan.forget, syncs); }"
+invalid:
+  - "fn f() { forget_removed_pages(&mut next, profile, Removed::Pages(&plan.forget), syncs); }"

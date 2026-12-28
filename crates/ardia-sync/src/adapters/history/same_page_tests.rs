@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ardia_state::history::{History, HistoryEntry};
+use ardia_state::omnibox::typed_redirects::RedirectVisit;
 use ardia_state::sync::ProfileLink;
 use ardia_state::sync_engine::scope::{
     Adapter, ScopeOptions, ScopeState, SyncScopeArgs, sync_scope,
@@ -390,6 +391,27 @@ fn the_oldest_of_three_addresses_is_listed_in_whatever_order_they_arrive() {
 
 type Engine = Arc<fake::FakeEngine>;
 
+const REDIRECTS: [(&str, &str); 4] = [
+    ("https://to-slash.example/", PAGES[1]),
+    ("https://to-plain.example/", PAGES[0]),
+    (PAGES[1], "https://landed.example/"),
+    ("https://other.example/", "https://unrelated.example/"),
+];
+
+fn redirects(device: &Device) -> BTreeSet<String> {
+    let state = device.cx.host.state();
+    let shown = state.suggestion_redirects(&ProfileId::default_profile());
+    shown.iter().map(|row| row.url.clone()).collect()
+}
+
+fn all_redirects() -> BTreeSet<String> {
+    REDIRECTS.map(|(url, _)| url.to_owned()).into()
+}
+
+fn unrelated_redirects() -> BTreeSet<String> {
+    BTreeSet::from([REDIRECTS[3].0.to_owned()])
+}
+
 fn with_a_closed_tab(entries: Vec<HistoryEntry>) -> (Device, Engine) {
     let mut device = Device::new("AAAA", Version::Now, Vec::new());
     let profile = ProfileId::default_profile();
@@ -401,6 +423,18 @@ fn with_a_closed_tab(entries: Vec<HistoryEntry>) -> (Device, Engine) {
         "id": "c", "closedAt": START, "tab": { "url": PAGES[1], "profileId": "default" }
     });
     Arc::make_mut(&mut state.closed).tabs = vec![serde_json::from_value(closed).unwrap()].into();
+    let engine_profile = state.engine_profile(&profile);
+    for (url, target_url) in REDIRECTS {
+        let visit = RedirectVisit {
+            url,
+            target_url,
+            title: "",
+            favicon: None,
+            at: START,
+            counts_visit: true,
+        };
+        assert!(Arc::make_mut(&mut state.typed_redirects).upsert(&engine_profile, visit));
+    }
     let (cx, engine) = fake::context(state, "AAAA");
     let link = ProfileLink {
         sync_id: "default".into(),
@@ -434,7 +468,7 @@ fn deleted_in(engine: &Engine) -> BTreeSet<String> {
 }
 
 #[test]
-fn only_a_page_that_a_person_deleted_leaves_the_closed_tabs() {
+fn only_a_page_that_a_person_deleted_leaves_the_closed_tabs_and_typed_redirects() {
     let later = START + 2 * STEP;
     let moved = visits_of(PAGES[0], &[START, later]);
     let revisited = visits_of(PAGES[0], &[later]);
@@ -473,9 +507,55 @@ fn only_a_page_that_a_person_deleted_leaves_the_closed_tabs() {
         device.sync(&transport, at + STEP);
         let state = device.cx.host.state();
         assert_eq!(state.closed.tabs.len(), closed, "{what}");
+        let left = [unrelated_redirects(), all_redirects()];
+        assert_eq!(redirects(&device), left[closed], "{what}");
         assert!(device.visits().is_some(), "{what}");
         assert!(deleted_in(&engine).is_empty(), "{what}");
     }
+}
+
+#[test]
+fn typed_redirects_go_exactly_when_the_closed_tab_goes_in_every_order() {
+    let (mut kept, mut gone) = (0, 0);
+    for order in (1..=4).flat_map(orders) {
+        let transport = MemoryTransport::default();
+        let (listening, _engine) = with_a_closed_tab(vec![docs_at(START)]);
+        let acting = Device::new(DEVICES[1], Version::Now, vec![docs_at(START)]);
+        let mut devices = [listening, acting];
+        let mut now = START;
+        let mut sync = |devices: &mut [Device; 2], device: usize, now: &mut i64| {
+            *now += STEP;
+            devices[device].sync(&transport, *now);
+            let tabs = devices[0].cx.host.state().closed.tabs.len();
+            let left = [unrelated_redirects(), all_redirects()];
+            assert_eq!(redirects(&devices[0]), left[tabs], "{order:?}");
+            tabs
+        };
+        for device in [0, 1, 0, 1] {
+            sync(&mut devices, device, &mut now);
+        }
+        for act in &order {
+            now += STEP;
+            match *act {
+                Act::Visit(device, page) => {
+                    devices[device]
+                        .edit(|history| history.record_visit(PAGES[page], "Docs", None, now));
+                }
+                Act::Delete(device) => devices[device].edit(|history| {
+                    history.remove(PAGES[0]);
+                }),
+                Act::Sync(device) => {
+                    sync(&mut devices, device, &mut now);
+                }
+            }
+        }
+        sync(&mut devices, 1, &mut now);
+        match sync(&mut devices, 0, &mut now) {
+            0 => gone += 1,
+            _ => kept += 1,
+        }
+    }
+    assert!(kept > 100 && gone > 100, "{kept} kept, {gone} gone");
 }
 
 #[test]
@@ -498,6 +578,7 @@ fn a_deleted_page_leaves_the_engine_at_every_address_even_without_the_old_record
         device.sync(&transport, at + STEP);
         assert!(device.visits().is_none());
         assert!(device.cx.host.state().closed.tabs.is_empty());
+        assert_eq!(redirects(&device), unrelated_redirects());
         assert_eq!(deleted_in(&engine), PAGES.map(str::to_owned).into());
     }
 }
