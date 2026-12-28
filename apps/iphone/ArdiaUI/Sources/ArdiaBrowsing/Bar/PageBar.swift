@@ -331,10 +331,12 @@ struct PageBar: View {
   private func addressLabel<Host: View>(siteIcon: CGFloat, @ViewBuilder host: () -> Host) -> some View {
     HStack(spacing: 0) {
       if incognito {
-        IncognitoEyes(isOn: true, size: IncognitoEyes.Size.inline)
+        Image(symbol: ArdiaSymbol.eyes)
+          .font(.system(size: BarGlyph.incognito, weight: .medium))
           .foregroundStyle(.primary)
           .frame(width: 20, height: 20)
           .padding(.trailing, BarLabel.spacing)
+          .accessibilityHidden(true)
       }
       leadingMark(size: FaviconSize.bar, lockSize: 14.72, siteIcon: siteIcon)
       host()
@@ -461,6 +463,7 @@ private enum BarGlyph {
   static let search: CGFloat = 17 * pointPerSide
   static let menu: CGFloat = 23.3 * pointPerSide
   static let addressEnds = SearchAnchorEnds(leading: "magnifyingglass", leadingSize: search, trailing: "ellipsis", trailingSize: menu)
+  static let incognito: CGFloat = 15
   static let deckGhost: CGFloat = 18
   static let deckSearch: CGFloat = 14
 }
