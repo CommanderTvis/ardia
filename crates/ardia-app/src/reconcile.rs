@@ -2851,6 +2851,26 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn has_only_its_first_load(&self, state: &BrowserState, source: &TabId) -> bool {
+        let Some(listed) = state.tab(source.as_str()) else {
+            return false;
+        };
+        let holder = ardia_state::pin_share::holder_of_page(Some(&**listed)).unwrap_or(source);
+        let live = ardia_state::pin_share::live_page_of(state, holder);
+        let asked_for = listed.page.navigation().unwrap_or(&listed.url);
+        !ardia_state::tabs::is_blank_address(asked_for)
+            && self
+                .engine()
+                .zip(self.engine_tab(&live))
+                .and_then(|(engine, page)| engine.tab_info(page).ok())
+                .is_some_and(|info| {
+                    (info.committed_initial
+                        || ardia_state::tabs::is_blank_address(&info.committed_url))
+                        && !info.can_go_back
+                        && !info.can_go_forward
+                })
+    }
+
     pub(crate) fn duplicate_in_engine(&self, source: &TabId, copy: &TabId) {
         let state = self.store().snapshot();
         let Some(listed) = state.tab(copy.as_str()) else {
@@ -2872,6 +2892,9 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
+        if self.has_only_its_first_load(&state, source) {
+            return;
+        }
         let live = ardia_state::pin_share::live_page_of(&state, source);
         let (Some(source_tab), Some(engine_window), Some(profile)) = (
             self.engine_tab(&live),
