@@ -9,7 +9,7 @@ use crate::coordinator::AppCoordinator;
 
 const FIRST_PAINT_LIMIT: Duration = SWITCH_HOLD_TIMEOUT.saturating_mul(2);
 
-const PAGE_PAINTED_SCRIPT: &str = r#"if (performance.getEntriesByName("first-contentful-paint").length > 0) return post("result", "true"); if (location.href === "about:blank" || (/^(https?|file):$/.test(location.protocol) && document.readyState !== "complete")) return post("result", "false"); requestAnimationFrame(() => requestAnimationFrame(() => post("result", "true")));"#;
+const PAGE_PAINTED_SCRIPT: &str = r#"if (performance.getEntriesByName("first-contentful-paint").length > 0) return post("result", "true"); if (/^(text\/html|application\/xhtml\+xml)$/.test(document.contentType) || document.readyState !== "complete") return post("result", "false"); requestAnimationFrame(() => requestAnimationFrame(() => post("result", "true")));"#;
 
 pub(crate) struct FirstPaintWait {
     since: Instant,
