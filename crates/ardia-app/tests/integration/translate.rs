@@ -1,9 +1,10 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use ardia_app::translate::native::{Answer, Blocks, LanguageStatus, Translator};
+use ardia_app::translate::native::{Answer, Answered, LanguageStatus, Problem, Translator};
 use ardia_app::translate::page::{OTHER_FRAME, PageOp, args_of, op_of};
+use ardia_app::translate::{LANGUAGE_CHECK_GAP, LANGUAGE_CHECKS};
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::mock::MockCall;
 use ardia_engine::{BrowserEngine, ContextMenuTarget, EngineEvent, MockBrowserEngine};
@@ -23,6 +24,9 @@ struct Model {
     cancelled: Mutex<Vec<String>>,
     broken: bool,
     slow: bool,
+    downloading: AtomicBool,
+    prepared: AtomicU64,
+    problem: Mutex<Option<Problem>>,
 }
 
 struct FakeTranslator(Arc<Model>);
@@ -55,7 +59,14 @@ impl Translator for FakeTranslator {
     }
 
     fn status(&self, _source: &str, _target: &str) -> Answer<LanguageStatus> {
-        Box::pin(async { Ok(LanguageStatus::Installed) })
+        let model = Arc::clone(&self.0);
+        Box::pin(async move {
+            Ok(if model.downloading.load(Ordering::SeqCst) {
+                LanguageStatus::Supported
+            } else {
+                LanguageStatus::Installed
+            })
+        })
     }
 
     fn supported_languages(&self) -> Answer<Vec<String>> {
@@ -63,7 +74,13 @@ impl Translator for FakeTranslator {
     }
 
     fn prepare(&self, _source: &str, _target: &str) -> Answer<()> {
+        self.0.prepared.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
+    }
+
+    fn ready(&self, _source: &str, _target: &str) -> Answer<bool> {
+        let ready = !self.0.downloading.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(ready) })
     }
 
     fn translate_blocks(
@@ -72,7 +89,8 @@ impl Translator for FakeTranslator {
         target: &str,
         blocks: Vec<Vec<String>>,
         _owner: &str,
-    ) -> Answer<Blocks> {
+    ) -> Answer<Answered> {
+        let problem = self.0.problem.lock().clone();
         let broken = self.0.broken;
         let slow = self.0.slow;
         let target = target.to_owned();
@@ -85,7 +103,13 @@ impl Translator for FakeTranslator {
             if broken {
                 return Err("model down".to_owned());
             }
-            Ok(blocks
+            if problem.is_some() {
+                return Ok(Answered {
+                    blocks: vec![None; blocks.len()],
+                    problem,
+                });
+            }
+            let blocks = blocks
                 .into_iter()
                 .map(|pieces| {
                     Some(
@@ -95,7 +119,11 @@ impl Translator for FakeTranslator {
                             .collect(),
                     )
                 })
-                .collect())
+                .collect();
+            Ok(Answered {
+                blocks,
+                problem: None,
+            })
         })
     }
 
@@ -469,6 +497,145 @@ fn a_dead_model_reverts_and_says_why() {
             .iter()
             .any(|t| t == "Translation error (model down)")
     );
+}
+
+const STARTS_LATER: &str = "Translating to English…\nStarts once the languages have downloaded";
+
+struct Waiting<'a> {
+    h: &'a Harness,
+    tab: TabId,
+}
+
+impl Waiting<'_> {
+    fn ask(&self) {
+        let answer = HostCommand::SiteAnswer(self.tab.clone(), SiteAnswer::Translate);
+        self.h.app.send(answer);
+        self.h.pump();
+    }
+
+    fn untouched(&self, why: &str) {
+        assert!(!self.h.app.translate_view(&self.tab).translated, "{why}");
+        assert!(self.h.page.lock().applied.is_empty(), "{why}");
+        assert!(self.h.model.opened.lock().is_empty(), "{why}");
+    }
+}
+
+fn waiting_for_languages(h: &Harness) -> Waiting<'_> {
+    h.model.downloading.store(true, Ordering::SeqCst);
+    let tab = h.open("https://lemonde.fr/");
+    h.loaded(&tab);
+    let waiting = Waiting { h, tab };
+    waiting.ask();
+    assert_eq!(h.toasts(), vec![STARTS_LATER.to_owned()]);
+    waiting.untouched("nothing starts before the languages are there");
+    waiting
+}
+
+const GAP: u64 = LANGUAGE_CHECK_GAP.as_millis() as u64;
+
+#[test]
+fn a_page_translates_by_itself_once_its_languages_have_downloaded() {
+    let h = Harness::new(false);
+    let pass = h.hold_clock();
+    let waiting = waiting_for_languages(&h);
+    for _ in 1..LANGUAGE_CHECKS {
+        pass(GAP);
+    }
+    waiting.untouched("still downloading");
+    h.model.downloading.store(false, Ordering::SeqCst);
+    pass(GAP);
+    assert!(h.app.translate_view(&waiting.tab).translated);
+    assert_eq!(h.toasts().last().unwrap(), "Translated to English");
+    assert_eq!(
+        h.page.lock().applied[0],
+        (2, Some("[en]Bonjour".to_owned()))
+    );
+    assert_eq!(h.model.prepared.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn asking_again_during_the_wait_asks_the_mac_again_and_translates_once() {
+    let h = Harness::new(false);
+    let pass = h.hold_clock();
+    let waiting = waiting_for_languages(&h);
+    pass(GAP / 2);
+    waiting.ask();
+    assert_eq!(
+        h.model.prepared.load(Ordering::SeqCst),
+        2,
+        "nobody may have pressed Download the first time, so the Mac gets to ask"
+    );
+    h.model.downloading.store(false, Ordering::SeqCst);
+    pass(GAP / 2);
+    waiting.untouched("the first wait is over");
+    pass(GAP);
+    pass(GAP);
+    assert_eq!(h.model.opened.lock().len(), 1);
+    assert!(h.app.translate_view(&waiting.tab).translated);
+}
+
+#[test]
+fn a_wait_for_languages_ends_with_its_page_its_tab_its_site_or_its_time() {
+    for ending in ["another page", "closed", "never translate", "too long"] {
+        let h = Harness::new(false);
+        let pass = h.hold_clock();
+        let waiting = waiting_for_languages(&h);
+        let tab = &waiting.tab;
+        match ending {
+            "another page" => h.moved_to(tab, "https://lemonde.fr/autre"),
+            "closed" => {
+                h.app
+                    .dispatch_action(Action::CloseTabs {
+                        tabs: vec![tab.clone()],
+                        last_closes_window: false,
+                    })
+                    .unwrap();
+            }
+            "never translate" => {
+                let never = SiteAnswer::NeverTranslate(true);
+                h.app.send(HostCommand::SiteAnswer(tab.clone(), never));
+            }
+            _ => (0..LANGUAGE_CHECKS).for_each(|_| pass(GAP)),
+        }
+        h.pump();
+        h.model.downloading.store(false, Ordering::SeqCst);
+        pass(GAP);
+        pass(GAP);
+        waiting.untouched(ending);
+        assert!(
+            !h.toasts().iter().any(|toast| toast.contains("error")),
+            "{ending}"
+        );
+    }
+}
+
+#[test]
+fn waiting_for_languages_never_keeps_the_app_alive() {
+    let h = Harness::new(false);
+    drop(h.hold_clock());
+    waiting_for_languages(&h);
+    lets_go_of_the_app(h);
+}
+
+#[test]
+fn a_translation_the_mac_refuses_says_what_the_mac_said() {
+    for (problem, said) in [
+        (
+            Problem::Other("Unable to Translate".to_owned()),
+            "Unable to Translate",
+        ),
+        (Problem::NotInstalled, "the languages aren't downloaded yet"),
+    ] {
+        let h = Harness::new(false);
+        *h.model.problem.lock() = Some(problem);
+        let tab = h.open("https://lemonde.fr/");
+        h.loaded(&tab);
+        h.app
+            .send(HostCommand::SiteAnswer(tab.clone(), SiteAnswer::Translate));
+        h.pump();
+        assert!(!h.app.translate_view(&tab).translated);
+        assert_eq!(h.toasts(), vec![format!("Translation error ({said})")]);
+    }
 }
 
 #[test]

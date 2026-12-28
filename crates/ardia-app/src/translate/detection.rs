@@ -161,7 +161,7 @@ impl Checks {
     }
 }
 
-fn shows_another_page(from: &str, to: &str) -> bool {
+pub(super) fn shows_another_page(from: &str, to: &str) -> bool {
     let page = |url: &str| {
         let (page, hash) = url.split_once('#').unwrap_or((url, ""));
         let route = hash.starts_with(['/', '!']).then(|| hash.to_owned());

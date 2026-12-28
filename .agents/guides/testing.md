@@ -514,7 +514,7 @@ reads what GPUI has just changed, wait for the new state with `host.pump_until`,
 to check the state once (#18125). The lint rule `x11-sync-on-another-connection` rejects the plain `sync()`.
 When tuning `LIBTEST_SINGLETON_WEIGHTS`, put specific names before broader prefixes. The log reports
 elapsed time for the whole chunk. Split suspected outliers before attributing that time to one test.
-The ten macOS app harnesses share one Cargo target. Run one with
+The eleven macOS app harnesses share one Cargo target. Run one with
 `cargo test --locked -p ardia-app --test macos_harnesses -- <name>`. Each invocation starts a separate
 process on its own AppKit main thread. A harness that relaunches itself must pass its name to the child.
 To repeat a flaky check without the rest, add `--only=<part of its name>`: `cargo test --locked -p ardia-app --test
