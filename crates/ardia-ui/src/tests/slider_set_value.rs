@@ -11,7 +11,8 @@ use gpui::{
 };
 
 use super::media_sessions::{
-    at_level, filled, hover, open_volume, playing_in_background, tab_muted, voiced, volumes_sent,
+    at_level, filled, hover, open_volume, playing_in_background, set_sidebar_width, tab_muted,
+    voiced, volumes_sent,
 };
 use super::support::{Browser, settings_window};
 use super::theme_pad_bursts::{hue, live_look, open_settings_pad};
@@ -294,6 +295,48 @@ fn a_volume_drag_that_moves_on_after_a_request_follows_the_pointer(cx: &mut Test
     assert!(!tab_muted(&browser, &tab));
     let_go(&mut visual, at_level(track, 0.3));
     assert_eq!(volumes_sent(&browser, &tab), vec![0.7, 0.3]);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_sidebar_that_resizes_after_a_request_never_passes_for_a_moved_pointer(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.7);
+    set(&mut visual, "Volume", 20.);
+    set_sidebar_width(&browser, cx, 330.0);
+    browser.redraw(cx);
+    let resized = browser.drawn(cx, "sidebar-player-volume-track");
+    assert_ne!(track.size.width, resized.size.width);
+    let_go(&mut browser.visual(cx), at_level(track, 0.7));
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.7, 0.2]);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_tab_unmuted_after_silence_was_asked_for_stays_unmuted(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.7);
+    set(&mut visual, "Volume", 0.);
+    assert!(tab_muted(&browser, &tab));
+    browser.act(
+        cx,
+        Action::SetMuted {
+            tab: tab.clone(),
+            muted: false,
+        },
+    );
+    let_go(&mut visual, at_level(track, 0.7));
+    assert!(!tab_muted(&browser, &tab));
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_step_from_assistive_technology_is_kept_when_letting_go(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.);
+    act(&mut visual, "Volume", A11yAction::Increment);
+    assert!(!tab_muted(&browser, &tab));
+    let_go(&mut visual, at_level(track, 0.));
+    assert!(!tab_muted(&browser, &tab), "it is still heard");
     crate::sidebar::motion_clock::run_freely();
 }
 

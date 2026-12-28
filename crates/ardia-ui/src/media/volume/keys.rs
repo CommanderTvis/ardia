@@ -6,6 +6,13 @@ use super::{set_volume, update};
 use crate::host::UiHost;
 use crate::media::session::{keyed_volume, shown_volume};
 
+pub(super) fn silent(host: &Arc<dyn UiHost>, tab: &TabId) -> bool {
+    let state = host.store().snapshot();
+    state
+        .tab(tab.as_str())
+        .is_some_and(|t| ardia_state::mute::silenced(&state, t))
+}
+
 fn raises(key: &str) -> bool {
     matches!(key, "right" | "up" | "pageup")
 }
@@ -29,34 +36,46 @@ pub(super) struct KeyHandler {
 
 impl KeyHandler {
     pub(super) fn press(&self, key: &str) -> bool {
-        let silenced = {
-            let state = self.host.store().snapshot();
-            state
-                .tab(self.tab.as_str())
-                .is_some_and(|t| ardia_state::mute::silenced(&state, t))
-        };
-        let page_volume = self
-            .host
-            .media_session(&self.tab)
-            .and_then(|session| session.now.volume);
-        if silenced && raises(key) {
-            unsilence(&self.host, &self.tab);
-            self.took(shown_volume(page_volume, false));
-            return true;
+        self.pressed(key).is_some()
+    }
+
+    pub(super) fn step(&self, key: &str) -> bool {
+        let level = self.pressed(key);
+        if let Some(level) = level {
+            self.asked(level);
         }
-        let Some(level) = keyed_volume(shown_volume(page_volume, silenced), key) else {
-            return false;
-        };
-        self.set(level);
-        true
+        level.is_some()
     }
 
     pub(super) fn set(&self, level: f64) {
-        set_volume(&self.host, &self.tab, level, true, None);
-        self.took(level);
+        self.send(level);
+        self.asked(level);
     }
 
-    fn took(&self, level: f64) {
+    fn pressed(&self, key: &str) -> Option<f64> {
+        let silenced = silent(&self.host, &self.tab);
+        if silenced && raises(key) {
+            unsilence(&self.host, &self.tab);
+            ardia_telemetry::counts::count("sidebar_player_volume_changes");
+            return Some(shown_volume(self.page_volume(), false));
+        }
+        let level = keyed_volume(shown_volume(self.page_volume(), silenced), key)?;
+        self.send(level);
+        Some(level)
+    }
+
+    fn page_volume(&self) -> Option<f64> {
+        self.host
+            .media_session(&self.tab)
+            .and_then(|session| session.now.volume)
+    }
+
+    fn send(&self, level: f64) {
+        set_volume(&self.host, &self.tab, level, true, None);
+        ardia_telemetry::counts::count("sidebar_player_volume_changes");
+    }
+
+    fn asked(&self, level: f64) {
         update(&self.key, |state| {
             if state.tab.as_ref() == Some(&self.tab)
                 && let Some(held) = &mut state.drag
@@ -64,6 +83,5 @@ impl KeyHandler {
                 held.asked(level);
             }
         });
-        ardia_telemetry::counts::count("sidebar_player_volume_changes");
     }
 }
