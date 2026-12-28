@@ -31,14 +31,30 @@ const runner = (t) => {
   return dir;
 };
 const downloaded = (dir, name) => join(dir, "agent-downloads", name);
-const WITHOUT_LINKS = `import os, runpy, sys
-def refuse(*_, **__): raise OSError("no privilege to make links")
-os.symlink = refuse
+const limits = unpack.env;
+const breaking = (python) => `import os, pathlib, runpy, shutil, sys
+${python}
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")`;
-function run(dir, limit = unpack.env.AGENT_UNPACK_LIMIT_MB, links = true) {
-  const command = links ? unpack.run : unpack.run.replace(" -I ", ' -I -c "$WITHOUT_LINKS" ');
-  const ran = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", command], { cwd: temp, encoding: "utf8", timeout: STUCK, killSignal: "SIGKILL", env: { ...process.env, RUNNER_TEMP: dir, RUNNER_OS: windows ? "Windows" : "Linux", AGENT_UNPACK_LIMIT_MB: limit, WITHOUT_LINKS } });
+const WITHOUT_LINKS = breaking(`def refuse(*_, **__): raise OSError("no privilege to make links")
+os.symlink = refuse`);
+const SECOND_MOVE_FAILS = `moves, move = [], pathlib.Path.rename
+def rename(path, target):
+    moves.append(target)
+    if len(moves) == 2: raise OSError("the disk said no")
+    return move(path, target)
+pathlib.Path.rename = rename`;
+const REMOVING_FAILS = `def rmtree(*_, **__): raise OSError("a file is in use")
+shutil.rmtree = rmtree`;
+function run(dir, { megabytes = limits.AGENT_UNPACK_LIMIT_MB, files = limits.AGENT_UNPACK_LIMIT_FILES, broken = "" } = {}) {
+  const command = broken ? unpack.run.replace(" -I ", ' -I -c "$BROKEN" ') : unpack.run;
+  const ran = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", command], {
+    cwd: temp,
+    encoding: "utf8",
+    timeout: STUCK,
+    killSignal: "SIGKILL",
+    env: { ...process.env, RUNNER_TEMP: dir, RUNNER_OS: windows ? "Windows" : "Linux", AGENT_UNPACK_LIMIT_MB: megabytes, AGENT_UNPACK_LIMIT_FILES: files, BROKEN: broken },
+  });
   return { status: ran.status, said: ran.stdout + ran.stderr };
 }
 function pack(dir, name, files) {
@@ -184,7 +200,7 @@ test("artifacts that unpack to more than the limit fail the step before they fil
   craft(dir, "22/agent-check-3", [["a", "REGTYPE", megabytes(1)]]);
   craft(dir, "22/agent-check-4", [["a", "REGTYPE", megabytes(1)]]);
   craft(dir, "22/agent-check-5", [["a", "REGTYPE", "over"]]);
-  const { status, said } = run(dir, "2");
+  const { status, said } = run(dir, { megabytes: "2" });
   assert.equal(status, 1, said);
   for (const name of ["1", "2", "5"]) {
     assert.ok(said.includes(`::error::couldn't unpack 22/agent-check-${name}: the artifacts of one run unpack to more than 2 MB`), said);
@@ -198,7 +214,7 @@ test("a negative size can't make room for more than the limit", real, (t) => {
   const three = ["big", "REGTYPE", "0".repeat(3 << 20)];
   craft(dir, "23/agent-check-dir", [["folder", "DIRTYPE", "", { negative: -(4 << 20) }], three]);
   craft(dir, "23/agent-check-file", [["file", "REGTYPE", "", { negative: -(4 << 20) }], three]);
-  const { status, said } = run(dir, "2");
+  const { status, said } = run(dir, { megabytes: "2" });
   assert.equal(status, 1, said);
   assert.doesNotMatch(said, /Traceback/);
   assert.match(said, /::error::couldn't unpack 23\/agent-check-dir: 'folder' has a negative size/);
@@ -210,12 +226,12 @@ test("where links can't be made, a copy is counted once", real, (t) => {
   const dir = runner(t);
   const file = ["a", "REGTYPE", "0".repeat(1 << 20)];
   craft(dir, "24/agent-check-fits", [file, ["b", "SYMTYPE", "a"]]);
-  const fits = run(dir, "2", false);
+  const fits = run(dir, { megabytes: "2", broken: WITHOUT_LINKS });
   assert.equal(fits.status, 0, fits.said);
   assert.equal(readFileSync(join(downloaded(dir, "24/agent-check-fits"), "b")).length, 1 << 20);
   rmSync(downloaded(dir, "24"), { recursive: true });
   craft(dir, "24/agent-check-over", [file, ["b", "SYMTYPE", "a"], ["c", "SYMTYPE", "a"]]);
-  const over = run(dir, "2", false);
+  const over = run(dir, { megabytes: "2", broken: WITHOUT_LINKS });
   assert.equal(over.status, 1, over.said);
   assert.match(over.said, /unpack to more than 2 MB/);
 });
@@ -227,6 +243,62 @@ test("a hard link to a link is refused, since the copy would point somewhere els
   assert.equal(status, 1, said);
   assert.match(said, /::error::couldn't unpack 25\/agent-check-moved: 'link' is a hard link to a symbolic link/);
   assert.deepEqual(readdirSync(downloaded(dir, "25/agent-check-moved")), ["artifact.tgz"]);
+});
+
+test("a sparse file that holds more than its size says is refused before it is written", real, (t) => {
+  const dir = runner(t);
+  const sparse = (map, size) => ({ "GNU.sparse.map": map, "GNU.sparse.size": String(size) });
+  const three = "x".repeat(3 << 20);
+  craft(dir, "26/agent-check-more", [["file", "REGTYPE", three, sparse(`0,${3 << 20}`, 1)]]);
+  craft(dir, "26/agent-check-negative", [["file", "REGTYPE", three, sparse(`0,${3 << 20},0,${-(3 << 20)}`, 1)]]);
+  craft(dir, "27/agent-check-real", [["file", "REGTYPE", "end", sparse("1000,3", 1003)]]);
+  const { status, said } = run(dir);
+  assert.equal(status, 1, said);
+  for (const name of ["more", "negative"]) {
+    assert.ok(said.includes(`::error::couldn't unpack 26/agent-check-${name}: 'file' holds more than its size says`), said);
+    assert.deepEqual(readdirSync(downloaded(dir, `26/agent-check-${name}`)), ["artifact.tgz"]);
+  }
+  assert.equal(readFileSync(join(downloaded(dir, "27/agent-check-real"), "file"), "utf8"), `${"\0".repeat(1000)}end`);
+});
+
+test("artifacts with more files than the limit fail the step, and a refused one takes no room", real, (t) => {
+  assert.ok(Number(limits.AGENT_UNPACK_LIMIT_FILES) >= 100_000, "enough for a build folder");
+  const dir = runner(t);
+  const files = (count) => Array.from({ length: count }, (_, index) => [`f${index}`, "REGTYPE", ""]);
+  craft(dir, "28/agent-check-1", files(4));
+  craft(dir, "28/agent-check-2", files(3));
+  craft(dir, "28/agent-check-3", files(1));
+  const { status, said } = run(dir, { files: "3" });
+  assert.equal(status, 1, said);
+  for (const name of ["1", "3"]) assert.ok(said.includes(`::error::couldn't unpack 28/agent-check-${name}: the artifacts of one run hold more than 3 files and folders`), said);
+  assert.deepEqual(["1", "2", "3"].map((name) => readdirSync(downloaded(dir, `28/agent-check-${name}`)).length), [1, 4, 1]);
+});
+
+test("when the files can't be moved into place, the archive is still where it was and the next one has its room", real, (t) => {
+  const dir = runner(t);
+  const two = [["a", "REGTYPE", "0".repeat(1 << 20)], ["b/c", "REGTYPE", "0".repeat(1 << 20)]];
+  craft(dir, "29/agent-check-1", two);
+  craft(dir, "29/agent-check-2", two);
+  const sent = readFileSync(join(downloaded(dir, "29/agent-check-1"), "artifact.tgz"));
+  const { status, said } = run(dir, { megabytes: "2", files: "2", broken: breaking(SECOND_MOVE_FAILS) });
+  assert.equal(status, 1, said);
+  assert.match(said, /::error::couldn't unpack 29\/agent-check-1: the disk said no$/m);
+  assert.deepEqual(readdirSync(downloaded(dir, "29")).toSorted(), ["agent-check-1", "agent-check-2"]);
+  assert.deepEqual(readdirSync(downloaded(dir, "29/agent-check-1")), ["artifact.tgz"]);
+  assert.deepEqual(readFileSync(join(downloaded(dir, "29/agent-check-1"), "artifact.tgz")), sent);
+  assert.deepEqual(readdirSync(downloaded(dir, "29/agent-check-2")).toSorted(), ["a", "artifact.tgz", "b"]);
+});
+
+test("files that can't be removed again are reported and still take their room", real, (t) => {
+  const dir = runner(t);
+  const two = [["a", "REGTYPE", "0".repeat(1 << 20)], ["b/c", "REGTYPE", "0".repeat(1 << 20)]];
+  craft(dir, "30/agent-check-1", two);
+  craft(dir, "30/agent-check-2", [["a", "REGTYPE", "over"]]);
+  const { status, said } = run(dir, { megabytes: "2", broken: breaking(`${SECOND_MOVE_FAILS}\n${REMOVING_FAILS}`) });
+  assert.equal(status, 1, said);
+  assert.match(said, /::error::couldn't unpack 30\/agent-check-1: the disk said no; some of its files couldn't be removed: a file is in use/);
+  assert.match(said, /::error::couldn't unpack 30\/agent-check-2: the artifacts of one run unpack to more than 2 MB/);
+  assert.ok(existsSync(join(downloaded(dir, "30/agent-check-1"), "artifact.tgz")));
 });
 
 test("a cut-off archive fails the step and says which one", real, (t) => {

@@ -71,8 +71,8 @@
 #                    CI puts in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts; give it once per artifact. What
 #                    another run's --artifact made is unpacked there, beside its artifact.tgz; one that holds a file of
 #                    that name itself stays packed. One that would write outside that folder, or take the run's
-#                    artifacts over 10 GB unpacked, fails the run. It always goes to CI, and the command itself never
-#                    gets a GitHub token.
+#                    artifacts over 10 GB or 500,000 files unpacked, fails the run. It always goes to CI, and the
+#                    command itself never gets a GitHub token.
 #   --fail-on-revert PATH  prove that the command needs the fix in PATH, a repository-relative file or folder; give it
 #                    once per path. In a scratch checkout it runs the command twice: first as it is, which has to pass,
 #                    then with PATH as it was where this branch left origin/main, which has to fail. The run passes only
