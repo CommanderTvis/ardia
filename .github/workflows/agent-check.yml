@@ -253,6 +253,8 @@ jobs:
       - name: Unpack artifacts of other agent checks
         if: inputs.downloads != ''
         timeout-minutes: 10
+        env:
+          AGENT_UNPACK_LIMIT_MB: "10240"
         run: |
           python_cmd=python3
           if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi

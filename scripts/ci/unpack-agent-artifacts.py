@@ -1,3 +1,4 @@
+import os
 import pathlib
 import shutil
 import sys
@@ -7,10 +8,22 @@ import zlib
 MAC_METADATA = b"\x00\x05\x16\x07"
 
 
-def checked(member, into):
-    if member.name.startswith("/"):
-        raise tarfile.AbsolutePathError(member)
-    return tarfile.data_filter(member, into)
+class TooLarge(tarfile.TarError):
+    pass
+
+
+class Room:
+    def __init__(self, megabytes):
+        self.megabytes = megabytes
+        self.left = megabytes << 20
+
+    def checked(self, member, into):
+        if member.name.startswith("/"):
+            raise tarfile.AbsolutePathError(member)
+        self.left -= member.size
+        if self.left < 0:
+            raise TooLarge(f"the artifacts of one run unpack to more than {self.megabytes} MB")
+        return tarfile.data_filter(member, into)
 
 
 def drop_mac_metadata(opened):
@@ -23,33 +36,39 @@ def drop_mac_metadata(opened):
             path.unlink()
 
 
-def unpack(packed):
+def unpack(packed, name, room):
     folder = packed.parent
     if any(entry != packed for entry in folder.iterdir()):
-        return "already has its files"
+        return f"{name} already has its files"
+    before = room.left
     opened = folder.with_name(f".{folder.name}")
     shutil.rmtree(opened, ignore_errors=True)
     opened.mkdir()
     try:
         with tarfile.open(packed, "r:gz") as archive:
-            archive.extractall(opened, filter=checked)
+            archive.extractall(opened, filter=room.checked)
         drop_mac_metadata(opened)
     except BaseException:
         shutil.rmtree(opened, ignore_errors=True)
+        room.left = before
         raise
-    if not (opened / packed.name).exists():
-        packed.rename(opened / packed.name)
+    if os.path.lexists(opened / packed.name):
+        shutil.rmtree(opened)
+        room.left = before
+        return f"::warning::{name} holds its own {packed.name}, so it stays packed: unpack it into another folder"
+    packed.rename(opened / packed.name)
     shutil.rmtree(folder)
     opened.rename(folder)
-    return "unpacked"
+    return f"{name} unpacked"
 
 
 def main(downloads):
     failed = False
+    room = Room(int(os.environ["AGENT_UNPACK_LIMIT_MB"]))
     for packed in sorted(pathlib.Path(downloads).glob("*/agent-check-*/artifact.tgz")):
         name = packed.parent.relative_to(downloads).as_posix()
         try:
-            print(f"{name}: {unpack(packed)}")
+            print(unpack(packed, name, room))
         except (tarfile.TarError, zlib.error, EOFError, OSError) as problem:
             failed = True
             print(f"::error::couldn't unpack {name}: {problem}")

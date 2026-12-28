@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -30,28 +30,30 @@ const runner = (t) => {
   return dir;
 };
 const downloaded = (dir, name) => join(dir, "agent-downloads", name);
-function run(dir) {
-  const ran = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", unpack.run], { cwd: temp, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, RUNNER_OS: windows ? "Windows" : "Linux" } });
+function run(dir, limit = unpack.env.AGENT_UNPACK_LIMIT_MB) {
+  const ran = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", unpack.run], { cwd: temp, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, RUNNER_OS: windows ? "Windows" : "Linux", AGENT_UNPACK_LIMIT_MB: limit } });
   return { status: ran.status, said: ran.stdout + ran.stderr };
 }
 function pack(dir, name, files) {
   const made = join(dir, "made");
   for (const [path, text] of Object.entries(files)) write(join(made, path), text, path.endsWith(".sh") ? 0o755 : 0o644);
   mkdirSync(downloaded(dir, name), { recursive: true });
-  execFileSync("tar", ["-czf", join(downloaded(dir, name), "artifact.tgz"), "-C", made, "."]);
+  execFileSync("tar", ["-czf", "../packed.tgz", "."], { cwd: made });
+  renameSync(join(dir, "packed.tgz"), join(downloaded(dir, name), "artifact.tgz"));
 }
 function craft(dir, name, members) {
   mkdirSync(downloaded(dir, name), { recursive: true });
   const python = `import io, json, sys, tarfile
 with tarfile.open(sys.argv[1], "w:gz") as made:
-    for name, kind, value in json.loads(sys.argv[2]):
+    for name, kind, value, *pax in json.load(sys.stdin):
         member = tarfile.TarInfo(name)
+        member.pax_headers = pax[0] if pax else {}
         member.type = getattr(tarfile, kind)
         text = value.encode() if kind == "REGTYPE" else b""
         member.linkname = "" if kind == "REGTYPE" else value
         member.size = len(text)
         made.addfile(member, io.BytesIO(text))`;
-  execFileSync(windows ? "python" : "python3", ["-I", "-c", python, join(downloaded(dir, name), "artifact.tgz"), JSON.stringify(members)]);
+  execFileSync(windows ? "python" : "python3", ["-I", "-c", python, join(downloaded(dir, name), "artifact.tgz")], { input: JSON.stringify(members) });
 }
 
 test("the unpack step runs the workflow's own script before the command, only when something was downloaded", () => {
@@ -72,11 +74,10 @@ test("an agent check's files are there directly, and its archive stays for comma
   assert.deepEqual(readdirSync(folder).toSorted(), ["artifact.tgz", "before.so.zst", "deep"]);
   assert.equal(readFileSync(join(folder, "before.so.zst"), "utf8"), "app");
   if (!windows) assert.equal(lstatSync(join(folder, "deep/run.sh")).mode & 0o777, 0o755);
-  const again = join(dir, "by-hand");
-  mkdirSync(again);
-  execFileSync("tar", ["-xzf", join(folder, "artifact.tgz"), "-C", again]);
-  assert.equal(readFileSync(join(again, "before.so.zst"), "utf8"), "app");
   assert.deepEqual(readdirSync(dirname(folder)), ["agent-check-a"], "nothing is left beside it");
+  mkdirSync(join(folder, "by-hand"));
+  execFileSync("tar", ["-xzf", "artifact.tgz", "-C", "by-hand"], { cwd: folder });
+  assert.equal(readFileSync(join(folder, "by-hand/before.so.zst"), "utf8"), "app");
 });
 
 test("files that are already unpacked, and artifacts of other workflows, stay as they are", real, (t) => {
@@ -141,6 +142,42 @@ test("an archive that reaches outside its folder fails the step, writes nothing,
   assert.deepEqual(readdirSync(outside), ["secret"]);
   assert.deepEqual(readdirSync(downloaded(dir, "16")).filter((name) => name.startsWith(".")), []);
   assert.ok(existsSync(join(downloaded(dir, "17/agent-check-good"), "good.txt")));
+});
+
+test("an artifact that holds its own artifact.tgz stays packed, so neither is lost", real, (t) => {
+  const dir = runner(t);
+  const packed = (name) => join(downloaded(dir, name), "artifact.tgz");
+  craft(dir, "20/agent-check-own", [["artifact.tgz", "REGTYPE", "the payload's own"], ["a.txt", "REGTYPE", "a"]]);
+  if (!windows) craft(dir, "20/agent-check-own-link", [["artifact.tgz", "SYMTYPE", "gone"]]);
+  craft(dir, "21/agent-check-deeper", [["deep/artifact.tgz", "REGTYPE", "inner"]]);
+  const sent = readFileSync(packed("20/agent-check-own"));
+  const { status, said } = run(dir);
+  assert.equal(status, 0, said);
+  for (const name of windows ? ["agent-check-own"] : ["agent-check-own", "agent-check-own-link"]) {
+    assert.ok(said.includes(`::warning::20/${name} holds its own artifact.tgz, so it stays packed`), said);
+    assert.deepEqual(readdirSync(downloaded(dir, `20/${name}`)), ["artifact.tgz"]);
+  }
+  assert.deepEqual(readFileSync(packed("20/agent-check-own")), sent, "the archive that was sent");
+  assert.deepEqual(readdirSync(downloaded(dir, "20")).filter((name) => name.startsWith(".")), []);
+  assert.equal(readFileSync(join(downloaded(dir, "21/agent-check-deeper"), "deep/artifact.tgz"), "utf8"), "inner");
+});
+
+test("artifacts that unpack to more than the limit fail the step before they fill the disk", real, (t) => {
+  assert.ok(Number(unpack.env.AGENT_UNPACK_LIMIT_MB) > 1024, "more than an artifact may be packed");
+  const dir = runner(t);
+  const megabytes = (count) => "0".repeat(count << 20);
+  craft(dir, "22/agent-check-1", [["a", "REGTYPE", megabytes(1)], ["b", "REGTYPE", megabytes(2)]]);
+  craft(dir, "22/agent-check-2", [["claims", "REGTYPE", "x", { "GNU.sparse.map": "0,1", "GNU.sparse.size": String(2 ** 40) }]]);
+  craft(dir, "22/agent-check-3", [["a", "REGTYPE", megabytes(1)]]);
+  craft(dir, "22/agent-check-4", [["a", "REGTYPE", megabytes(1)]]);
+  craft(dir, "22/agent-check-5", [["a", "REGTYPE", "over"]]);
+  const { status, said } = run(dir, "2");
+  assert.equal(status, 1, said);
+  for (const name of ["1", "2", "5"]) {
+    assert.ok(said.includes(`::error::couldn't unpack 22/agent-check-${name}: the artifacts of one run unpack to more than 2 MB`), said);
+    assert.deepEqual(readdirSync(downloaded(dir, `22/agent-check-${name}`)), ["artifact.tgz"]);
+  }
+  for (const name of ["3", "4"]) assert.deepEqual(readdirSync(downloaded(dir, `22/agent-check-${name}`)).toSorted(), ["a", "artifact.tgz"], "a refused one takes no room");
 });
 
 test("a cut-off archive fails the step and says which one", real, (t) => {
