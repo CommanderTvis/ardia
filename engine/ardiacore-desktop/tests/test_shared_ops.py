@@ -1480,7 +1480,7 @@ namespace content {
 struct MediaPlayerId {
   GlobalRenderFrameHostId frame_routing_id;
   int player_id;
-  bool operator<(const MediaPlayerId& other) const { return player_id < other.player_id; }
+  bool operator<(const MediaPlayerId& other) const { return std::tuple(frame_routing_id.child_id.value, frame_routing_id.frame_routing_id, player_id) < std::tuple(other.frame_routing_id.child_id.value, other.frame_routing_id.frame_routing_id, other.player_id); }
 };
 }
 ''',
@@ -4406,7 +4406,8 @@ void TestThePagesVolumeReachesTheApp() {
   content::MediaPlayerId song;
   song.player_id = 1;
   content::MediaPlayerId advert;
-  advert.player_id = 2;
+  advert.player_id = song.player_id;
+  advert.frame_routing_id.frame_routing_id = song.frame_routing_id.frame_routing_id + 1;
   content::g_ardia_media_sound(wc.get(), song, 0.5, true);
   observer->MediaStartedPlaying({false, true}, song);
   assert(!base::OneShotTimer::task && sent.empty());
@@ -4415,8 +4416,15 @@ void TestThePagesVolumeReachesTheApp() {
 
   for (int step = 1; step <= 50; ++step) content::g_ardia_media_sound(wc.get(), song, step / 100.0, false);
   assert(sent.size() == 1 && fire() && sent.size() == 2 && says("\"volume\":0.5") && says("\"loop\":false") && !fire());
+  content::g_ardia_media_sound(wc.get(), song, 0.75, false);
+  for (int frame = 1; frame <= 5; ++frame) tab->MediaSessionPositionChanged(MediaPosition(1.0, base::Seconds(20), base::Seconds(2.0 * frame)));
+  for (size_t at = 2; at < sent.size(); ++at) assert(sent[at].payload.FindString("json")->find("\"volume\":0.5") != std::string::npos);
+  assert(sent.size() == 7 && fire() && sent.size() == 8 && says("\"volume\":0.75"));
+  tab->MediaSessionPositionChanged(std::nullopt);
+  sent.resize(2);
   content::g_ardia_media_sound(wc.get(), song, 0.5, false);
-  assert(fire() && sent.size() == 2);
+  assert(fire() && sent.size() == 3 && says("\"volume\":0.5"));
+  sent.resize(2);
 
   content::g_ardia_media_sound(wc.get(), advert, 0, false);
   observer->MediaStartedPlaying({true, true}, advert);

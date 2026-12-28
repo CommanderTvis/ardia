@@ -577,7 +577,9 @@ void DesktopTabObserver::ReportSoundSoon() {
 }
 
 void DesktopTabObserver::UpdateNowPlaying() {
-  media_session_sample_.sound = player_sounds_.Heard();
+  if (!sound_timer_.IsRunning()) {
+    media_session_sample_.sound = player_sounds_.Heard();
+  }
   if (media_position_) {
     media_session_sample_.position =
         media_position_->GetPositionAtTime(base::TimeTicks::Now())
