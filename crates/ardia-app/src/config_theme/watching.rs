@@ -74,34 +74,37 @@ fn is_open_file(path: &Path) -> bool {
 }
 
 impl ConfigTheme {
-    fn own_links(&self, name: &ThemeName) -> Vec<PathBuf> {
-        let mut linked = vec![CONFIG_FILE.to_owned(), "themes".to_owned()];
+    fn own_dirs(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.config_dir).chain(&self.cli_dir)
+    }
+
+    fn own_names(&self, name: &ThemeName) -> Vec<PathBuf> {
+        let mut files = vec![CONFIG_FILE.to_owned(), HOOKS_FILE.to_owned()];
         if let ThemeName::File(theme) = name {
-            linked.push(format!("themes/{theme}.json"));
+            files.push(format!("themes/{theme}.json"));
         }
         let mut found = Vec::new();
-        for dir in std::iter::once(&self.config_dir).chain(&self.cli_dir) {
-            let dir = real(dir);
-            for file in &linked {
-                let mut links = links_and_end(&dir.join(file));
-                links.pop();
-                found.extend(links);
+        for dir in self.own_dirs() {
+            if !dir.is_dir() {
+                found.extend(links_and_end(dir));
             }
-            found.extend(links_and_end(&dir.join(HOOKS_FILE)));
+            let dir = real(dir);
+            found.extend(files.iter().flat_map(|file| links_and_end(&dir.join(file))));
         }
         found
     }
 
     pub(super) fn to_watch(&self, name: &ThemeName) -> Watched {
-        let mut paths = self.watch_paths(name);
-        let covered: Vec<PathBuf> = paths
+        let mut folders: Vec<&PathBuf> = self.own_dirs().collect();
+        folders.retain(|_| !FolderWatcher::WATCHES_ONE_FOLDER_ALONE);
+        let covered: Vec<PathBuf> = folders
             .iter()
-            .flat_map(|path| [PathBuf::from(path), real(Path::new(path))])
+            .flat_map(|dir| [dir.to_path_buf(), real(dir)])
             .collect();
         let outside = |name: &PathBuf| {
             name.parent().is_some() && !covered.iter().any(|path| name.starts_with(path))
         };
-        let mut own = self.own_links(name);
+        let mut own = self.own_names(name);
         own.retain(outside);
         let mut names: Vec<PathBuf> = self
             .hooks_dirs
@@ -114,7 +117,6 @@ impl ConfigTheme {
         files.retain(|name| is_open_file(name));
         files.sort();
         files.dedup();
-        paths.extend(files.iter().map(|file| file.to_string_lossy().into_owned()));
         if !FolderWatcher::WATCHES_ONE_FOLDER_ALONE {
             let config = real(&self.config_dir);
             own.retain(|name| {
@@ -124,7 +126,13 @@ impl ConfigTheme {
         names.extend(own);
         names.sort();
         names.dedup();
-        Watched { paths, names }
+        let paths = folders.into_iter().chain(&files);
+        Watched {
+            paths: paths
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            names,
+        }
     }
 
     pub(super) fn follow_links(&self, name: &ThemeName, used: &mut UsedWatcher) {
@@ -133,13 +141,25 @@ impl ConfigTheme {
         if *watched == next {
             return;
         }
-        *used = self.live_watcher();
-        if let Some(watcher) = used {
+        if let Some(live) = self.live_watcher() {
+            let watcher = used.get_or_insert(live);
             watcher.watch_with_names(next.paths.clone(), next.names.clone());
             *watched = next;
             #[cfg(test)]
             self.run_meanwhile(watcher);
         }
+    }
+
+    pub(super) fn until_the_watch_holds(&self, mut read: impl FnMut() -> bool) -> bool {
+        let mut changed = false;
+        for _ in 0..MAX_LINKS {
+            let before = self.watched.lock().clone();
+            changed |= read();
+            if *self.watched.lock() == before {
+                break;
+            }
+        }
+        changed
     }
 
     pub fn watch(self: &Arc<Self>) {
@@ -208,6 +228,15 @@ impl ConfigTheme {
                 ManuallyDrop::into_inner(watcher).stop()
             });
         }
+    }
+}
+
+#[cfg(test)]
+impl Watched {
+    pub(super) fn reports(&self, file: &Path) -> bool {
+        let file = real(file);
+        let inside = |path: &String| file.starts_with(real(Path::new(path)));
+        self.names.contains(&file) || self.paths.iter().any(inside)
     }
 }
 

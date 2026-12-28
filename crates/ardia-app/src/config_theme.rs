@@ -315,7 +315,7 @@ impl ConfigTheme {
         let mut used = UsedWatcher::default();
         let changed = {
             let _one_at_a_time = self.reconciling.lock();
-            self.reconcile_held(&mut used)
+            self.until_the_watch_holds(|| self.reconcile_held(&mut used))
         };
         drop(used);
         changed
@@ -401,43 +401,6 @@ impl ConfigTheme {
             (self.on_change)();
         }
         changed
-    }
-
-    pub(crate) fn watch_paths(&self, name: &ThemeName) -> Vec<String> {
-        let mut paths = Vec::new();
-        let mut linked = Vec::new();
-        for dir in std::iter::once(&self.config_dir).chain(&self.cli_dir) {
-            paths.extend([dir.clone(), dir.join("themes")]);
-            linked.extend([dir.join(CONFIG_FILE), dir.join("themes")]);
-            if let ThemeName::File(theme) = name {
-                linked.push(dir.join(format!("themes/{theme}.json")));
-            }
-        }
-        for path in linked {
-            if let Ok(real) = std::fs::canonicalize(&path) {
-                paths.push(if real.is_dir() {
-                    real
-                } else {
-                    real.parent().map(Path::to_path_buf).unwrap_or(real)
-                });
-            } else if let Ok(target) = std::fs::read_link(&path) {
-                let target = path.parent().map_or(target.clone(), |at| at.join(&target));
-                if let Some(folder) = target
-                    .ancestors()
-                    .skip(1)
-                    .find_map(|folder| std::fs::canonicalize(folder).ok())
-                {
-                    paths.push(folder);
-                }
-            }
-        }
-        let mut paths: Vec<String> = paths
-            .into_iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        paths.sort();
-        paths.dedup();
-        paths
     }
 }
 
@@ -656,9 +619,9 @@ mod tests {
                 ardia_theme::tokens::roles(dark).tab_selected
             );
         }
-        let paths = theme.watch_paths(&theme.shown_name().unwrap());
-        for path in [&cli, &cli.join("themes")] {
-            assert!(paths.contains(&path.to_string_lossy().into_owned()));
+        let watched = theme.to_watch(&theme.shown_name().unwrap());
+        for path in [cli.join(CONFIG_FILE), file.clone()] {
+            assert!(watched.reports(&path), "{}", path.display());
         }
         std::fs::write(&file, "{}").unwrap();
         assert!(theme.reconcile());
@@ -714,7 +677,7 @@ mod tests {
         theme.on_folder_changed(move || tell.store(true, Ordering::SeqCst));
         theme.watch();
         crate::folder_watch::write_until_seen(
-            |touch| std::fs::write(config.join("other.txt"), touch.to_string()).unwrap(),
+            |touch| std::fs::write(config.join("hooks.json"), touch.to_string()).unwrap(),
             || told.load(Ordering::SeqCst),
             "a report from before the stop",
         );
