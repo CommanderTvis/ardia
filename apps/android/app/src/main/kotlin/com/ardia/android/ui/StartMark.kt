@@ -119,7 +119,7 @@ fun StartMark(incognito: Boolean, ink: Color, reduceMotion: Boolean, enabled: Bo
             .startPress(pressed, StartLayout.LOGO_PRESSED_ALPHA),
         contentAlignment = Alignment.Center,
     ) {
-        if (incognito) IncognitoMark(StartLayout.logoSide, ink, on = true, glances = true) else StartAppIcon(StartLayout.logoSide)
+        if (incognito) IncognitoMark(StartLayout.logoSide, ink, glances = true) else StartAppIcon(StartLayout.logoSide)
     }
 }
 

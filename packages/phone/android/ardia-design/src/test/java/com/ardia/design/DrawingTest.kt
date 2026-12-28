@@ -71,12 +71,11 @@ class SymbolTest {
     }
 
     @Test
-    fun `the Incognito eyes look around, come back to the plain eyes and raise a brow only while it is on`() {
-        val plain = EyePose(gazeX = -1f, gazeY = 0f, squint = 0f, brow = 0f)
-        assertEquals(plain, IncognitoEyes.pose(0f))
-        assertEquals(plain, IncognitoEyes.pose(IncognitoEyes.rest(on = false)))
-        assertEquals(1f, IncognitoEyes.pose(0.4f).gazeX, 0f)
-        assertEquals(1f, IncognitoEyes.pose(IncognitoEyes.rest(on = true)).brow, 0f)
+    fun `the Incognito eyes look around and come back to looking left`() {
+        val left = EyeGaze(x = -1f, y = 0f)
+        assertEquals(left, IncognitoEyes.gaze(0f))
+        assertEquals(EyeGaze(x = 1f, y = 1f), IncognitoEyes.gaze(0.6f))
+        assertEquals(left, IncognitoEyes.gaze(1f))
     }
 
     @Test

@@ -103,7 +103,7 @@ struct PageBar: View {
         .frame(width: nav.width, height: nav.height, alignment: geometry.strip == nil ? .center : .bottom)
         .overlay(alignment: geometry.strip == nil ? .leading : .bottom) {
           PullGhost(fold: fold) { bar in
-            PullLeadingGhost(spaces: bar.spaces, incognito: incognito)
+            PullLeadingGhost(spaces: bar.spaces)
               .frame(width: geometry.control, height: geometry.control)
               .offset(y: geometry.pullGhostDrop)
           }
@@ -404,13 +404,12 @@ private struct PullGhost<Ghost: View>: View {
 
 private struct PullLeadingGhost: View {
   let spaces: Bool
-  var incognito = false
 
   var body: some View {
     if spaces {
       Image(systemName: "laptopcomputer").font(.system(size: BarGlyph.deckGhost, weight: .medium))
     } else {
-      IncognitoEyes(isOn: incognito, size: IncognitoEyes.Size.control)
+      IncognitoEyes(size: IncognitoEyes.Size.control)
     }
   }
 }
@@ -423,7 +422,7 @@ struct DeckRaisedStandIn: View {
 
   var body: some View {
     if let frame = geometry.deckRaisedButton, let bar = deckTransition?.bar, bar.handed {
-      PullLeadingGhost(spaces: bar.spaces, incognito: incognito)
+      PullLeadingGhost(spaces: bar.spaces)
         .fontWeight(.medium)
         .foregroundStyle(.primary)
         .frame(width: frame.width, height: frame.height)

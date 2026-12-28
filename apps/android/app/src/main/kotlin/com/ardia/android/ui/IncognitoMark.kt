@@ -14,70 +14,44 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import com.ardia.design.EyePose
+import com.ardia.design.EyeGaze
 import com.ardia.design.IncognitoEyes
 import com.ardia.design.LocalReduceMotion
 
 private const val GRID = 16f
-private const val BROW_STROKE = 1.5f
-private const val OFF_MILLIS = 200
-private val smallestBrow = 20.dp
 
 @Composable
-internal fun IncognitoMark(side: Dp, ink: Color, on: Boolean, glances: Boolean = false) {
+internal fun IncognitoMark(side: Dp, ink: Color, glances: Boolean = false) {
     val reduceMotion = LocalReduceMotion.current
-    val progress = remember { Animatable(if (on && glances && !reduceMotion) 0f else IncognitoEyes.rest(on)) }
-    LaunchedEffect(on, reduceMotion) {
-        val target = IncognitoEyes.rest(on)
-        when {
-            progress.value == target -> Unit
-            reduceMotion -> progress.snapTo(target)
-            on -> progress.animateTo(target, tween(((target - progress.value) * IncognitoEyes.MILLIS).toInt(), easing = LinearEasing))
-            else -> progress.animateTo(target, tween(OFF_MILLIS))
-        }
+    val progress = remember { Animatable(if (glances && !reduceMotion) 0f else 1f) }
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) progress.snapTo(1f)
+        else if (progress.value < 1f) progress.animateTo(1f, tween(((1f - progress.value) * IncognitoEyes.MILLIS).toInt(), easing = LinearEasing))
     }
     Canvas(Modifier.size(side)) {
-        val pose = IncognitoEyes.pose(if (side < smallestBrow) IncognitoEyes.ROCK else progress.value)
         val unit = size.minDimension / GRID
-        scale(unit, unit, pivot = Offset.Zero) {
-            drawPath(eyes(pose), ink)
-            if (pose.brow > 0f) {
-                drawPath(brows(pose.brow), ink, style = Stroke(BROW_STROKE * (2f * pose.brow).coerceAtMost(1f), cap = StrokeCap.Round))
-            }
-        }
+        scale(unit, unit, pivot = Offset.Zero) { drawPath(eyes(IncognitoEyes.gaze(progress.value)), ink) }
     }
 }
 
-private fun eyes(pose: EyePose) = Path().apply {
+private fun eyes(gaze: EyeGaze) = Path().apply {
     fillType = PathFillType.EvenOdd
-    eye(pose, left = 1.05f, lid = 3.25f, drop = 2.5f)
-    eye(pose, left = 8.55f, lid = 1.25f, drop = 1.3f)
+    eye(gaze, left = 1.05f)
+    eye(gaze, left = 8.55f)
 }
 
-private fun Path.eye(pose: EyePose, left: Float, lid: Float, drop: Float) {
+private fun Path.eye(gaze: EyeGaze, left: Float) {
     val right = left + 6.4f
-    val top = 3.85f + lid * pose.squint
-    val waist = 9f + 1.1f * pose.squint
-    moveTo(left, top + 1.1f)
-    cubicTo(left, top + 0.45f, left + 0.45f, top, left + 1.1f, top)
-    lineTo(right - 1.1f, top)
-    cubicTo(right - 0.45f, top, right, top + 0.45f, right, top + 1.1f)
-    lineTo(right, waist)
-    arcTo(Rect(left, waist - 3.2f, right, waist + 3.2f), 0f, 180f, false)
+    moveTo(left, 4.95f)
+    cubicTo(left, 4.3f, left + 0.45f, 3.85f, left + 1.1f, 3.85f)
+    lineTo(right - 1.1f, 3.85f)
+    cubicTo(right - 0.45f, 3.85f, right, 4.3f, right, 4.95f)
+    lineTo(right, 9f)
+    arcTo(Rect(left, 5.8f, right, 12.2f), 0f, 180f, false)
     close()
-    val x = left + 3.2f + 0.9f * pose.gazeX
-    val y = 6.7f + 0.8f * pose.gazeY + drop * pose.squint
+    val x = left + 3.2f + 0.9f * gaze.x
+    val y = 6.7f + 0.8f * gaze.y
     addOval(Rect(x - 1.35f, y - 1.5f, x + 1.35f, y + 1.5f))
-}
-
-private fun brows(raised: Float) = Path().apply {
-    moveTo(1.6f, 6.4f - 1.7f * raised)
-    lineTo(7f, 6.6f - 1.05f * raised)
-    moveTo(8.9f, 4.6f - 1.3f * raised)
-    quadraticTo(11f, 3.6f - 3.3f * raised, 14.7f, 4.4f - 2.3f * raised)
 }

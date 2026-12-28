@@ -303,7 +303,7 @@ internal fun SearchSheet(browser: Browser, search: OpenSearch, progress: Animata
                 Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp, bottom = 8.dp).size(32.dp, 4.dp).clip(CircleShape).background(scheme.onSurfaceVariant.copy(alpha = 0.4f)))
                 if (incognito && typed.isBlank() && searchScope == null) {
                     Row(Modifier.padding(horizontal = 28.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        IncognitoMark(48.dp, scheme.onSurfaceVariant, on = true, glances = true)
+                        IncognitoMark(48.dp, scheme.onSurfaceVariant, glances = true)
                         Text("You’re browsing Incognito", style = MaterialType.titleMedium, color = scheme.onSurfaceVariant)
                     }
                 }
@@ -383,7 +383,7 @@ internal fun SearchSheet(browser: Browser, search: OpenSearch, progress: Animata
                         },
                         modifier = Modifier.size(44.dp, Bar.touchTarget).semantics { contentDescription = if (incognito) "Incognito, On" else "Incognito, Off" },
                     ) {
-                        IncognitoMark(Bar.icon, if (incognito) scheme.primary else scheme.onSurfaceVariant, on = incognito)
+                        IncognitoMark(Bar.icon, if (incognito) scheme.primary else scheme.onSurfaceVariant)
                     }
                     searchScope?.let { SearchScopePill(it, onExit = ::leaveScope) }
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {

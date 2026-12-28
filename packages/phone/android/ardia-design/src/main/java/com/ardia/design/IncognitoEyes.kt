@@ -1,27 +1,18 @@
 package com.ardia.design
 
-data class EyePose(val gazeX: Float, val gazeY: Float, val squint: Float, val brow: Float)
+data class EyeGaze(val x: Float, val y: Float)
 
 object IncognitoEyes {
-    const val VIEW = 24f
-    const val MILLIS = 2000
-    const val ROCK = 0.75f
+    const val MILLIS = 1200
 
-    fun rest(on: Boolean): Float = if (on) 1f else ROCK
-
-    fun pose(progress: Float): EyePose {
+    fun gaze(progress: Float): EyeGaze {
         val time = progress * MILLIS / 1000f
         fun eased(start: Float, end: Float): Float {
             val left = 1f - ((time - start) / (end - start)).coerceIn(0f, 1f)
             return 1f - left * left * left
         }
         val right = eased(0.35f, 0.49f) - eased(1f, 1.14f)
-        return EyePose(
-            gazeX = -1f + 2f * right + 1.1f * eased(1.5f, 1.66f),
-            gazeY = right,
-            squint = eased(1.55f, 1.75f),
-            brow = eased(1.7f, 2f),
-        )
+        return EyeGaze(x = -1f + 2f * right, y = right)
     }
 
     const val OPEN =

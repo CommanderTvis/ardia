@@ -25,7 +25,7 @@ struct StartAppIcon: View {
     let shape = RoundedRectangle(cornerRadius: StartIconMetrics.corner, style: .continuous)
     Group {
       if incognito {
-        IncognitoEyes(isOn: true, size: StartIconMetrics.side * 0.82, entrance: .glance)
+        IncognitoEyes(size: StartIconMetrics.side * 0.82, entrance: .glance)
           .foregroundStyle(SemanticColor.text.scheme.style)
           .frame(width: StartIconMetrics.side, height: StartIconMetrics.side)
           .environment(\.colorScheme, .dark)

@@ -354,7 +354,7 @@ private fun CenteredAddress(model: PageBarModel, onMenu: () -> Unit) {
 fun AddressGlyph(model: PageBarModel, size: androidx.compose.ui.unit.Dp = Bar.fieldIcon) {
     val scheme = MaterialTheme.colorScheme
     when {
-        model.isPrivate -> IncognitoMark(size + 4.dp, scheme.onSurfaceVariant, on = true)
+        model.isPrivate -> IncognitoMark(size + 4.dp, scheme.onSurfaceVariant)
         model.insecure -> Symbol(ArdiaSymbols.lockOpenFill, size = size, tint = scheme.error)
         model.pageUrl != null -> Favicon(model.iconUrl, model.pageUrl, size, isPrivate = model.isPrivate)
         else -> Symbol(ArdiaSymbols.magnifyingglass, tint = scheme.onSurfaceVariant)
@@ -506,7 +506,7 @@ fun DeckBar(
                     .semantics { contentDescription = "Incognito, ${if (incognito) "On" else "Off"}" },
                 contentAlignment = Alignment.Center,
             ) {
-                IncognitoMark(Bar.icon, if (incognito) scheme.primary else scheme.onSurfaceVariant, on = incognito)
+                IncognitoMark(Bar.icon, if (incognito) scheme.primary else scheme.onSurfaceVariant)
             }
             ExpressiveMenu(expanded = incognitoMenu, onDismissRequest = { incognitoMenu = false }) {
                 menuItem(text = { Text("Close Incognito Tabs", color = scheme.error) }, leadingIcon = { Symbol(ArdiaSymbols.xmark, tint = scheme.error) }, onClick = {
