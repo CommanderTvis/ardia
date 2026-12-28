@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use ardia_state::actions::address_form;
 use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, ProfileId};
 use sha2::{Digest, Sha256};
@@ -25,7 +26,9 @@ impl SharedKeys {
 }
 
 fn key_of(was: &str, url: &str, n: u32) -> String {
-    let hash = Sha256::digest(format!("{was}\u{1}{url}\u{1}{n}"));
+    let (is_app, path, query, fragment) = address_form(url);
+    let page = format!("{is_app}\u{1}{path}\u{1}{query}\u{1}{fragment}");
+    let hash = Sha256::digest(format!("{was}\u{1}{page}\u{1}{n}"));
     let hash = hash[..16].iter().map(|byte| format!("{byte:02x}"));
     format!("tab-{}", hash.collect::<String>())
 }
@@ -35,10 +38,31 @@ mod tests {
     use std::sync::Arc;
 
     use ardia_state::TabId;
+    use ardia_state::actions::same_address;
 
     use super::*;
     use crate::rebase_tests::default_profile;
     use crate::tests::{mac, open_win};
+
+    #[test]
+    fn two_addresses_give_one_key_exactly_if_they_count_as_the_same() {
+        let mut urls = vec![String::new(), "ardia://newtab/".to_owned()];
+        for scheme in ["https://", "http://"] {
+            for host in ["page.example", "www.page.example"] {
+                for path in ["", "/", "/a", "/a/", "/a//", "/b"] {
+                    for rest in ["", "?q=1", "?q=2", "#", "#part", "#/part", "?q=1#part"] {
+                        urls.push(format!("{scheme}{host}{path}{rest}"));
+                    }
+                }
+            }
+        }
+        for a in &urls {
+            for b in &urls {
+                let is_one = key_of("tab-1", a, 0) == key_of("tab-1", b, 0);
+                assert_eq!(is_one, same_address(a, b), "{a} and {b}");
+            }
+        }
+    }
 
     #[test]
     fn a_key_another_tab_holds_is_never_given_again_whatever_page_that_tab_shows() {
