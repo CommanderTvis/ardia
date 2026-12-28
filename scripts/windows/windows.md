@@ -20,7 +20,8 @@ Logic is written once. Only code that calls the OS is written per platform.
 ## Status (#5416)
 
 Windows ships the GPUI app: `make-installer.ps1` and `smoke-gpui.ps1` refuse a folder without `ArdiaApp.dll`, so no
-installed build opens the WebUI shell on its own. The WebUI shell this document describes (Chromium's
+installed build opens the WebUI shell, not even when an old shortcut or registration still passes `--ardia-shell=webui`
+(#18837): the engine chooses that shell only where `ArdiaApp.dll` is missing. The WebUI shell this document describes (Chromium's
 `chrome.exe` as `Ardia.exe`, serving the shared desktop UI from `apps/desktop` at `chrome://ardia/`) was removed with
 its packaging, installer, `windows-alpha` feed and `windows.yml`; the last tree that had them is `da91d83d26`. The
 Windows engine still builds (x64 on CI's engine workflows, ARM64 on `mini`, `spec/engine/build-windows.md`) from
