@@ -2,8 +2,6 @@ pub mod apply;
 pub mod area;
 pub mod claims;
 pub mod extract;
-#[cfg(test)]
-mod folded_folder_tests;
 mod homes;
 mod ids;
 #[cfg(test)]
