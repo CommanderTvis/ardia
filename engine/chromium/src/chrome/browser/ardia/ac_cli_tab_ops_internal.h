@@ -103,7 +103,8 @@ class TabOp : public content::WebContentsObserver {
   void RepeatRead();
   void RepeatChecked(int hit);
   void PressAgain(int hit);
-  void StopRepeat(const char* why);
+  bool FirstFrameLeft();
+  void StopRepeat(bool refused = false);
 
   bool ModelFrameRefused();
   bool RetakeIfStale();

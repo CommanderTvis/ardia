@@ -16,9 +16,6 @@
 namespace ardia {
 namespace {
 
-constexpr char kFrameGone[] = "the clicked frame went away or can't be used";
-constexpr char kSomethingElse[] = "something else is at that point now";
-
 bool AxNodeDisabled(const base::DictValue& node) {
   const base::ListValue* properties = node.FindList("properties");
   if (!properties) {
@@ -328,12 +325,10 @@ void TabOp::Pressed(std::string type, CdpResult result) {
     return Press("mouseReleased");
   }
   if (presses_ < args_.click_count) {
-    const bool frame_gone =
-        !first_hit_frame_.empty() &&
-        !FrameWithToken(web_contents(), first_hit_frame_);
-    if (frame_gone || CliAnyFrameRefused(web_contents())) {
-      return StopRepeat(kFrameGone);
+    if (FirstFrameLeft() || CliAnyFrameRefused(web_contents())) {
+      return StopRepeat(true);
     }
+    repeating_ = true;
     hits_.ForgetScroll();
     return HitAt(point_, -1,
                  base::BindOnce(&TabOp::RepeatHit, weak_factory_.GetWeakPtr()));
@@ -453,51 +448,57 @@ void TabOp::RepeatHit(int hit) {
   if (args_.force || NodeOf(hit) == Node(first_hit_frame_, first_hit_dom_)) {
     return PressAgain(hit);
   }
-  repeating_ = true;
   TakeTree();
 }
 
 void TabOp::RepeatRead() {
-  repeating_ = false;
   if (target_ >= 0) {
     const int frame = model_->FrameWithToken(recheck_frame_);
     target_ = frame >= 0 ? model_->Find(frame, recheck_dom_) : -1;
     if (target_ < 0) {
-      return StopRepeat(kSomethingElse);
+      return StopRepeat();
     }
   }
-  HitAt(point_, target_,
-        base::BindOnce(&TabOp::RepeatChecked, weak_factory_.GetWeakPtr()));
+  hits_.HitAt(point_, target_,
+              base::BindOnce(&TabOp::RepeatChecked, weak_factory_.GetWeakPtr()),
+              !model_->items_truncated);
 }
 
 void TabOp::RepeatChecked(int hit) {
   if (hit < 0 || NodeOf(hit).first != first_hit_frame_ ||
       BlockerOf(*model_, hit, target_) >= 0 ||
       ControlAt(hit) != first_control_) {
-    return StopRepeat(kSomethingElse);
+    return StopRepeat();
   }
   if (target_ < 0 && first_control_ == Node()) {
     const int first = model_->Find(model_->items[hit].frame, first_hit_dom_);
     if (first < 0 || (!model_->IsAncestor(hit, first) &&
                       !model_->IsAncestor(first, hit))) {
-      return StopRepeat(kSomethingElse);
+      return StopRepeat();
     }
   }
   PressAgain(hit);
 }
 
 void TabOp::PressAgain(int hit) {
-  const bool frame_gone = (first_document_left_ && !args_.force) ||
-                          (!first_hit_frame_.empty() &&
-                           !FrameWithToken(web_contents(), first_hit_frame_));
-  if (HitFrameRefused(web_contents(), *model_, hit) || frame_gone) {
-    return StopRepeat(kFrameGone);
+  repeating_ = false;
+  if (HitFrameRefused(web_contents(), *model_, hit) || FirstFrameLeft()) {
+    return StopRepeat(true);
   }
   Press("mousePressed");
 }
 
-void TabOp::StopRepeat(const char* why) {
+bool TabOp::FirstFrameLeft() {
+  return first_document_left_ ||
+         (!first_hit_frame_.empty() &&
+          !FrameWithToken(web_contents(), first_hit_frame_));
+}
+
+void TabOp::StopRepeat(bool refused) {
   ++CliCounts().clicks_blocked;
+  const char* why = refused || FirstFrameLeft()
+                        ? "the clicked frame went away or can't be used"
+                        : "something else is at that point now";
   Fail(base::StringPrintf("stopped after %d of %d clicks: %s", presses_,
                           args_.click_count, why));
 }

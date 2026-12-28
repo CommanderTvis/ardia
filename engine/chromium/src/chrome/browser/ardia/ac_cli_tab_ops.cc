@@ -66,9 +66,12 @@ void TabOp::DidFinishNavigation(content::NavigationHandle* navigation) {
             0) {
       model_document_changed_ = true;
     }
-    if (pressing_ && frame &&
+    if (pressing_ && !args_.force && frame &&
         frame->GetDevToolsFrameToken().ToString() == first_hit_frame_) {
       first_document_left_ = true;
+      if (repeating_) {
+        return StopRepeat();
+      }
     }
     if (!pressing_ && navigation->IsInPrimaryMainFrame()) {
       Fail("the page navigated before Ardia finished reading it");
