@@ -509,13 +509,9 @@ fn tidied_into(s: &BrowserState, group: &GroupId, turn: u8, pins: bool) -> Optio
         },
         window: group.window_id.clone(),
         order,
-        homes: group
-            .tab_ids
-            .iter()
-            .map(|id| (id.clone(), s.tabs[id].pinned_url.clone()))
-            .collect(),
         moved: group.tab_ids.clone(),
         closed: Vec::new(),
+        keepers: Vec::new(),
         groups: 1,
     })
 }
