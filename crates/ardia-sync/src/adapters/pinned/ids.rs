@@ -56,6 +56,11 @@ impl<'a> Ids<'a> {
         saved.or_else(|| page.map(|page| app_new_tab_address(page.to_owned())))
     }
 
+    pub(super) fn is_back_on(&self, key: &str, url: &str) -> bool {
+        let is_back = self.arrives_with(&[PIN_TAB], key, "u").is_some();
+        is_back && !self.shows_another_page(key, url)
+    }
+
     pub(super) fn shows_another_page(&self, key: &str, url: &str) -> bool {
         let page = self.arrives_with(&[PIN_TAB], key, "u");
         page.is_some_and(|page| !same_address(page, url)) && !self.is_at(key, url)

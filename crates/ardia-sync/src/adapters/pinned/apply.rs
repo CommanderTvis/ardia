@@ -335,6 +335,9 @@ pub fn pinned_state(
     let mut moved_on: IndexMap<String, Vec<TabId>> = IndexMap::new();
     let shares_tabs = s.profiles.get(profile).is_some_and(|p| p.sync_tabs);
     let can_be_own = |t: &Tab| !shares_tabs || (left.may_be(t) && !left.is_untouched(t));
+    if !shares_tabs {
+        left.give_keys_back(&mut s, profile, &ids);
+    }
     for wid in &search {
         let Some(w) = s.windows.get(wid) else {
             continue;
