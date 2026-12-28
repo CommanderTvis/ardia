@@ -103,6 +103,7 @@ fn left_after(fates: &[Fate]) -> [usize; 4] {
             visits: 1,
             last_visit: START,
             visit_times: vec![START],
+            earlier_visit: None,
         })
         .collect();
     let rows = Arc::new(Rows::default());
