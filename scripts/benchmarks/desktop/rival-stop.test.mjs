@@ -209,7 +209,7 @@ const running = (pid) => {
   return state !== "" && !state.startsWith("Z");
 };
 
-const callsOf = (parent, call) => spawnSync("ps", ["-eo", "pid=,ppid=,args="], { encoding: "utf8" }).stdout
+const callsOf = (parent, call) => spawnSync("ps", ["-A", "-ww", "-o", "pid=,ppid=,args="], { encoding: "utf8" }).stdout
   .split("\n").filter((line) => Number(line.trim().split(/\s+/)[1]) === parent && line.includes(call)).map((line) => Number(line.trim().split(/\s+/)[0]));
 
 const takeOf = (parent, call = "perflab --take") => callsOf(parent, call).length > 0;
@@ -474,7 +474,7 @@ test("a cancel during a take that hangs ends the bench and leaves no take runnin
   child.kill("SIGTERM");
   assert.equal((await exited)[0], 143, output.stderr);
   assert.ok(Date.now() - sent < 20_000, `the cancel took ${Date.now() - sent} ms`);
-  const taking = () => spawnSync("ps", ["-eo", "args="], { encoding: "utf8" }).stdout.includes(`perflab --take energy-${child.pid} `);
+  const taking = () => spawnSync("ps", ["-A", "-ww", "-o", "args="], { encoding: "utf8" }).stdout.includes(`perflab --take energy-${child.pid} `);
   assert.equal(await until(() => !taking(), 2000), true, "the hung take outlived the bench");
 });
 
