@@ -59,13 +59,17 @@ impl Drop for Medium {
 }
 
 fn ansi_text(bytes: &[u8]) -> String {
+    text_in(CP_ACP, bytes)
+}
+
+fn text_in(code_page: u32, bytes: &[u8]) -> String {
     let end = bytes
         .iter()
         .position(|byte| *byte == 0)
         .unwrap_or(bytes.len());
     let mut wide = vec![0; end];
     let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
-    let length = unsafe { MultiByteToWideChar(CP_ACP, flags, &bytes[..end], Some(&mut wide)) };
+    let length = unsafe { MultiByteToWideChar(code_page, flags, &bytes[..end], Some(&mut wide)) };
     String::from_utf16_lossy(&wide[..length as usize])
 }
 
