@@ -10,6 +10,8 @@ mod native_popover_size;
 mod native_windows;
 #[path = "../password_popover.rs"]
 mod password_popover;
+#[path = "../question_keys.rs"]
+mod question_keys;
 #[path = "../quit_question_attached.rs"]
 mod quit_question_attached;
 #[path = "../webkit_exit_teardown.rs"]
@@ -30,6 +32,7 @@ pub(super) fn run() {
         Some("native_popover_size") => native_popover_size::run(),
         Some("native_windows") => native_windows::run(),
         Some("password_popover") => password_popover::run(),
+        Some("question_keys") => question_keys::run(),
         Some("quit_question_attached") => quit_question_attached::run(),
         Some("webkit_exit_teardown") => webkit_exit_teardown::run(),
         Some("webkit_native") => webkit_native::run(),
