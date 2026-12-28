@@ -209,10 +209,10 @@ public class ArdiaTabManager extends FrameLayout {
     interface Natives {
         long createTab(boolean isPrivate);
 
-        WebContents getWebContents(long nativeTab);
+        WebContents getWebContents(long tabHandle);
 
-        void setZoomFactor(long nativeTab, double zoomFactor);
+        void setZoomFactor(long tabHandle, double zoomFactor);
 
-        void closeTab(long nativeTab);
+        void closeTab(long tabHandle);
     }
 }
