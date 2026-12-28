@@ -52,10 +52,14 @@ pin such a tab was (#18569). When the pin comes back, the tab gets that pin's ke
 another tab already has the key. The page is still there twice, once as the pin and once as the ordinary tab, after a restart in
 between, with "All Open Tabs" synced (#18763), and with "Share tabs across windows" and more than one window (#18775).
 
-After each sync, all windows take over the pins of the first window whose pins changed, looking at the front one first. A pin
+After each sync, all windows take over the pins of the first window whose pins changed, looking at the focused one first. A pin
 that's only placed in another window is dropped if something else changed in front, and the next sync removes it everywhere
-(#18925). So if a returning pin's tab is only open in another window, the pin gets a new tab in the front window, and the open
-tab becomes that other window's copy of it.
+(#18925). So if a returning pin's tab is only open in another window than the profile's first one, the pin gets a new tab there,
+and all windows get a sleeping copy as usual. Only then does the open tab take the place of its window's copy
+(`open_copies.rs`). It takes over everything the windows compare, so it never counts as a change of its own.
+
+A returning pin takes no tab in a split view, in any window. The split remembers what the tab was when the split was made. Ending
+it would make the tab an ordinary one again, and the pin would be gone. The pin gets a new tab, and the open one stays beside it.
 
 What stays:
 

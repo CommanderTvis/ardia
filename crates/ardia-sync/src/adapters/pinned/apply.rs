@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::homes::{member_home, row_home};
 use super::ids::{Ids, gid, tid};
+use super::open_copies::take_places_of_copies;
 use super::removed_pins::LeftOver;
 use super::shared_key::SharedKeys;
 use super::small::arrange_window;
@@ -268,12 +269,20 @@ pub fn apply_pinned(
                     let folds =
                         super::folds_of(&next.state, profile, true, PIN_NEST_GROUP, visible);
                     let wrote = next.changed.then(|| (orig.clone(), next.state.clone()));
-                    (next.changed.then_some(next.state), (true, folds, wrote))
+                    let open = next.open_elsewhere;
+                    (
+                        next.changed.then_some(next.state),
+                        (true, folds, wrote, open),
+                    )
                 }
-                None => (None, (false, Vec::new(), None)),
+                None => (None, (false, Vec::new(), None, Vec::new())),
             },
         )
-        .is_some_and(|(applied, folds, wrote)| {
+        .is_some_and(|(applied, folds, wrote, open)| {
+            if !open.is_empty() {
+                let take = |s: &BrowserState| (take_places_of_copies(s, profile, &open), ());
+                cx.host.update_state(take);
+            }
             super::told_pages::forget_pages_sync_wrote(cx, profile, PIN_TAB, wrote);
             super::note_folds(cx, profile, folds);
             applied
@@ -283,6 +292,7 @@ pub fn apply_pinned(
 pub struct Applied {
     pub state: BrowserState,
     pub changed: bool,
+    pub open_elsewhere: Vec<(String, TabId)>,
 }
 
 pub fn pinned_state(
@@ -372,15 +382,18 @@ pub fn pinned_state(
         let is_free = !shares_tabs && !ids.tab_of_key.contains_key(key);
         is_free && ids.is_back(key) && !copies.iter().any(stays)
     });
-    let mut elsewhere: IndexMap<String, Vec<TabId>> = IndexMap::new();
+    let mut open_elsewhere: Vec<(String, TabId)> = Vec::new();
     for (key, copies) in open {
         let mut copies_here = copies.iter().filter_map(|id| s.tabs.get(id));
-        if let Some(here) = copies_here.find(|t| scope.contains(&t.window_id)) {
+        let is_free = |t: &Tab| s.split_of(t.id.as_str()).is_none();
+        let in_front = copies_here.find(|t| scope.contains(&t.window_id) && is_free(t));
+        if let Some(here) = in_front {
             kept.insert(key, here.clone());
         } else {
             kept.shift_remove(&key);
             ids.gets_a_new_tab(&key);
-            elsewhere.insert(key, copies);
+            open_elsewhere.extend(copies.iter().map(|id| (key.clone(), id.clone())));
+            moved_on.entry(key).or_default().extend(copies);
         }
     }
     let shared = shares_tabs.then(|| SharedKeys::beside(&s, profile));
@@ -859,23 +872,6 @@ pub fn pinned_state(
             Arc::make_mut(w).tab_ids.push(TabId::new(id.as_str()));
         }
     }
-    let mut copies_of_pins: HashSet<TabId> = HashSet::new();
-    for (key, copies) in &elsewhere {
-        let is_placed = ids
-            .tab_of_key
-            .get(key)
-            .is_some_and(|id| pins.contains_key(id));
-        let mut windows: HashSet<WindowId> = HashSet::new();
-        for id in copies.iter().filter(|_| is_placed) {
-            if let Some(tab) = tab_mut(&mut s, id.as_str())
-                && windows.insert(tab.window_id.clone())
-            {
-                tab.pin = Some(TabPin::Row);
-                copies_of_pins.insert(id.clone());
-            }
-        }
-    }
-    s.groups = Arc::new(groups::leave_groups(&s.groups, &copies_of_pins));
     let standalone: HashSet<TabId> = tile_order
         .iter()
         .filter(|id| s.tabs.get(id.as_str()).is_some_and(|t| t.pin.is_some()))
@@ -1088,6 +1084,7 @@ pub fn pinned_state(
     Some(Applied {
         state: s,
         changed: changed_state && !same,
+        open_elsewhere,
     })
 }
 
