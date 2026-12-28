@@ -7,14 +7,18 @@ import { STUCK } from "../lib/stuck.mjs";
 
 const folder = "scripts/ci";
 const shortWaits = [
-  /\btimeout["']?\s*:\s*(?!STUCK\b)[\w.]/g,
+  /\btimeout["']?\s*:\s*(?!STUCK\s*(?:[,})]|$))\S/g,
   /(?<!\\)\$\{?SECONDS\}? +-[gl][et] +\d/g,
   /\(\( *SECONDS *[<>]=? *\d/g,
   /\bfor +_ +in +\$\(seq\b/g,
-  /(?<!\b(?:until|while +!) +(?:IFS=\S* +)?)\bread\b[^\n;|&]* -\w*t *\d/g,
 ];
-const offenders = (source) => shortWaits
-  .flatMap((pattern) => [...source.matchAll(pattern)].map((found) => source.slice(0, found.index).split("\n").length)).sort((a, b) => a - b);
+const timedRead = /\bread\b[^\n;|&]* -\w*t *\d/g;
+const retriedRead = /\b(?:until|while +!) +(?:IFS=\S* +)?(?=read\b(?:[^\n;|&]|<&)*;\s*do\s+(?!(?:exit|return|break)\b))/g;
+const offenders = (source) => {
+  const retried = new Set([...source.matchAll(retriedRead)].map((found) => found.index + found[0].length));
+  const found = [...shortWaits.flatMap((pattern) => [...source.matchAll(pattern)]), ...[...source.matchAll(timedRead)].filter(({ index }) => !retried.has(index))];
+  return found.map(({ index }) => source.slice(0, index).split("\n").length).sort((a, b) => a - b);
+};
 
 test("a CI script test only gives up when it is stuck, never because the computer is busy (#18745)", () => {
   const files = readdirSync(join(root, folder)).filter((name) => name.endsWith(".test.mjs"));
@@ -45,6 +49,13 @@ test("the CI script wait rule rejects short limits and allows waits for an event
     "timeout : 10000",
     "timeout:\n  10000",
     '"timeout": 10000',
+    "timeout: (5000),",
+    'timeout: "5000",',
+    "timeout: STUCK / 1000,",
+    "timeout: STUCK_SOON,",
+    "until read -r -t 1 result || exit 7; do :; done",
+    "until read -r -t 1 result; do exit 7; done",
+    "while ! read -r -t 1 result; do break; done",
   ]) assert.deepEqual(offenders(`\n${bad}`), [2], bad);
   for (const good of [
     'spawnSync("bash", args, { timeout: STUCK })',
@@ -53,6 +64,8 @@ test("the CI script wait rule rejects short limits and allows waits for an event
     "assert.match(step.run, /\\$SECONDS -ge 300/, id);",
     "sleep() { SECONDS=1000; }",
     "timeout:\n  STUCK,",
+    "{ timeout: STUCK }",
+    "{\n  timeout: STUCK\n}",
     'while ! IFS= read -r -t 1 result <&3; do [[ -d "$RUNNER_TEMP" ]] || exit 1; done',
     "for line in $(seq 300); do echo \"$line\"; done",
     "timeout() { return 1; }",
