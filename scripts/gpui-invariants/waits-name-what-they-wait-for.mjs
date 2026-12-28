@@ -3,15 +3,27 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { read, root, withoutComments } from "../lib/gpui-source.mjs";
+import { maskLiterals, read, root, withoutComments } from "../lib/gpui-source.mjs";
+import { topLevelArgs } from "../lib/rust-structure.mjs";
 
-const neverDone = /\bwait_\w+\(([^;|{}]*)\|[^|;]*\|\s*(?:\{\s*)?false\b([^;]*)/g;
-const shortLimit = /\bDuration::from_millis\(\s*\d{1,3}\s*\)/;
+const neverDone = /^(?:&\s*(?:mut\s+)?)?(?:move\s+)?\|\|\s*(?:false|\{\s*false\s*\})$/;
+const shortLimit = /^(?:std::time::)?Duration::from_millis\(\s*\d{1,3}\s*\)$/;
+const argsAt = (code, open) => {
+  let depth = 0;
+  for (let at = open; at < code.length; at++) {
+    if (code[at] === "(") depth++;
+    else if (code[at] === ")" && --depth === 0) return topLevelArgs(code.slice(open, at + 1).replace(/\|[^|]*\|/g, "||"));
+  }
+  return [];
+};
 const offenders = (source) => {
-  const code = withoutComments(source);
-  return [...code.matchAll(neverDone)]
-    .filter(([, before, after]) => !shortLimit.test(before + after))
-    .map((found) => code.slice(0, found.index).split("\n").length);
+  const code = maskLiterals(withoutComments(source));
+  return [...code.matchAll(/\bwait_\w+\(/g)]
+    .filter((call) => {
+      const args = argsAt(code, call.index + call[0].length - 1);
+      return args.some((arg) => neverDone.test(arg)) && !args.some((arg) => shortLimit.test(arg));
+    })
+    .map((call) => code.slice(0, call.index).split("\n").length);
 };
 
 test("no Rust test waits for a condition that is never true, which always burns the whole time limit (#19014)", () => {
@@ -31,6 +43,9 @@ test("the never-true wait rule rejects long waits in any shape and allows real c
     "let _ = f.wait_for(Duration::from_millis(5000), |_| false);",
     "wait_until_settled(&buffer, &app, || false);",
     "let _ = wait_pumping(r, || false, Duration::from_secs(3));",
+    "wait_for(&buffer, &app, move |lines, app| false);",
+    "(wait_for(&buffer, &app, |_| false), f.wait_for(Duration::from_millis(300), |_| false));",
+    'wait_for(&named(")"), &app, |_| false);',
   ]) assert.deepEqual(offenders(`\n${bad}`), [2], bad);
   for (const good of [
     "wait_until_settled(&buffer, &app, || !app.links_wait_on_hooks());",
@@ -39,5 +54,13 @@ test("the never-true wait rule rejects long waits in any shape and allows real c
     "let _ = wait_pumping(r, || false, Duration::from_millis(300));",
     "fn wait_for(app: &AppCoordinator, found: impl Fn(&[Value]) -> bool) -> Vec<Value> {",
     "wait_for(&buffer, &app, found);\nlet none = list(|_| false);",
+    "wait_for(&buffer, &app, ready).iter().any(|_| false);",
+    "wait_for(&buffer, &app, |_| false == app.has_pending_work());",
+    "wait_for(&buffer, &app, |_| { false == app.has_pending_work() });",
+    'let example = "wait_for(&buffer, &app, |_| false)";',
+    'let example = "say \\"hi\\" wait_for(&buffer, &app, |_| false)";',
+    'let example = b"wait_for(&buffer, &app, |_| false)";',
+    'let example = r#"a "quoted" wait_for(&buffer, &app, |_| false)"#;',
+    'let example = br#"wait_for(&buffer,\n&app, |_| false)"#;',
   ]) assert.deepEqual(offenders(good), [], good);
 });
