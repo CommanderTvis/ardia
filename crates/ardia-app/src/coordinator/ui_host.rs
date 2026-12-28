@@ -359,6 +359,7 @@ impl UiHost for AppCoordinator {
         if self.backend != EngineBackend::Mac {
             return None;
         }
+        self.tab_views(tab_id)?;
         let engine_tab = self.engine_tab(tab_id)?;
         let side = self.side.get()?;
         let engine = self.engine()?;

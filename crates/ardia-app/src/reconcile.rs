@@ -3559,6 +3559,59 @@ mod little_frame_tests {
     }
 
     #[test]
+    fn a_links_new_tab_on_the_mac_says_its_page_frame_before_the_window_takes_its_view() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, engine) = coordinator_with_backend(EngineBackend::Mac);
+        let settle = |app: &AppCoordinator| {
+            for _ in 0..12 {
+                if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                    break;
+                }
+            }
+        };
+        let window = app.store().snapshot().window_order[0].clone();
+        app.attach_app_window(
+            &window,
+            ardia_engine::NativeWindowHandle(std::ptr::dangling_mut::<std::ffi::c_void>()),
+            Rect::new(240.0, 45.0, 700.0, 560.0),
+        );
+        let opener = new_tab(&app, &window, "https://opener.test/", None);
+        settle(&app);
+        let engine_window = app
+            .engine_window(&window)
+            .expect("the window has a Browser");
+        let opener_page = app.engine_tab(&opener).expect("the opener has a page");
+        let link = engine
+            .simulate_link_tab(engine_window, opener_page, "foreground_tab")
+            .expect("Chromium inserts the link's tab");
+        engine
+            .set_page(link, "https://linked.test/", false)
+            .expect("page");
+        engine.emit(ardia_engine::EngineEvent::UrlChanged {
+            tab: link,
+            url: "https://linked.test/".into(),
+        });
+        engine.emit(ardia_engine::EngineEvent::TabActivated {
+            window: engine_window,
+            tab: link,
+        });
+        settle(&app);
+        let tab = app.state_tab(link).expect("the link's tab is listed");
+        assert_eq!(
+            app.store()
+                .snapshot()
+                .active_tab(window.as_str())
+                .map(|shown| shown.id.clone()),
+            Some(tab.clone()),
+            "the link's tab comes to the front"
+        );
+        assert!(
+            ardia_ui::UiHost::page_frame(&*app, &tab).is_some(),
+            "the window can't ask whether the new tab has drawn, so it can't keep the opener's page up until it does"
+        );
+    }
+
+    #[test]
     fn little_ardia_frame_and_chromium_loading_color_updates() {
         let frame = little_ardia_frame([900.0, 640.0]);
         assert_eq!((frame.width, frame.height), (900.0, 640.0));
