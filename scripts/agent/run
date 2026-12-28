@@ -1030,7 +1030,7 @@ list_what_goes_public() {
   [[ -z "$files" ]] || printf '%s\n' "$files" | sed -n '1,20s/^/run:   /p' >&2
   ((count <= 20)) || say "  and $((count - 20)) more"
 }
-first_words() { printf '%s\n' "$1" | sed 's/^.*}gh: /gh: /' | awk 'NF { print substr($0, 1, 200); exit }'; }
+first_words() { printf '%s\n' "$1" | sed 's/^.*}gh: /gh: /' | awk 'NF && !said++ { print substr($0, 1, 200) }'; }
 refuse_missing_downloads() {
   local run wanted name listed answered kept has why missing=""
   for run in $(printf '%s\n' $downloads | awk -F / '!seen[$1]++ { print $1 }'); do
