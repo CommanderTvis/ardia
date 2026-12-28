@@ -6937,7 +6937,7 @@ mod tests {
                 (0x54, alt_shift, "the toolbar's focus"),
                 (0x50, alt_shift, "the new tab group bubble"),
                 (0x4E, alt_shift, "a split view"),
-                (0x31, alt, "another tab"),
+                (0x32, alt, "another tab"),
                 (0x39, alt, "another tab"),
                 (0x61, alt, "another tab"),
                 (0x69, alt, "another tab"),
