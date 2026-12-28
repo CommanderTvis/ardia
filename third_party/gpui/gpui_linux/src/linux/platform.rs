@@ -161,10 +161,14 @@ impl LinuxCommon {
         let (power_sender, power_receiver) = calloop::channel::channel();
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
-        let text_system = Arc::new(crate::linux::CosmicTextSystem::with_font_system(
-            crate::linux::font_index::font_system(),
-            &crate::linux::desktop_font::desktop_ui_family(),
-        ));
+        let text_system = {
+            let ui_family = crate::linux::desktop_font::desktop_ui_family();
+            let (fonts, late_fonts) = crate::linux::font_index::font_system(&ui_family);
+            Arc::new(
+                crate::linux::CosmicTextSystem::with_font_system(fonts, &ui_family)
+                    .with_late_fonts(late_fonts),
+            )
+        };
         #[cfg(not(any(feature = "wayland", feature = "x11")))]
         let text_system = Arc::new(gpui::NoopTextSystem::new());
 
@@ -1178,6 +1182,10 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().primary_display()
     }
 
+    fn pointer_position(&self) -> Option<(gpui::DisplayId, gpui::Point<gpui::Pixels>)> {
+        self.connection.borrow().pointer_position()
+    }
+
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
         self.connection.borrow().displays()
     }
@@ -1236,11 +1244,15 @@ impl Platform for LinuxPlatform {
         let _ = (done_tx.send(Ok(None)), options);
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
-        let identifier = self.connection.borrow().window_identifier();
+        let (identifier, picker) = {
+            let connection = self.connection.borrow();
+            (connection.window_identifier(), connection.picker_opened())
+        };
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
         self.foreground_executor()
             .spawn(async move {
+                let _picker = picker;
                 let title = if options.directories {
                     "Open Folder"
                 } else {
@@ -1293,7 +1305,10 @@ impl Platform for LinuxPlatform {
         let _ = (done_tx.send(Ok(None)), directory, suggested_name);
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
-        let identifier = self.connection.borrow().window_identifier();
+        let (identifier, picker) = {
+            let connection = self.connection.borrow();
+            (connection.window_identifier(), connection.picker_opened())
+        };
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
         self.foreground_executor()
@@ -1302,6 +1317,7 @@ impl Platform for LinuxPlatform {
                 let suggested_name = suggested_name.map(|s| s.to_owned());
 
                 async move {
+                    let _picker = picker;
                     let mut request_builder =
                         ashpd::desktop::file_chooser::SaveFileRequest::default()
                             .identifier(identifier.await)
@@ -1575,7 +1591,7 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().write_to_primary(item)
     }
 
-    fn write_to_clipboard(&self, item: ClipboardItem) {
+    fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
         self.connection.borrow().write_to_clipboard(item)
     }
 
@@ -1722,13 +1738,36 @@ pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn read_fd_with_timeout(
-    mut fd: filedescriptor::FileDescriptor,
+    fd: filedescriptor::FileDescriptor,
     timeout: Duration,
+) -> Result<Vec<u8>> {
+    read_fd(fd, |_| Ok(timeout))
+}
+
+#[cfg(feature = "wayland")]
+pub(super) fn read_fd_up_to(
+    fd: filedescriptor::FileDescriptor,
+    limit: usize,
+    within: Duration,
+) -> Result<Vec<u8>> {
+    let started = std::time::Instant::now();
+    read_fd(fd, |read| {
+        anyhow::ensure!(read <= limit, "more than {limit} bytes on the pipe");
+        let left = within.checked_sub(started.elapsed());
+        left.with_context(|| format!("the pipe took longer than {within:?}"))
+    })
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn read_fd(
+    mut fd: filedescriptor::FileDescriptor,
+    mut wait: impl FnMut(usize) -> Result<Duration>,
 ) -> Result<Vec<u8>> {
     fd.set_non_blocking(true)?;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
+        let timeout = wait(buffer.len())?;
         let mut poll_fds = [filedescriptor::pollfd {
             fd: fd.as_raw_fd(),
             events: filedescriptor::POLLIN,
@@ -1845,9 +1884,9 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
         (57, _) => 'n',
         (58, _) => 'm',
         (59, false) => ',',
-        (59, true) => '>',
+        (59, true) => '<',
         (60, false) => '.',
-        (60, true) => '<',
+        (60, true) => '>',
         (61, false) => '/',
         (61, true) => '?',
 
@@ -2665,6 +2704,53 @@ mod tests {
         );
     }
 
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn xkb_state(layout: &str, shift: bool) -> State {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            "pc105",
+            layout,
+            "",
+            None,
+            xkb::COMPILE_NO_FLAGS,
+        )
+        .expect("test keymap should compile");
+        let mut state = State::new(&keymap);
+        if shift {
+            let shift = keymap.mod_get_index(xkb::MOD_NAME_SHIFT);
+            state.update_mask(1 << shift, 0, 0, 0, 0, 0);
+        }
+        state
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_non_latin_layout_maps_shifted_comma_and_period_to_angle_brackets() {
+        let state = xkb_state("ru", true);
+        for (key_name, key, key_char) in [("AB08", "<", "Б"), ("AB09", ">", "Ю")] {
+            let keycode = state.get_keymap().key_by_name(key_name).unwrap();
+            let keystroke = keystroke_from_xkb(&state, modifiers_from_xkb(&state), keycode);
+            assert_eq!(keystroke.key, key);
+            assert_eq!(keystroke.key_char.as_deref(), Some(key_char));
+        }
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn guess_ascii_matches_the_us_layout() {
+        for shift in [false, true] {
+            let state = xkb_state("us", shift);
+            for keycode in (0..=255).map(Keycode::new) {
+                if let Some(guess) = guess_ascii(keycode, shift) {
+                    let keystroke = keystroke_from_xkb(&state, modifiers_from_xkb(&state), keycode);
+                    assert_eq!(keystroke.key, guess.to_string(), "{keycode:?} {shift}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_is_within_click_distance() {
         let zero = Point::new(px(0.0), px(0.0));
@@ -2789,6 +2875,42 @@ mod tests {
 
             let bytes = read_fd_with_timeout(pipe.read, PIPE_READ_TIMEOUT).unwrap();
             assert_eq!(bytes, b"hello clipboard");
+        }
+
+        #[cfg(feature = "wayland")]
+        #[test]
+        fn a_bounded_read_stops_at_its_limit_and_when_a_writer_dribbles() {
+            use super::super::{read_fd, read_fd_up_to};
+            let sent = |bytes: usize| {
+                let mut pipe = filedescriptor::Pipe::new().unwrap();
+                pipe.write.write_all(&vec![b'a'; bytes]).unwrap();
+                pipe
+            };
+            let pipe = sent(100);
+            drop(pipe.write);
+            let whole = read_fd_up_to(pipe.read, 100, PIPE_READ_TIMEOUT).unwrap();
+            assert_eq!(whole.len(), 100);
+
+            let pipe = sent(101);
+            let huge = read_fd_up_to(pipe.read, 100, PIPE_READ_TIMEOUT).unwrap_err();
+            assert!(huge.to_string().contains("more than 100 bytes"));
+
+            let pipe = sent(10);
+            let late = read_fd_up_to(pipe.read, 100, Duration::ZERO).unwrap_err();
+            assert!(late.to_string().contains("took longer"));
+
+            let mut pipe = sent(1);
+            let mut waits = 0;
+            let dribbled = read_fd(pipe.read, |read| {
+                assert_eq!(read, waits);
+                anyhow::ensure!(waits < 5, "no time left");
+                waits += 1;
+                if waits > 1 {
+                    pipe.write.write_all(b"a")?;
+                }
+                Ok(PIPE_READ_TIMEOUT)
+            });
+            assert!(dribbled.unwrap_err().to_string().contains("no time left"));
         }
 
         #[test]

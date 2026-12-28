@@ -1,7 +1,8 @@
 # Ardia for Android
 
 The native app uses Compose, WebView and the Rust mobile core. The default build installs as Ardia Rust
-(`com.shivamhwp.ardiarust`) alongside Expo. The release workflow still ships Expo.
+(`com.shivamhwp.ardiarust`), beside the released app. `android-release.yml` ships this app as
+`com.ardia.browser.android`, in place of the older Expo app.
 
 ## Build
 
@@ -60,14 +61,36 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Pair by scanning a Mac code or entering a recovery phrase. Select a sync folder or configure Drive with
   `ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID` for the development build. Register the exact package and
   signing certificate in the same Google project as the Mac client.
+- A sync folder that belongs to another app, such as Nextcloud, is written under the final name, never renamed or
+  replaced, and read back only after that app reports a size (#18486). Nextcloud uploads after the file is closed: a
+  rename before that leaves an empty file on the server, and a read downloads the empty copy over the new one. Only the
+  phone's own storage gets a hidden temporary file and a rename.
+- Once the bytes are handed to such an app, the file stays, also when sync stops or can't confirm it in time: the app
+  finishes the upload. Removing it during the upload makes Nextcloud drop the uploads queued behind it, which leaves
+  those files empty. Only a file that comes back with other contents is removed.
+- Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
+  can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
+- Lists of old sync devices are newest first and `SyncPairing.uniqueIds` keeps the first 16, so the oldest are forgotten.
+- Stop Syncing runs in the app's scope, not the page's, and takes turns with connecting and renaming on one lock.
 - Password filling requires a compatible WebView, synced logins and device authentication.
 - Browse for Me and Pinch to Summarize can use a connected ChatGPT plan. Reader supports images, text
   sizes, typefaces and themes.
 - To enable Talk to Me, run `scripts/phonon/build-phonon-android --abi arm64-v8a --print-dir` from
   the repository root. Pass the printed directory as `-PardiaPhononDir=<directory>` and select the same
   ABI when building. The APK includes the engine and its third-party notices.
+  Its choices live in the Rust settings. The old `talk_to_me` copies stay until a later launch finds them there,
+  because settings are written in the background (#14446). Only turning it off removes that copy at once.
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
+
+## Interface styles
+
+Classic is laid out like the iPhone app and drawn with solid fills. Its bars are separate floating shapes with the page
+between them, where Material 3 joins the controls in one capsule. The buttons and their order are the same in both
+(#13308).
+
+Classic draws no shadows: bars, cards, menus and floating panels have a thin edge instead (#15211). Take a surface's
+shadow from `liftOf` or `Modifier.lifted`, which only raise it in Material 3.
 
 ## Address field
 
@@ -82,6 +105,41 @@ after a call is over, because WebView doesn't report when a page stops capturing
 playing an audio or video element aloud, is also never unloaded for memory (#14406). Sound made only with Web Audio
 isn't heard (#13833).
 
+## Pictures of tabs
+
+A tab's picture is a file in `files/pictures`. Pictures of Incognito tabs stay in memory (`PictureShelf`), and every
+start deletes picture files that no open or archived tab owns.
+
+## Retrying a download
+
+Retry opens the address in a background tab. `DownloadRetries` remembers which failed download the tab is for. Once the
+tab asks for the file it closes again and leaves the Archive, unless it showed a page before. The failed row goes when the
+retried download starts, not at the tap, so a declined retry can be tried again. iPhone does the same (`DownloadRetry.swift`),
+but keeps the last Incognito tab open: closing it ends Incognito, which deletes its downloads.
+
+## Finding a download's file
+
+A Downloads row finds its file by name, then size, then the time it was made (`saved_file` in
+`crates/ardia-mobile-store/src/downloads.rs`, shared with the iPhone). The size counts only if every listed row with that
+name has the same number in `received_bytes` and `expected_bytes`. Two rare cases are accepted (#17898), since telling them
+apart would need a new saved field:
+
+- Rows from before #17898 can hold a length the server announced wrongly. If such a row's file is exactly as long as another
+  row with its name says, the other row opens it, whether that row's own length is right or wrong.
+- A file that was edited to exactly the size of another download with its name opens from that download's row.
+
+## Download addresses
+
+Clearing history or Clear Data on Exit blanks the addresses of the downloads it covers, and a finished download keeps only
+its site. A blanked address stays blank when that download ends, so Retry on it only says to download the file again from its
+page (#15935).
+
+## Deleting a site from History
+
+"Delete All Visits to This Site" deletes every page whose host is the one the row shows, in all Spaces: `www.`, http or
+https and the port make no difference, and other subdomains stay (`urls_of_site` in `crates/ardia-mobile-store`).
+`deleteUrls` takes exact addresses and is only for removals that come from sync (#16480).
+
 ## System entry points
 
 The share sheet, Quick Settings tiles, the Search and Mac Tabs widgets and `ardia://` links match the Expo app.
@@ -89,6 +147,12 @@ Links signed with the key in `no_backup/link-key` act right away. Unsigned `ardi
 field. The Mac Tabs widget and `ardia://mac-tabs` follow `ardia_sync_offered`. The share sheet and widgets read
 `files/System/snapshot.json`. Sends the sheet couldn't finish stay in the `ardia-share-sends` preferences and retry
 when sync next connects, for up to a day. Expo's snapshot, queue and pinned page shortcuts carry over.
+
+## Copied and shared links
+
+`copyLink`, `shareLink` and the tab export in `ui/` drop trackers with the core's `cleanUrl`, the desktop's rule. If the
+core can't load, the link goes out as it is. `conventions.test.mjs` lists every place that writes to the clipboard or
+share sheet on both phones and fails on a new one.
 
 ## Release
 

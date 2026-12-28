@@ -25,7 +25,7 @@ There are two channels (`.agents/guides/releasing-reference.md` › Channels):
   landing-page refresh. It's a GitHub prerelease, so the site's download,
   the README and fetch-engine (all on `releases/latest`) keep pointing at stable.
 - **Stable** (`0.2.37`): everything below. From the candidate to publish, the checks take about 45 min: CI's
-  `gpui-smoke` and `gpui-update-smoke` jobs (`gpui-smoke.sh` against the newest published stable), then the stable
+  `gpui-smoke`, `gpui-smoke-rn` and `gpui-update-smoke` jobs (`gpui-smoke.sh` against the newest published stable), then the stable
   perf gate's preparation and two timed rounds (about 40 min), all in `scripts/benchmarks/desktop/stable-gate.sh`
   under one perflab lock. The site's benchmarks run on the Mac mini beside them or after publishing, never in front of
   it. Its perf is compared with the previous **stable** release, never a nightly.
@@ -69,7 +69,7 @@ For each fix:
      The quick nightly gate). On a FAIL don't publish: report the failing rows with both medians and the per-round
      deltas, and find the cause like any regression. Publish over a FAIL only when the owner says so in the thread
      ("publish over the gate"), by hand ("Promoting a dry run" in step 5), and say in the report which rows failed.
-   - Smoke test: CI's `gpui-smoke` and `gpui-update-smoke` jobs, all of which must pass (step 4). Its update test runs
+   - Smoke test: CI's `gpui-smoke`, `gpui-smoke-rn` and `gpui-update-smoke` jobs, all of which must pass (step 4). Its update test runs
      the nightly's own appcast item twice: a copy of the previous nightly on Stable must not be offered it, one on
      Nightly must install it.
    - Publishing tags the commit the dry run built and runs `publish.sh` (a prerelease; the merged feed goes onto the
@@ -99,7 +99,7 @@ For each fix:
 **The Mac app is the GPUI app** (`.agents/guides/releasing-reference.md` › The GPUI app as the Mac app): dispatch the
 loop above, or a stable, with `version` and `dry_run`; `gpui_ref` defaults to the dispatched commit, whose checks must
 be green. CI builds `crates/ardia-app` as `com.ardia.browser`, refuses an engine older than the newest release's
-Chromium, signs and notarizes it, and its `gpui-smoke` and `gpui-update-smoke` jobs (`gpui-smoke.sh` against the newest published build
+Chromium, signs and notarizes it, and its `gpui-smoke`, `gpui-smoke-rn` and `gpui-update-smoke` jobs (`gpui-smoke.sh` against the newest published build
 of the release's own channel: the appcast item on that channel, Sparkle and, on CI, the delta from that build,
 entitlement parity and data carry-over) must pass before publish. The carry-over is `carryover.sh --gpui` from
 a React Native build (the build it replaces, else the newest React Native stable the feed still offers: 0.2.50 for
@@ -163,7 +163,11 @@ the videos, docs and version bumps. Each bold lead says what the user can do or 
 broken; no file names, flags or commit hashes. Items that came from an outside contributor's PR, or a
 commit co-authored by one, end with `Thanks, [@handle](<PR url>).` (README step 5); check
 `git log --format='%h %an %(trailers:key=Co-authored-by)' v<previous>..HEAD` and the merged PRs
-(`gh pr list --state merged --search "merged:>=<previous release date>"`) so nobody is missed.
+(`gh pr list --state merged --search "merged:>=<previous release date>"`) so nobody is missed. Then run
+`scripts/release/note-credits.mjs <notes file>`: it reads each thanked PR on GitHub and fails when that PR
+continues someone else's or holds their commits and the notes don't thank them. Run it for stable and phone
+notes too; `nightly.mjs` runs it for a nightly by itself. If it is wrong about a PR you have read, pass
+`nightly.mjs --credit-checked <PR>`, which skips only that one and names it in the output.
 
 Check it renders: `pnpm -C apps/site build` and grep the headline in
 `apps/site/dist/release-notes/index.html` (or preview it on port 4321, the "site" launch config).
@@ -191,6 +195,10 @@ dist/<version>/export/Ardia.app/Contents/Resources/Extensions/ublock/manifest.js
 pinned `UBO_VERSION` followed by ubo.sh's patch level as a fourth part (`1.75.0.8`: uBO refreshes its cached
 scriptlets when that version changes, so our patches reach existing profiles), and the smoke test's "uBlock blocks an ad script" check passes. An error means
 the release is odd (no digest, a version mismatch): keep the old pin and say so in the report.
+
+Profiles updating from `1.77.4b45` or later keep their compiled filter lists while `compiledMagic` is unchanged. When the
+pin moves, always raise `compiledMagic` in both `ubo.sh` copies, then run
+`node --test packages/ardiacore/tests/ubo-compiled-lists.test.mjs` and record the values it reports in that file.
 
 For a stable bump (`nightly.mjs` does it for a nightly), append a row to `plugins.<name>` in `apps/browser/official-plugins-history.json`
 for each plugin with a published `macos-arm64` artifact in `apps/browser/official-plugins.json`, even when the pin
@@ -245,9 +253,10 @@ Notarization adds a few minutes per submission.
 ## 4. Smoke test the build
 
 Every release, either channel, runs `gpui-smoke.sh` on its signed zip and appcast before publish: CI's
-`gpui-smoke` runs launch, UX and carry-over on the signed app while Apple notarizes it.
+`gpui-smoke` carries data over from the previous GPUI build and `gpui-smoke-rn` from a React Native build, both on
+the signed app and at the same time.
 `gpui-update-smoke` checks the final stapled ZIP, appcast and updates while `dmg` builds and notarizes the
-Apple Silicon disk image from that ZIP. Both jobs must pass before `publish`. Locally, on a build from `release.sh`:
+Apple Silicon disk image from that ZIP. All three jobs must pass before `publish`. Locally, on a build from `release.sh`:
 
 ```bash
 .claude/skills/release/scripts/gpui-smoke.sh dist/<version> <version>     # dist/<version>-rc for a candidate
@@ -411,7 +420,7 @@ Launch checks run on separate runners (`.agents/guides/releasing-reference.md` �
 the same build as a release candidate (`release.sh --rc`, signed and notarized), published nowhere. Its preflight
 fails on everything a real run would, except a nightly that's already released at the checkout's build and still the
 newest build (the feed must list it; a published tag alone fails), which
-only warns (`publish.sh --dry-run` refuses an already released stable anyway). Its `gpui-smoke` and
+only warns (`publish.sh --dry-run` refuses an already released stable anyway). Its `gpui-smoke`, `gpui-smoke-rn` and
 `gpui-update-smoke` jobs already ran the smoke test on it (step 4); to run it again locally, or to gate a stable on it:
 
 ```bash
@@ -553,7 +562,8 @@ the pinned key, a manifest installed apps would refuse, or a nightly on the stab
 publishing `publish.sh` downloads each feed it put up and fails when the live bytes differ. Report whether both feeds moved.
 
 When `windows-sign` failed, the release ships without the feed and installed apps keep offering the build before it.
-Sign it by hand from the run's `windows-release-*` artifacts (each downloads into its own folder), holding the publish
+First check that all six `Windows GPUI installer` jobs passed: the artifacts are uploaded before those jobs test them.
+Then sign it by hand from the run's `windows-release-*` artifacts (each downloads into its own folder), holding the publish
 lock (`publish-lock.sh`) so no publish moves the feeds meanwhile:
 
 ```bash
@@ -587,7 +597,7 @@ It reads the published DMG's size from GitHub, writes `apps/site/src/data/releas
 in `release.ts` come from it, `linux`, the Linux download, when the release has its tarball, `windows` when both
 GPUI installers are uploaded, and `intel`, the Intel Mac
 download, when it has `Ardia-<version>-x86_64.dmg`) and rewrites the README's links, labels and sizes.
-For a stable release with a Linux x64 tarball, it also writes `nix/stable.json` using GitHub's SHA-256 for that asset.
+For a stable release with a Linux x64 tarball, it also writes `nix/stable.json` using GitHub's SHA-256 for that asset and for the ARM64 tarball.
 Commit the updated Nix pin with the site metadata and README. If GitHub hasn't published the digest yet, rerun
 the command once it has.
 
@@ -677,8 +687,8 @@ Painted nightly section of `apps/videos/README.md`. For Remotion use the paired 
 (composition `fixes-<id>`, like `fixes-0245n3`; footage in `apps/videos/public/footage/fixes-<id>`, filmed in hidden
 instances, captured by pid). A film is data, never a copied folder. In `apps/videos/scripts/fixes`:
 
-1. `sessions-<id>.mjs` writes the sessions the scenes start from, with `writeSession` and the shared tabs, profiles and
-   titles from `sessions-lib.mjs` and the stand-in sites in `stand-ins.mjs`.
+1. `sessions-<id>.mjs` writes the sessions the scenes start from, with `writeSession`, the shared profile and
+   the demo settings from `sessions-lib.mjs`, and the sites with their titles from `stand-ins.mjs`.
 2. `fixes-<id>.json` lists the segments (scene, title, body, cam, lead, tail; `dropEvents` for recorded event kinds the
    film shouldn't draw). Scenes are `scenes/<name>.mjs`; `gpui-run.mjs <scene>…` films them on both GPUI builds
    (`BEFORE_APP`, `AFTER_APP`, the DMGs' apps) with the frame tap, and `film-<id>.sh` runs the whole film
