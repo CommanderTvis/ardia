@@ -61,6 +61,15 @@ impl<'a> Ids<'a> {
         is_back && !self.shows_another_page(key, url)
     }
 
+    pub(super) fn comes_loose(&self, key: &str) -> bool {
+        let is_listed = |folder: &str| {
+            let names = [PIN_GROUP, PIN_NEST_GROUP].map(|prefix| format!("{prefix}{folder}"));
+            names.iter().any(|name| self.visible.contains_key(name))
+        };
+        let folder = self.arrives_with(&[PIN_TAB], key, "g");
+        self.arrives_with(&[PIN_TAB], key, "u").is_some() && !folder.is_some_and(is_listed)
+    }
+
     pub(super) fn shows_another_page(&self, key: &str, url: &str) -> bool {
         let page = self.arrives_with(&[PIN_TAB], key, "u");
         page.is_some_and(|page| !same_address(page, url)) && !self.is_at(key, url)

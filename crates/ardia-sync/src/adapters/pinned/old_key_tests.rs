@@ -1763,3 +1763,166 @@ fn the_note_about_a_removed_pin_goes_when_its_tab_is_closed() {
     settle(&[c, b]);
     assert_eq!(noted(), 0);
 }
+
+fn windows_with(m: &Mac, home: &str) -> WindowId {
+    let s = m.store.snapshot();
+    let mut tabs = s.tabs.values().filter(|t| t.pin_home() == home);
+    tabs.next().expect(home).window_id.clone()
+}
+
+fn second_window(m: &Mac) -> [WindowId; 2] {
+    let s = m.store.snapshot();
+    let front = super::home_window(&s, &default_profile()).expect("a window");
+    let mut others = s.windows.keys().filter(|w| **w != front);
+    let other = others.next().expect("a second window").clone();
+    [front, other]
+}
+
+fn pin_in(m: &Mac, window: &WindowId) -> TabId {
+    let s = m.store.snapshot();
+    let mut here = s.windows[window].tab_ids.iter();
+    let pin = here.find(|id| s.tabs[*id].pin_home() == MAIL);
+    pin.expect("the pin in this window").clone()
+}
+
+fn come_back_loose(macs: &[Mac; 3], path: &str, turned_off: bool) {
+    let [a, b, c] = macs;
+    wait_for_later_time(macs);
+    put_into(a, "New");
+    let tab = pinned_tab(a, MAIL);
+    let tabs = vec![tab.clone()];
+    edit(a, Action::RemoveFromGroups { tabs });
+    let pin = Some(TabPin::Row);
+    edit(a, Action::SetPin { tab, pin });
+    if turned_off {
+        a.engine.enter_phrase(path, &c.words()).unwrap();
+    }
+    settle(&[a, b, c]);
+    settle(&[a, b, c]);
+}
+
+fn assert_the_pin_is_there(macs: &[Mac; 3], case: &str) {
+    for m in macs {
+        for window in mail_by_window(m) {
+            let count = window.iter().filter(|(_, is_pin)| *is_pin).count();
+            assert_eq!(count, 1, "{case}: {} {:?}", m.name, mail_by_window(m));
+        }
+    }
+}
+
+#[test]
+fn a_pin_that_comes_back_loose_is_kept_if_its_tab_is_open_in_the_second_window() {
+    for case in 0..16 {
+        let bits = [1, 2, 4, 8].map(|bit| case & bit != 0);
+        let [turned_off, b_had_it, is_loaded, more_changes] = bits;
+        let (macs, folder) = three_with_a_folder(b_had_it, false);
+        let [a, b, c] = &macs;
+        open_win(&b.store, &default_profile(), Some(OTHER));
+        b.cycles(2);
+        let [front, other] = second_window(b);
+        let left = pin_in(b, &other);
+        edit(b, Action::ActivateTab { tab: left.clone() });
+        let window = front.clone();
+        edit(b, Action::FocusWindow { window });
+        if turned_off {
+            a.engine.stop(false);
+        }
+        unpin_by_hand(c);
+        settle(&[c, b]);
+        if !is_loaded {
+            open(b, &other, OTHER);
+            let tabs = vec![left];
+            edit(b, Action::SleepTabs { tabs });
+        }
+        let window = front.clone();
+        edit(b, Action::FocusWindow { window });
+        settle(&[b, c]);
+        let case = format!(
+            "turned off {turned_off}, b had it {b_had_it}, loaded {is_loaded}, more changes {more_changes}"
+        );
+        let open_there = mails_in(b, &other).len() + mails_in(b, &front).len();
+        assert_eq!(open_there, 1, "{case}");
+        if more_changes {
+            let window = windows_with(a, MAIL);
+            let tab = open(a, &window, NEWS);
+            let pin = Some(TabPin::Row);
+            edit(a, Action::SetPin { tab, pin });
+        }
+        come_back_loose(&macs, &pstr(folder.path()), turned_off);
+        assert_the_pin_is_there(&macs, &case);
+    }
+}
+
+fn mails_in(m: &Mac, window: &WindowId) -> Vec<TabId> {
+    let s = m.store.snapshot();
+    let members = pinned_group_members(&s.groups);
+    let is_open = |id: &&TabId| {
+        let t = &s.tabs[*id];
+        t.url == MAIL && t.pin.is_none() && !members.contains(&t.id)
+    };
+    let here = s.windows[window].tab_ids.iter().filter(is_open);
+    here.cloned().collect()
+}
+
+#[test]
+fn a_tab_that_was_pinned_again_by_hand_is_no_longer_the_old_pin() {
+    let (macs, folder) = three_with_a_folder(true, false);
+    let [a, b, c] = &macs;
+    let on_b = remove_it(&macs);
+    let own = b.store.snapshot().tabs[&on_b].pin_key().to_owned();
+    let noted = || super::removed_pins::noted_pins(&mut b.engine.memory.lock());
+    assert_eq!(noted(), 1);
+    let tab = on_b.clone();
+    let pin = Some(TabPin::Row);
+    edit(b, Action::SetPin { tab, pin });
+    settle(&[b, c]);
+    unpin_by_hand(c);
+    settle(&[c, b]);
+    let left = b.store.snapshot().tabs[&on_b].clone();
+    assert!(left.pin.is_none());
+    assert_eq!(noted(), 0);
+    wait_for_later_time(&macs);
+    put_into(a, "New");
+    let path = pstr(folder.path());
+    a.engine.enter_phrase(&path, &c.words()).unwrap();
+    settle(&[a, b, c]);
+    let left = b.store.snapshot().tabs[&on_b].clone();
+    assert_eq!((left.pin_key(), left.pin.is_some()), (own.as_str(), false));
+    assert!(is_in_folder(b, "New"));
+}
+
+#[test]
+fn a_noted_tab_that_is_a_pin_again_keeps_its_own_key() {
+    let m = mac("pc-pinned-again");
+    let window = open_win(&m.store, &default_profile(), Some(OTHER));
+    let tab = open(&m, &window, MAIL);
+    let left = super::removed_pins::left_over_from(tab.as_str(), "was");
+    let pin = Some(TabPin::Row);
+    let id = tab.clone();
+    edit(&m, Action::SetPin { tab, pin });
+    let arrives = [id.as_str(), "was"].map(|key| format!("{PIN_TAB}{key}"));
+    let page = json!({"u": MAIL, "ti": "Mail", "pos": "a0"});
+    let records = arrives.clone().map(|key| (key, page.clone()));
+    let after = synced_with(&m.store.snapshot(), &records, &arrives, &left);
+    assert_eq!(after.tabs[&id].pin_key(), id.as_str());
+    assert!(after.tabs[&id].pin.is_some());
+}
+
+#[test]
+fn a_pin_that_arrives_changes_no_key_of_an_ordinary_tab_in_another_window() {
+    let m = mac("pc-ordinary");
+    let first = open_win(&m.store, &default_profile(), Some(OTHER));
+    let tabs = [MAIL, DOCS].map(|url| open(&m, &first, url));
+    open_win(&m.store, &default_profile(), Some(OTHER));
+    let s = m.store.snapshot();
+    assert_ne!(super::home_window(&s, &default_profile()), Some(first));
+    let new = format!("{PIN_TAB}new");
+    let removed = format!("{PIN_TAB}{}", tabs[0]);
+    let page = json!({"u": NEWS, "ti": "News", "pos": "a0"});
+    let records = [(new.clone(), page), (removed.clone(), Value::Null)];
+    let after = synced(&s, &records, &[new, removed]);
+    for tab in &tabs {
+        assert_eq!(after.tabs[tab].pin_key(), tab.as_str());
+    }
+    assert!(after.tabs.values().any(|t| t.pin_home() == NEWS));
+}

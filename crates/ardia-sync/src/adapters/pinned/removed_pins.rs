@@ -104,8 +104,7 @@ pub fn note_removals_that_arrived(
     next: &BrowserState,
 ) {
     let (was_pinned, is_pinned) = (pinned_members(prev), pinned_members(next));
-    let loose = || loose_tabs(next, profile, &is_pinned);
-    let removed = loose().filter_map(|t| {
+    let removed = loose_tabs(next, profile, &is_pinned).filter_map(|t| {
         let was = prev.tabs.get(&t.id)?;
         let was_pin = was.pin.is_some() || was_pinned.contains(&t.id);
         was_pin.then(|| (t.pin_key().to_owned(), &**was))
@@ -117,12 +116,8 @@ pub fn note_removals_that_arrived(
         return;
     }
     let keys = removed.map(|(key, was)| (key, was.pin_key().to_owned()));
-    let keys: Vec<(String, String)> = keys.filter(|(key, was)| key != was).collect();
-    let open: HashSet<&str> = loose().map(Tab::pin_key).collect();
-    with_left_over(cx, profile, |left| {
-        left.was_pin.retain(|key, _| open.contains(key.as_str()));
-        left.was_pin.extend(keys);
-    });
+    let keys = keys.filter(|(key, was)| key != was);
+    with_left_over(cx, profile, |left| left.was_pin.extend(keys));
 }
 
 pub fn note_left_over(
@@ -132,12 +127,15 @@ pub fn note_left_over(
     state: &ScopeState,
     base: &dyn Fn(&str) -> Option<Value>,
 ) {
-    if mode(cx, profile) != Mode::On {
-        return;
-    }
     let members = pinned_members(s);
     let loose = || loose_tabs(s, profile, &members);
     let keys: HashSet<&str> = loose().map(Tab::pin_key).collect();
+    if mode(cx, profile) != Mode::On {
+        with_left_over(cx, profile, |left| {
+            left.was_pin.retain(|key, _| keys.contains(key.as_str()));
+        });
+        return;
+    }
     let removed_here = loose().filter_map(|t| {
         let key = t.pin_key();
         let pin = base(&format!("{PIN_TAB}{key}"))?;

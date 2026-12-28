@@ -333,6 +333,7 @@ pub fn pinned_state(
     search.extend(s.windows.keys().filter(|w| !scope.contains(*w)).cloned());
     let mut kept: IndexMap<String, Arc<Tab>> = IndexMap::new();
     let mut moved_on: IndexMap<String, Vec<TabId>> = IndexMap::new();
+    let mut open: IndexMap<String, Vec<TabId>> = IndexMap::new();
     let shares_tabs = s.profiles.get(profile).is_some_and(|p| p.sync_tabs);
     let can_be_own = |t: &Tab| !shares_tabs || (left.may_be(t) && !left.is_untouched(t));
     if !shares_tabs {
@@ -354,14 +355,26 @@ pub fn pinned_state(
             } else if can_be_own(t) && ids.shows_another_page(t.pin_key(), &t.url) {
                 let copies = moved_on.entry(t.pin_key().to_owned()).or_default();
                 copies.push(id.clone());
-            } else if let Some(key) = &t.pin_key {
+            } else {
+                let key = t.pin_key().to_owned();
+                open.entry(key.clone()).or_default().push(id.clone());
                 let replace = kept
-                    .get(key)
+                    .get(&key)
                     .is_none_or(|other| !other.page.has_page() && t.page.has_page());
-                if replace {
-                    kept.insert(key.clone(), t.clone());
+                if t.pin_key.is_some() && replace {
+                    kept.insert(key, t.clone());
                 }
             }
+        }
+    }
+    open.retain(|key, _| !shares_tabs && !ids.tab_of_key.contains_key(key) && ids.comes_loose(key));
+    for (key, copies) in open {
+        let mut copies_here = copies.iter().filter_map(|id| s.tabs.get(id));
+        if let Some(here) = copies_here.find(|t| scope.contains(&t.window_id)) {
+            kept.insert(key, here.clone());
+        } else {
+            kept.shift_remove(&key);
+            moved_on.entry(key).or_default().extend(copies);
         }
     }
     let shared = shares_tabs.then(|| SharedKeys::beside(&s, profile));

@@ -52,6 +52,11 @@ pin such a tab was, and gives the tab that pin's key when the pin comes back (#1
 pin and once as the ordinary tab, after a restart in between, with "All Open Tabs" synced (#18763), and with "Share tabs across
 windows" and more than one window (#18775).
 
+After each sync, all windows take over the pins of the first window whose pins changed, looking at the front one first. If a
+returning pin took a tab that's only open in another window, and something else changed in front in the same sync, the pin was
+dropped again. The next sync then removed it everywhere (#18925). So a pin that comes back outside a folder only takes a tab in the front
+window. Otherwise it gets a new tab, and the open one stays an ordinary tab beside it.
+
 What stays:
 
 - A tab at the pin's page after a redirect, with a `#part`, or with `www.` or `http` is there beside the pin.
