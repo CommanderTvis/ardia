@@ -1268,6 +1268,14 @@ mod tests {
             );
         }
 
+        cx.update(|_| assert_eq!(press(ardia.page, WM_SYSCHAR, alt), WM_NULL));
+        cx.run_until_parked();
+        assert_eq!(
+            WINDOW_MENUS.take(),
+            [ardia.owner as isize],
+            "a press while the app is busy opens the menu once it is free"
+        );
+
         assert_eq!(press(ardia.page, WM_CHAR, 0), WM_CHAR, "a space is typing");
         assert_eq!(press(stranger.page, WM_SYSCHAR, alt), WM_SYSCHAR);
         unsafe { EnableWindow(ardia.owner, 0) };

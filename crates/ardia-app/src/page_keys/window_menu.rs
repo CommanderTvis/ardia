@@ -1,6 +1,5 @@
 use std::cell::Cell;
 
-use gpui::AppContext as _;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
@@ -69,21 +68,18 @@ pub(super) fn window_menu_key(
         return None;
     }
     let owner = hosted_page_owner(target)?;
-    let (window, mut cx) = watched_by(owner)?;
+    let (_, cx) = watched_by(owner)?;
     let repeat = lparam & (1 << 30) != 0;
     if !repeat {
-        cx.update_window(window, |_, _, cx| {
-            crate::counted::spawn_in_app(cx, async move |_| {
-                let keyboard = KEYBOARD.get();
-                let page_has_keyboard = hosted_page_owner((keyboard.holder)()) == Some(owner);
-                if page_has_keyboard && !WINDOW_MENU_OPEN.replace(true) {
-                    (keyboard.window_menu)(owner as HWND);
-                    WINDOW_MENU_OPEN.set(false);
-                }
-            })
-            .detach();
+        crate::counted::spawn_from(&cx, async move |_| {
+            let keyboard = KEYBOARD.get();
+            let page_has_keyboard = hosted_page_owner((keyboard.holder)()) == Some(owner);
+            if page_has_keyboard && !WINDOW_MENU_OPEN.replace(true) {
+                (keyboard.window_menu)(owner as HWND);
+                WINDOW_MENU_OPEN.set(false);
+            }
         })
-        .ok()?;
+        .detach();
     }
     Some(Route::Drop)
 }
