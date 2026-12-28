@@ -9,22 +9,37 @@ const ENGINES = {
   Windows: ["scripts/windows/engine/src", ...SHARED],
 };
 
+const unread = (name) => `a question named by ${name}`;
+
 function asked(source) {
   const text = withoutComments(source);
   const passedOn = [...text.matchAll(/"question",\s*([A-Za-z_]\w*)\s*\)/g)].flatMap(({ 1: name, index }) => {
-    const helper = [...text.slice(0, index).matchAll(/\b(\w+)\(([^;{}]*)\)\s*(?:const\s*)?\{/g)].filter(([, , takes]) => new RegExp(`\\b${name}\\b`).test(takes)).at(-1)?.[1];
-    const names = helper ? matches(text, new RegExp(`\\b${helper}\\(\\s*"(\\w+)"`, "g")) : [];
-    return names.length ? names : [`a question named by ${name}`];
+    const helper = [...text.slice(0, index).matchAll(/\b(\w+)\(([^;{}]*)\)\s*(?:const\s*)?\{/g)].filter(([, , takes]) => new RegExp(`\\b${name}\\b`).test(takes)).at(-1);
+    const calls = helper ? [...text.matchAll(new RegExp(`\\b${helper[1]}\\(\\s*(?:"(\\w+)"\\s*[,)]|([^,)]*))`, "g"))].filter((call) => call.index !== helper.index) : [];
+    return calls.length ? calls.map(([, literal, passed]) => literal ?? unread(passed.trim())) : [unread(name)];
   });
   return [...matches(text, /"question",\s*"(\w+)"/g), ...passedOn];
+}
+
+function refuses(code, from) {
+  const arm = code.slice(from).trimStart();
+  if (!arm.startsWith("{")) return /^(?:return\s+)?None\b/.test(arm);
+  let depth = 0;
+  let statements = "";
+  for (const letter of arm) {
+    if (letter === "}" && --depth === 0) break;
+    if (depth === 1) statements += letter;
+    if (letter === "{") depth += 1;
+  }
+  return /\breturn\s+None\b|(?:^|[;}])\s*None\s*$/.test(statements);
 }
 
 function unanswered(questions, { desktop, policy }) {
   const own = functionBody(desktop, "answer") ?? "";
   const shared = `${functionBody(policy, "decide") ?? ""}\n${functionBody(policy, "answer_json") ?? ""}`;
   return questions.filter((name) => {
-    const arms = [own, shared].flatMap((code) => matches(code, new RegExp(`"${name}"\\)?(?:\\s*\\|[^=]*)?\\s*=>([\\s\\S]{0,400})`, "g")));
-    return !arms.length || arms.some((arm) => /^\s*(?:\{\s*(?:let\b[^;]*;\s*)*)?(?:return\s+)?None\b/.test(arm));
+    const arms = [own, shared].flatMap((code) => [...code.matchAll(new RegExp(`"${name}"\\)?(?:\\s*\\|[^=]*)?\\s*=>`, "g"))].map((arm) => [code, arm.index + arm[0].length]));
+    return !arms.length || arms.some(([code, from]) => refuses(code, from));
   });
 }
 
@@ -46,6 +61,7 @@ test("the question check reads names on the next line and through a helper, and 
   assert.deepEqual(asked('question.Set("question",\n    "holdsTerminate");'), ["holdsTerminate"]);
   const helper = 'bool AskKey(const char* name, int at) {\n  question.Set("question", name);\n}\n';
   assert.deepEqual(asked(`${helper}AskKey("handleKey", 1);\nAskKey(\n    "preHandleKey", 2);`), ["handleKey", "preHandleKey"]);
+  assert.deepEqual(asked(`${helper}AskKey("handleKey", 1);\nAskKey(chosen, 2);\nAskKey(up ? "a" : "b", 3);`), ["handleKey", "a question named by chosen", 'a question named by up ? "a" : "b"']);
   assert.deepEqual(asked(helper), ["a question named by name"]);
   assert.deepEqual(unanswered(asked(helper), code), ["a question named by name"]);
 });
@@ -57,13 +73,16 @@ test("the question check notices one that is refused or unknown, wherever it wou
     return { ...code, [file]: edited };
   };
   const held = /Some\("holdsTerminate"\) => \{[^}]*\}/;
-  for (const none of ["return None,", "{\n                let policy = self.policy.read().clone();\n                return None;\n            }"]) {
+  for (const none of ["return None,", "{\n                let policy = self.policy.read().clone();\n                return None;\n            }", "{ drop(payload); return None; }", "{ if busy { log(); } None }", "{ note(); None }"]) {
     assert.deepEqual(unanswered(["dialogParent", "holdsTerminate"], refuse("desktop", held, `Some("holdsTerminate") => ${none}`)), ["holdsTerminate"], none);
   }
   for (const name of ["handleKey", "preHandleKey", "extensionActionShortcut", "swipeBack"]) {
     const arm = new RegExp(`"${name}" =>`);
     assert.deepEqual(unanswered(["dialogParent", name], refuse("policy", arm, `"${name}" => return None, "was" =>`)), [name]);
     assert.deepEqual(unanswered(["dialogParent", name], refuse("policy", arm, '"was" =>')), [name]);
+  }
+  for (const answer of ["{ if busy { return None; } return Some(held()); }", '{ match kind { _ => return None, } }\n            Some("later") => { drop(payload); return None; }']) {
+    assert.deepEqual(unanswered(["dialogParent", "holdsTerminate"], refuse("desktop", held, `Some("holdsTerminate") => ${answer}`)), [], answer);
   }
   assert.deepEqual(unanswered(["dialogParent", "somethingNew"], code), ["somethingNew"]);
 });
