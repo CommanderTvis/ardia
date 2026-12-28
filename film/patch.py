@@ -1,0 +1,111 @@
+import pathlib
+p=pathlib.Path("scripts/agent/film-flow-lib.mjs"); s=p.read_text()
+def sub(o,n):
+    global s; assert s.count(o)==1,(o[:60],s.count(o)); s=s.replace(o,n)
+sub('  peek: {\n    name: "peek",','''  "dialog-keys": {
+    name: "dialog-keys", description: "x", route: "ardia://newtab", fps: DEFAULT_FPS, window: "main", drawnByMacOS: true,
+    seed: { sidebarOpen: true, settings: { tabLayout: "sidebar" }, env: {} },
+    actions: [
+      { type: "rpc", method: "new_tab", params: { url: new URL("../../film/a.html", import.meta.url).href }, saveAs: "source", label: "open" },
+      { type: "wait", ms: 2500, label: "w1" },
+      { type: "rpc", method: "tabs.click", params: { tab: "$source.tab", x: 200, y: 200, force: true }, label: "to-second", motionMs: 300 },
+      { type: "wait", ms: 2500, label: "w2" },
+      { type: "wait", ms: 500, label: "s0", shot: "0-second-page" },
+      { type: "wait", ms: 4500, label: "print", press: [35, "0x100000"] },
+      { type: "wait", ms: 300, label: "s1", shot: "1-preview" },
+      { type: "wait", ms: 900, label: "pages", press: ["click", 870, 277] },
+      { type: "wait", ms: 300, label: "s1b", shot: "2-pages-menu" },
+      { type: "wait", ms: 500, label: "c", press: [8, "0"] }, { type: "wait", ms: 1500, label: "enter", press: [36, "0"] },
+      { type: "wait", ms: 300, label: "s2", shot: "3-custom" },
+      { type: "wait", ms: 300, label: "away", press: ["move", 95, 645] },
+      { type: "wait", ms: 1500, label: "cmd-left-0", press: [123, "0xB00000"] },
+      { type: "wait", ms: 300, label: "s2b", shot: "3b-empty-cmd-left" },
+      { type: "wait", ms: 700, label: "t1", press: [18, "0"] },
+      { type: "wait", ms: 1200, label: "cmd-left-1", press: [123, "0xB00000"] },
+      { type: "wait", ms: 300, label: "s3", shot: "4-after-first" },
+      { type: "wait", ms: 2000, label: "cmd-left-2", press: [123, "0xB00000"] },
+      { type: "wait", ms: 300, label: "s4", shot: "5-after-second" },
+      { type: "wait", ms: 1500, label: "cmd-r", press: [15, "0x100000"] },
+      { type: "wait", ms: 300, label: "s5", shot: "6-after-reload" },
+      { type: "wait", ms: 900, label: "let-go", press: [53, "0"] },
+    ],
+    keyframes: [{ label: "dialog", atSec: 5 }, { label: "after", atSec: 10 }],
+  },
+  "dialog-save": {
+    name: "dialog-save", description: "x", route: "ardia://newtab", fps: DEFAULT_FPS, window: "main", drawnByMacOS: true,
+    seed: { sidebarOpen: true, settings: { tabLayout: "sidebar" }, env: {} },
+    actions: [
+      { type: "rpc", method: "new_tab", params: { url: new URL("../../film/a.html", import.meta.url).href }, saveAs: "source", label: "open" },
+      { type: "wait", ms: 2500, label: "w1" },
+      { type: "rpc", method: "tabs.click", params: { tab: "$source.tab", x: 200, y: 200, force: true }, label: "to-second", motionMs: 300 },
+      { type: "wait", ms: 3000, label: "w2" },
+      { type: "wait", ms: 4500, label: "print", press: [35, "0x100000"] },
+      { type: "wait", ms: 4500, label: "save", press: [36, "0"] },
+      { type: "wait", ms: 300, label: "s1", shot: "1-panel" },
+      { type: "wait", ms: 900, label: "end", press: [124, "0"] },
+      { type: "wait", ms: 2500, label: "cmd-left", press: [123, "0xB00000"] },
+      { type: "wait", ms: 300, label: "s2", shot: "2-after-cmd-left" },
+      { type: "wait", ms: 1200, label: "t", press: [7, "0"] },
+      { type: "wait", ms: 300, label: "s3", shot: "3-typed-x" },
+      { type: "wait", ms: 1200, label: "cmd-a", press: [0, "0x100000"] },
+      { type: "wait", ms: 300, label: "s4", shot: "4-cmd-a" },
+      { type: "wait", ms: 1200, label: "esc", press: [53, "0"] },
+    ],
+    keyframes: [{ label: "panel", atSec: 11 }, { label: "after", atSec: 15 }],
+  },
+  "dialog-button": {
+    name: "dialog-button", description: "x", route: "ardia://newtab", fps: DEFAULT_FPS, window: "main", drawnByMacOS: true,
+    seed: { sidebarOpen: true, settings: { tabLayout: "sidebar" }, env: {} },
+    actions: [
+      { type: "rpc", method: "new_tab", params: { url: new URL("../../film/a.html", import.meta.url).href }, saveAs: "source", label: "open" },
+      { type: "wait", ms: 2500, label: "w1" },
+      { type: "rpc", method: "tabs.click", params: { tab: "$source.tab", x: 200, y: 200, force: true }, label: "to-second", motionMs: 300 },
+      { type: "wait", ms: 3000, label: "w2" },
+      { type: "wait", ms: 4500, label: "print", press: [35, "0x100000"] },
+      { type: "wait", ms: 300, label: "s1", shot: "1-preview" },
+      { type: "wait", ms: 2500, label: "cmd-left", press: [123, "0xB00000"] },
+      { type: "wait", ms: 300, label: "s2", shot: "2-after-cmd-left" },
+      { type: "wait", ms: 2500, label: "cmd-bracket", press: [33, "0x100000"] },
+      { type: "wait", ms: 300, label: "s3", shot: "3-after-cmd-bracket" },
+      { type: "wait", ms: 2500, label: "esc", press: [53, "0"] },
+      { type: "wait", ms: 300, label: "s4", shot: "4-after-esc" },
+      { type: "wait", ms: 2500, label: "cmd-left-page", press: [123, "0xB00000"] },
+      { type: "wait", ms: 300, label: "s5", shot: "5-cmd-left-on-the-page" },
+      { type: "wait", ms: 900, label: "let-go", press: [53, "0"] },
+    ],
+    keyframes: [{ label: "panel", atSec: 8 }, { label: "after", atSec: 11 }],
+  },
+  "dialog-webkit": {
+    name: "dialog-webkit", description: "x", route: "ardia://newtab", fps: DEFAULT_FPS, window: "main", drawnByMacOS: true,
+    seed: { sidebarOpen: true, settings: { tabLayout: "sidebar", pageEngine: "webkit" }, env: {} },
+    actions: [
+      { type: "rpc", method: "new_tab", params: { url: new URL("../../film/a.html", import.meta.url).href }, saveAs: "source", label: "open", motionMs: 300 },
+      { type: "wait", ms: 9000, label: "w1" },
+      { type: "wait", ms: 300, label: "click", press: ["click", 420, 240] },
+      { type: "wait", ms: 300, label: "away", press: ["move", 95, 645] },
+      { type: "wait", ms: 2500, label: "w2", shot: "0-second-page" },
+      { type: "wait", ms: 4500, label: "print", press: [35, "0x100000"] },
+      { type: "wait", ms: 300, label: "s1", shot: "1-dialog" },
+      { type: "wait", ms: 700, label: "field", press: ["click", 813, 299] },
+      { type: "wait", ms: 700, label: "two", press: [19, "0"] },
+      { type: "wait", ms: 500, label: "end", press: [124, "0"] },
+      { type: "wait", ms: 300, label: "s1b", shot: "2-typed-2" },
+      { type: "wait", ms: 2500, label: "cmd-left", press: [123, "0xB00000"] },
+      { type: "wait", ms: 300, label: "s2", shot: "3-after-cmd-left" },
+      { type: "wait", ms: 1000, label: "three", press: [20, "0"] },
+      { type: "wait", ms: 300, label: "s2b", shot: "4-typed-3" },
+      { type: "wait", ms: 1500, label: "cmd-r", press: [15, "0x100000"] },
+      { type: "wait", ms: 300, label: "s3", shot: "5-after-cmd-r" },
+      { type: "wait", ms: 1200, label: "esc", press: [53, "0"] },
+    ],
+    keyframes: [{ label: "panel", atSec: 17 }, { label: "after", atSec: 21 }],
+  },
+  peek: {
+    name: "peek",''')
+sub('''        const start = action.capture && deps.now() - anchorWallMs;
+''','''        const start = action.capture && deps.now() - anchorWallMs;
+        const { execFileSync: run } = await import("node:child_process");
+        if (action.press) run("/tmp/press", action.press.map(String));
+        if (action.shot) { run("screencapture", ["-x", `target/film/${side.side}-${action.shot}.png`]); console.log("SHOT", side.side, action.shot, JSON.stringify(await client.request(seq++, "tabs.list", {}).catch((e) => String(e))).slice(0, 700)); }
+''')
+p.write_text(s)
