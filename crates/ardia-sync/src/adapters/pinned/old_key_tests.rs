@@ -2239,3 +2239,162 @@ fn a_returning_pin_takes_no_tab_in_a_split_so_ending_the_split_never_removes_it(
         pins_are_there("after the split");
     }
 }
+
+fn own_addresses(macs: &[Mac; 3]) -> [Vec<String>; 3] {
+    macs.each_ref().map(|m| {
+        let s = m.store.snapshot();
+        let members = pinned_group_members(&s.groups);
+        let pins = s.tabs.values().filter(|t| members.contains(&t.id));
+        let homes = pins.map(|t| t.pin_home().to_owned());
+        homes.filter(|home| home != DOCS).collect()
+    })
+}
+
+fn sync_in_order(macs: &[Mac; 3], order: &str) {
+    for who in order.bytes() {
+        macs[usize::from(who - b'a')].cycles(1);
+    }
+}
+
+fn come_back_on_another_page(is_moved: bool) -> ([Mac; 3], tempfile::TempDir, TabId) {
+    let (macs, folder) = three_with_a_folder(false, false);
+    let [a, b, c] = &macs;
+    let group = {
+        let s = a.store.snapshot();
+        let docs = pinned_tab(a, DOCS);
+        s.group_of(docs.as_str()).expect(DOCS).id.clone()
+    };
+    let tab = pinned_tab(a, MAIL);
+    let tabs = vec![tab.clone()];
+    edit(
+        a,
+        Action::DropIntoGroup {
+            group,
+            tabs: tabs.clone(),
+        },
+    );
+    settle(&[a, b, c]);
+    assert_eq!(own_addresses(&macs), [[MAIL]; 3]);
+    unpin_by_hand(c);
+    settle(&[c, b]);
+    wait_for_later_time(&macs);
+    go_on(a, &tab, CHANGED, true);
+    if is_moved {
+        let (name, pinned) = ("New".into(), true);
+        edit(a, Action::GroupTabs { tabs, name, pinned });
+    }
+    (macs, folder, tab)
+}
+
+#[test]
+fn a_pin_that_comes_back_on_another_page_brings_its_own_address_with_it() {
+    for order in ["abc", "abb", "acc", "abcbc", "acbbc", "abcabc"] {
+        let (macs, _folder, tab) = come_back_on_another_page(true);
+        let [a, b, c] = &macs;
+        sync_in_order(&macs, order);
+        settle(&[b, c]);
+        assert_eq!(own_addresses(&macs), [[MAIL]; 3], "{order}");
+        settle(&[a, b, c]);
+        assert_eq!(own_addresses(&macs), [[MAIL]; 3], "{order}, all");
+        go_on(a, &tab, NEWS, true);
+        settle(&[a, b, c]);
+        assert_eq!(own_addresses(&macs), [[MAIL]; 3], "{order}, going on");
+    }
+}
+
+#[test]
+fn a_returned_pins_address_stays_or_changes_as_people_want_before_the_second_sync() {
+    for sets_the_address in [false, true] {
+        let (macs, _folder, _tab) = come_back_on_another_page(true);
+        let [a, b, c] = &macs;
+        sync_in_order(&macs, "ab");
+        let s = b.store.snapshot();
+        let members = pinned_group_members(&s.groups);
+        let mut pins = s
+            .tabs
+            .values()
+            .filter(|t| members.contains(&t.id) && t.pin_home() != DOCS);
+        let on_b = pins.next().expect("the pin is back").id.clone();
+        let want = if sets_the_address {
+            let (tab, url) = (on_b, Some(CHANGED.into()));
+            edit(b, Action::SetPinnedUrl { tab, url });
+            CHANGED
+        } else {
+            go_on(b, &on_b, NEWS, true);
+            MAIL
+        };
+        sync_in_order(&macs, "bbc");
+        settle(&[a, b, c]);
+        assert_eq!(
+            own_addresses(&macs),
+            [[want]; 3],
+            "sets it {sets_the_address}"
+        );
+    }
+}
+
+#[test]
+fn a_pin_that_was_only_browsed_on_offline_never_loses_its_address() {
+    for order in ["abc", "abbcc", "accbb"] {
+        let (macs, _folder, _tab) = come_back_on_another_page(false);
+        let [a, b, c] = &macs;
+        sync_in_order(&macs, order);
+        settle(&[a, b, c]);
+        let found = own_addresses(&macs);
+        assert!(
+            found.iter().all(|own| *own == found[0]),
+            "{order}: {found:?}"
+        );
+        assert!(found[0].iter().all(|own| own == MAIL), "{order}: {found:?}");
+    }
+}
+
+#[test]
+fn a_pin_that_leaves_its_folder_takes_no_address_record_along() {
+    let (macs, _folder) = three_with_a_folder(false, false);
+    let [a, b, c] = &macs;
+    put_into(a, "New");
+    settle(&[a, b, c]);
+    let tab = pinned_tab(b, MAIL);
+    let tabs = vec![tab.clone()];
+    edit(b, Action::RemoveFromGroups { tabs });
+    let pin = Some(TabPin::Row);
+    edit(b, Action::SetPin { tab, pin });
+    settle(&[b, a, c]);
+    settle(&[a, b, c]);
+    for m in &macs {
+        let inner = m.engine.inner.lock();
+        let records = inner.scopes.values().flat_map(|scope| scope.records.iter());
+        let mut homes = records.filter(|(key, _)| key.starts_with(PIN_HOME));
+        assert!(
+            homes.all(|(_, record)| record.v.is_null() || record.v == DOCS),
+            "{}",
+            m.name
+        );
+    }
+}
+
+#[test]
+fn an_address_is_only_sent_again_for_a_pin_that_is_back() {
+    let (macs, _folder) = three_with_a_folder(false, false);
+    let [a, b, c] = &macs;
+    put_into(a, "New");
+    settle(&[a, b, c]);
+    let key = pinned_tab(a, MAIL);
+    let tab = pinned_tab(a, MAIL);
+    go_on(a, &tab, CHANGED, true);
+    unpin_by_hand(c);
+    settle(&[c, b]);
+    sync_in_order(&macs, "abcabc");
+    for m in &macs {
+        let inner = m.engine.inner.lock();
+        for scope in inner.scopes.values() {
+            let is_there = |prefix: &str| {
+                let record = scope.records.get(&format!("{prefix}{key}"));
+                record.is_some_and(|record| !record.v.is_null())
+            };
+            let [pin, own] = [PIN_TAB, PIN_HOME].map(is_there);
+            assert!(pin || !own, "{}: an address without its pin", m.name);
+        }
+    }
+}
