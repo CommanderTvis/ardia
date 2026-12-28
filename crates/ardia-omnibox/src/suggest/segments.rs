@@ -34,10 +34,6 @@ impl<'c> Segment<'c> {
             self.anchored = Some((ranked, saved));
         }
     }
-
-    pub(super) fn completes(&self) -> bool {
-        self.pick.is_some() || (self.visits > 0 && self.anchored.is_some())
-    }
 }
 
 fn saved_without_anchor<'i>(index: &'i SuggestionIndex, url: &str) -> Option<&'i SavedRow> {

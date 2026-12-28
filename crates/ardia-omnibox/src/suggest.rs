@@ -817,7 +817,7 @@ fn suggest(
                     {
                         segment.folder = Some(ranked);
                     }
-                    if !completable && cut.is_none() {
+                    if !completable && cut.is_none() && c.visits > 0 && !current {
                         segment.offer_without_anchor(ranked, index, &q);
                     }
                     if c.visits > 0 {
@@ -888,7 +888,7 @@ fn suggest(
     let mut segment_saved: Option<&SavedRow> = None;
     if let Some((_, picked)) = segments
         .into_iter()
-        .filter(|(_, segment)| segment.completes())
+        .filter(|(_, segment)| segment.pick.is_some() || segment.anchored.is_some())
         .max_by(|(a, sa), (b, sb)| {
             sa.visits
                 .cmp(&sb.visits)
@@ -2239,6 +2239,11 @@ mod tests {
             ..saved("https://example.com/alpha#/inbox", "Inbox", None)
         };
         let routed = suggest_from("example.com/al", vec![route, team], mark());
+        assert_eq!(routed.completion, "pine/");
+
+        let mut marks = mark();
+        marks.insert(0, saved("https://example.com/alpha#top", "Top", None));
+        let routed = suggest_from("example.com/al", vec![route, team], marks);
         assert_eq!(routed.completion, "pine/");
 
         let engines = built_in_engines();
