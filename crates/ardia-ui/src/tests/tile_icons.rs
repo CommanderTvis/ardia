@@ -197,6 +197,16 @@ fn the_letters_panel_promises_what_an_empty_field_shows(cx: &mut TestAppContext)
         browser.redraw(cx);
         assert_eq!(browser.bounds(cx, "tile-letters-icon").is_some(), picked);
         assert_eq!(browser.bounds(cx, site).is_some(), !picked);
+        for now in [!picked, picked] {
+            let set = Action::SetTabIcon {
+                tab: tile.clone(),
+                icon: now.then(|| "symbol:star".to_owned()),
+            };
+            browser.act(cx, set);
+            browser.redraw(cx);
+            assert_eq!(browser.bounds(cx, "tile-letters-icon").is_some(), now);
+            assert_eq!(browser.bounds(cx, site).is_some(), !now);
+        }
         browser.keys(cx, "enter");
         browser.redraw(cx);
         let expected = if picked { SYMBOL } else { LETTERS };

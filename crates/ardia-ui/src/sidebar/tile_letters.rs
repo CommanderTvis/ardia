@@ -212,6 +212,13 @@ pub fn anchor_probe(window: &str, tab: &TabId) -> AnyElement {
     .into_any_element()
 }
 
+fn letters_placeholder(site_letter: &str, picked_icon: bool) -> String {
+    match picked_icon {
+        true => String::new(),
+        false => site_letter.to_owned(),
+    }
+}
+
 pub struct LettersView {
     window_key: String,
     tab: TabId,
@@ -224,6 +231,17 @@ pub struct LettersView {
 }
 
 impl LettersView {
+    fn follow_icon(&mut self, picked_icon: bool, cx: &mut Context<Self>) {
+        if self.picked_icon == picked_icon {
+            return;
+        }
+        self.picked_icon = picked_icon;
+        let placeholder = letters_placeholder(&self.site_letter, picked_icon);
+        self.input
+            .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        cx.notify();
+    }
+
     fn close(&self, window: &mut Window) {
         open(&self.window_key, None);
         window.refresh();
@@ -354,10 +372,7 @@ impl RenderOnce for LettersSlot {
             let key = key.clone();
             move |window, cx| {
                 let input = cx.new(|cx| {
-                    let placeholder = match picked_icon {
-                        true => String::new(),
-                        false => site_letter.clone(),
-                    };
+                    let placeholder = letters_placeholder(&site_letter, picked_icon);
                     let mut input = TextInput::new(placeholder, cx);
                     input.set_style(
                         InputStyle {
@@ -395,6 +410,7 @@ impl RenderOnce for LettersSlot {
                 }
             }
         });
+        view.update(cx, |view, cx| view.follow_icon(picked_icon, cx));
         let room = (
             crate::scale::points(window.viewport_size().width),
             crate::scale::points(window.viewport_size().height),
