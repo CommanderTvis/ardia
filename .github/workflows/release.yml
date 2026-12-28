@@ -1000,8 +1000,19 @@ jobs:
           wait_bg symbols
           cat "$prep/symbols.out"
           if [ -z "$MATCHED" ]; then wait_bg dependencies; fi
+      - &mac-check-cargo-copy
+        id: cargo-copy-fresh
+        name: Check whether main's copy of the Cargo cache needs a refresh
+        if: ${{ success() && needs.preflight.outputs.cache_scope == 'true' && needs.preflight.outputs.port_sha == github.sha && steps.cargo-inputs.outputs.channel != '' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          ARTIFACT: macos-${{ env.ARDIA_ARCH }}-release-cargo-${{ steps.cargo-inputs.outputs.channel }}-${{ steps.xcode.outputs.build }}.tar.zst
+          MATCHED_KEY: ${{ steps.gpui-cache.outputs.cache-matched-key }}
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release/macos-cargo-copy.sh copy-is-fresh || echo "upload=true" >> "$GITHUB_OUTPUT"
       - id: prepare-cache
-        if: ${{ success() && steps.gpui-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && (steps.gpui-cache.outputs.cache-hit != 'true' || steps.cargo-copy-fresh.outputs.upload == 'true') }}
         env: &release-cache-env
           PORT_SHA: ${{ needs.preflight.outputs.port_sha }}
           XCODE: ${{ steps.xcode.outputs.build }}
@@ -1081,16 +1092,13 @@ jobs:
           retention-days: 3
       - &mac-pack-cargo-copy
         id: cargo-copy
-        name: Pack main's copy of the Cargo cache unless a fresh one exists
-        if: ${{ success() && needs.preflight.outputs.cache_scope == 'true' && steps.prepare-cache.outcome == 'success' && steps.cargo-inputs.outputs.channel != '' }}
+        name: Pack main's copy of the Cargo cache
+        if: ${{ success() && steps.cargo-copy-fresh.outputs.upload == 'true' && steps.prepare-cache.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 5
         env:
           ARTIFACT: macos-${{ env.ARDIA_ARCH }}-release-cargo-${{ steps.cargo-inputs.outputs.channel }}-${{ steps.xcode.outputs.build }}.tar.zst
-          MATCHED_KEY: ${{ steps.gpui-cache.outputs.cache-matched-key }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          if .github/release/macos-cargo-copy.sh copy-is-fresh; then exit 0; fi
           .github/release/macos-cargo-copy.sh pack
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - &mac-upload-cargo-copy
@@ -1975,8 +1983,9 @@ jobs:
           scripts/release.sh "${args[@]}"
       - *mac-archive
       - *mac-verify
+      - *mac-check-cargo-copy
       - id: prepare-cache
-        if: ${{ success() && steps.engine.outputs.available == 'true' && steps.gpui-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && steps.engine.outputs.available == 'true' && (steps.gpui-cache.outputs.cache-hit != 'true' || steps.cargo-copy-fresh.outputs.upload == 'true') }}
         env: *release-cache-env
         run: *prepare-release-cache
       - id: enable-fast-zstd

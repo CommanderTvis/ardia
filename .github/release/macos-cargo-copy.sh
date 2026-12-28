@@ -103,10 +103,14 @@ fetch() {
 
 pack() {
   local folder out="$RUNNER_TEMP/macos-cargo-copy"
-  members=(-C "$(dirname "$GPUI_TARGET_DIR")" .gpui-target -C "$HOME")
+  members=(-C "$(dirname "$GPUI_TARGET_DIR")" .gpui-target)
+  cargo_members=()
   for folder in "${folders[@]:0:3}"; do
-    [[ ! -d $HOME/$folder ]] || members+=("$folder")
+    [[ ! -d $HOME/$folder ]] || cargo_members+=("$folder")
   done
+  if [[ ${#cargo_members[@]} -gt 0 ]]; then
+    members+=(-C "$HOME" "${cargo_members[@]}")
+  fi
   mkdir -p "$out"
   COPYFILE_DISABLE=1 tar --format=pax -cf - "${members[@]}" | zstd -T0 -1 -qf -o "$out/$ARTIFACT"
 }
