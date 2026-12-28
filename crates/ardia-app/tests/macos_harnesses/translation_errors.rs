@@ -6,6 +6,9 @@ use futures::FutureExt as _;
 use super::common::native::{Run, pump_until};
 
 const TOLD_FOR_EVERYTHING: &str = "Unable to Translate";
+const COMMON: [&str; 12] = [
+    "fr", "de", "es", "it", "pt", "ja", "ko", "ru", "tr", "pl", "vi", "nl",
+];
 
 fn answered<T>(mut answer: Answer<T>) -> Result<T, String> {
     let mut found = None;
@@ -31,10 +34,17 @@ pub(crate) fn run() {
         passed: 0,
     };
     let model = system_translator();
-    if !model.available() {
-        eprintln!("translation needs macOS 26, so there is nothing to ask");
+    let version = std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .expect("sw_vers");
+    let version = String::from_utf8_lossy(&version.stdout).into_owned();
+    let major: u32 = version.split('.').next().unwrap().parse().expect(&version);
+    if major < 26 {
+        eprintln!("skipping: macOS {version} has no translation to ask");
         return;
     }
+    run.check("the translation library loads", model.available());
     let unknown = translated(model.as_ref(), "xx");
     eprintln!("a language the Mac doesn't know: {unknown:?}");
     run.check(
@@ -49,22 +59,21 @@ pub(crate) fn run() {
         "a language the Mac doesn't know never gets ready",
         answered(model.ready("xx", "en")) == Ok(false),
     );
-    for source in ["fr", "de"] {
-        let status = answered(model.status(source, "en"));
-        let ready = answered(model.ready(source, "en"));
-        eprintln!("{source}: {status:?}, ready {ready:?}");
-        if status == Ok(LanguageStatus::Supported) && ready == Ok(false) {
-            let missing = translated(model.as_ref(), source);
-            run.check(
-                "a language that isn't downloaded is told apart",
-                missing
-                    == Ok(Answered {
-                        blocks: vec![None, None],
-                        problem: Some(Problem::NotInstalled),
-                    }),
-            );
-        }
-    }
+    let missing = COMMON.iter().find(|source| {
+        answered(model.status(source, "en")) == Ok(LanguageStatus::Supported)
+            && answered(model.ready(source, "en")) == Ok(false)
+    });
+    eprintln!("not downloaded here: {missing:?}");
+    run.check(
+        "a language that isn't downloaded is told apart",
+        missing.is_some_and(|source| {
+            translated(model.as_ref(), source)
+                == Ok(Answered {
+                    blocks: vec![None, None],
+                    problem: Some(Problem::NotInstalled),
+                })
+        }),
+    );
     eprintln!("{} passed, {} failed", run.passed, run.failures.len());
     std::process::exit(i32::from(!run.failures.is_empty()));
 }

@@ -161,7 +161,7 @@ impl Checks {
     }
 }
 
-pub(super) fn shows_another_page(from: &str, to: &str) -> bool {
+fn shows_another_page(from: &str, to: &str) -> bool {
     let page = |url: &str| {
         let (page, hash) = url.split_once('#').unwrap_or((url, ""));
         let route = hash.starts_with(['/', '!']).then(|| hash.to_owned());
@@ -358,6 +358,9 @@ impl AppCoordinator {
             .is_some_and(|listed| shows_another_page(&listed.url, url));
         let checking = {
             let book = &mut self.bridge.lock().translate;
+            if elsewhere {
+                book.waiting.remove(tab);
+            }
             if !elsewhere || book.loading.contains(tab) {
                 return;
             }

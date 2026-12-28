@@ -29,7 +29,7 @@ pub const FOLLOW_MS: u64 = 600;
 pub const DOCUMENT_POLL_MS: u64 = 250;
 pub const PROGRESS_AFTER_MS: u64 = 1200;
 pub const LANGUAGE_CHECK_GAP: Duration = Duration::from_secs(2);
-pub const LANGUAGE_CHECKS: u32 = 300;
+pub const LANGUAGE_WAIT: Duration = Duration::from_secs(600);
 const NO_ANSWER: &str = "the Mac's translation model didn't answer";
 const PAGE_CALL_DEADLINE: Duration = Duration::from_secs(10);
 const TOAST_MS: i64 = 4000;
@@ -1022,12 +1022,18 @@ impl AppCoordinator {
         }
         let mut token: Option<String> = None;
         let watch = FirstPassWatch::default();
+        let asked = {
+            let book = &mut self.bridge.lock().translate;
+            book.generations += 1;
+            book.waiting.insert(tab.clone(), book.generations);
+            book.generations
+        };
         let outcome = match self.languages_ready(&source, &target).await {
             Ok(true) => {
                 self.run_translation(tab, &source, &target, &mut token, watch.clone())
                     .await
             }
-            Ok(false) => return self.wait_for_languages(tab, source, target, origin),
+            Ok(false) => return self.wait_for_languages(tab, asked, source, target, origin),
             Err(error) => Err(error),
         };
         let progress = &watch.progress;
@@ -1121,24 +1127,14 @@ impl AppCoordinator {
     fn wait_for_languages(
         self: &Arc<Self>,
         tab: &TabId,
+        asked: u64,
         source: String,
         target: String,
         origin: TranslateOrigin,
     ) {
-        let Some(url) = self
-            .store
-            .snapshot()
-            .tab(tab.as_str())
-            .map(|listed| listed.url.clone())
-        else {
+        if !self.waits_for_languages(tab, asked) {
             return;
-        };
-        let wait = {
-            let book = &mut self.bridge.lock().translate;
-            book.generations += 1;
-            book.waiting.insert(tab.clone(), book.generations);
-            book.generations
-        };
+        }
         self.translate_toast(
             tab,
             &format!("Translating to {}…", self.language_name(&target)),
@@ -1147,13 +1143,14 @@ impl AppCoordinator {
         );
         let (me, clock, tab) = (self.weak(), self.clock(), tab.clone());
         self.spawn(async move {
-            for _ in 0..LANGUAGE_CHECKS {
+            let until = clock.now() + LANGUAGE_WAIT;
+            while clock.now() < until {
                 if clock.sleep("translate", LANGUAGE_CHECK_GAP).await.is_err() {
                     return;
                 }
                 let Some(ready) = me
                     .upgrade()
-                    .filter(|app| app.waits_for_languages(&tab, wait, &url))
+                    .filter(|app| app.waits_for_languages(&tab, asked))
                     .map(|app| app.translator().ready(&source, &target))
                 else {
                     return;
@@ -1163,7 +1160,7 @@ impl AppCoordinator {
                 }
                 if let Some(app) = me
                     .upgrade()
-                    .filter(|app| app.waits_for_languages(&tab, wait, &url))
+                    .filter(|app| app.waits_for_languages(&tab, asked) && clock.now() < until)
                 {
                     app.translate_page_to(tab, Some(target), origin);
                 }
@@ -1172,14 +1169,9 @@ impl AppCoordinator {
         });
     }
 
-    fn waits_for_languages(&self, tab: &TabId, wait: u64, url: &str) -> bool {
-        self.bridge.lock().translate.waiting.get(tab) == Some(&wait)
+    fn waits_for_languages(&self, tab: &TabId, asked: u64) -> bool {
+        self.bridge.lock().translate.waiting.get(tab) == Some(&asked)
             && !self.tab_never_translated(tab)
-            && self
-                .store
-                .snapshot()
-                .tab(tab.as_str())
-                .is_some_and(|listed| !detection::shows_another_page(url, &listed.url))
     }
 
     async fn run_translation(

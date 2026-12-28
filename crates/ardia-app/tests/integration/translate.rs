@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use ardia_app::translate::native::{Answer, Answered, LanguageStatus, Problem, Translator};
 use ardia_app::translate::page::{OTHER_FRAME, PageOp, args_of, op_of};
-use ardia_app::translate::{LANGUAGE_CHECK_GAP, LANGUAGE_CHECKS};
+use ardia_app::translate::{LANGUAGE_CHECK_GAP, LANGUAGE_WAIT};
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::mock::MockCall;
 use ardia_engine::{BrowserEngine, ContextMenuTarget, EngineEvent, MockBrowserEngine};
@@ -27,6 +27,7 @@ struct Model {
     downloading: AtomicBool,
     prepared: AtomicU64,
     problem: Mutex<Option<Problem>>,
+    asking: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 }
 
 struct FakeTranslator(Arc<Model>);
@@ -75,7 +76,13 @@ impl Translator for FakeTranslator {
 
     fn prepare(&self, _source: &str, _target: &str) -> Answer<()> {
         self.0.prepared.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(()) })
+        let asking = self.0.asking.lock().take();
+        Box::pin(async move {
+            if let Some(asking) = asking {
+                let _ = asking.await;
+            }
+            Ok(())
+        })
     }
 
     fn ready(&self, _source: &str, _target: &str) -> Answer<bool> {
@@ -532,13 +539,14 @@ fn waiting_for_languages(h: &Harness) -> Waiting<'_> {
 }
 
 const GAP: u64 = LANGUAGE_CHECK_GAP.as_millis() as u64;
+const CHECKS: u64 = LANGUAGE_WAIT.as_millis() as u64 / GAP;
 
 #[test]
 fn a_page_translates_by_itself_once_its_languages_have_downloaded() {
     let h = Harness::new(false);
     let pass = h.hold_clock();
     let waiting = waiting_for_languages(&h);
-    for _ in 1..LANGUAGE_CHECKS {
+    for _ in 2..CHECKS {
         pass(GAP);
     }
     waiting.untouched("still downloading");
@@ -551,6 +559,39 @@ fn a_page_translates_by_itself_once_its_languages_have_downloaded() {
         (2, Some("[en]Bonjour".to_owned()))
     );
     assert_eq!(h.model.prepared.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_reload_keeps_the_wait_because_it_is_still_the_page_that_was_asked_for() {
+    let h = Harness::new(false);
+    let pass = h.hold_clock();
+    let waiting = waiting_for_languages(&h);
+    h.loading(&waiting.tab, true);
+    h.moved_to(&waiting.tab, "https://lemonde.fr/");
+    h.loaded(&waiting.tab);
+    h.model.downloading.store(false, Ordering::SeqCst);
+    pass(GAP);
+    assert!(h.app.translate_view(&waiting.tab).translated);
+}
+
+#[test]
+fn a_page_left_while_the_mac_asks_is_forgotten() {
+    let h = Harness::new(false);
+    let pass = h.hold_clock();
+    let (answer, asking) = futures::channel::oneshot::channel();
+    *h.model.asking.lock() = Some(asking);
+    h.model.downloading.store(true, Ordering::SeqCst);
+    let tab = h.open("https://lemonde.fr/");
+    h.loaded(&tab);
+    let waiting = Waiting { h: &h, tab };
+    waiting.ask();
+    h.moved_to(&waiting.tab, "https://lemonde.fr/autre");
+    answer.send(()).unwrap();
+    h.pump();
+    assert_eq!(h.toasts(), Vec::<String>::new());
+    h.model.downloading.store(false, Ordering::SeqCst);
+    pass(GAP);
+    waiting.untouched("the prompt was for another page");
 }
 
 #[test]
@@ -576,13 +617,23 @@ fn asking_again_during_the_wait_asks_the_mac_again_and_translates_once() {
 
 #[test]
 fn a_wait_for_languages_ends_with_its_page_its_tab_its_site_or_its_time() {
-    for ending in ["another page", "closed", "never translate", "too long"] {
+    for ending in [
+        "another page",
+        "there and back",
+        "closed",
+        "never translate",
+        "too long",
+    ] {
         let h = Harness::new(false);
         let pass = h.hold_clock();
         let waiting = waiting_for_languages(&h);
         let tab = &waiting.tab;
         match ending {
             "another page" => h.moved_to(tab, "https://lemonde.fr/autre"),
+            "there and back" => {
+                h.moved_to(tab, "https://lemonde.fr/autre");
+                h.moved_to(tab, "https://lemonde.fr/");
+            }
             "closed" => {
                 h.app
                     .dispatch_action(Action::CloseTabs {
@@ -595,7 +646,7 @@ fn a_wait_for_languages_ends_with_its_page_its_tab_its_site_or_its_time() {
                 let never = SiteAnswer::NeverTranslate(true);
                 h.app.send(HostCommand::SiteAnswer(tab.clone(), never));
             }
-            _ => (0..LANGUAGE_CHECKS).for_each(|_| pass(GAP)),
+            _ => (0..CHECKS).for_each(|_| pass(GAP)),
         }
         h.pump();
         h.model.downloading.store(false, Ordering::SeqCst);

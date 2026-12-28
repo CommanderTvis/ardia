@@ -10,7 +10,6 @@ enum TranslationSessions {
   private static var lowLatencyPairs: Set<String> = []
   private static var making: [String: Task<TranslationSession, Never>] = [:]
   private static var standardInstalledPairs: [String: Bool] = [:]
-  private static var problems = PairProblems()
   private static var uses = 0
   private static let idleSeconds = 60.0
 
@@ -40,7 +39,14 @@ enum TranslationSessions {
   }
 
   static func translateBlocks(source: String, target: String, owner: String, _ blocks: [[String]]) async -> (blocks: [[String]?], problem: Error?) {
-    let begun = problems.begin()
+    let problem = WorkProblem()
+    let answers = await CurrentWork.$problem.withValue(problem) {
+      await translated(source: source, target: target, owner: owner, blocks)
+    }
+    return (answers, answers.contains { $0 == nil } ? problem.error : nil)
+  }
+
+  private static func translated(source: String, target: String, owner: String, _ blocks: [[String]]) async -> [[String]?] {
     let keys = blocks.map { PassageKey(source: source, target: target, pieces: $0) }
     var found: [PassageKey: [String]] = [:]
     var fresh: [PassageKey] = []
@@ -55,9 +61,7 @@ enum TranslationSessions {
         for case let (key, parts?) in results { found[key] = parts }
       }
     }
-    let answers = keys.map { found[$0] }
-    let problem = answers.contains { $0 == nil } ? problems.since(begun, for: pairKey(source, target)) : nil
-    return (answers, problem)
+    return keys.map { found[$0] }
   }
 
   private static func translateGroup(_ keys: [PassageKey], owner: String) async -> [(PassageKey, [String]?)] {
@@ -169,7 +173,7 @@ enum TranslationSessions {
     do {
       return try await run(source: source, target: target, standard: standard, work)
     } catch {
-      if !(TranslationError.alreadyCancelled ~= error) { problems.note(error, for: pairKey(source, target)) }
+      if !(TranslationError.alreadyCancelled ~= error) { CurrentWork.problem?.note(error) }
       return nil
     }
   }
