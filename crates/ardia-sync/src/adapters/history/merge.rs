@@ -119,6 +119,37 @@ mod tests {
     }
 
     #[test]
+    fn a_synced_copy_of_the_remembered_visit_is_cleared_once() {
+        let url = "https://often.example/";
+        let first = 1_750_000_000_000;
+        let mut cleared = History::default();
+        for visit in 0..=100 {
+            cleared.record_visit(url, "", None, first + 10 * visit);
+        }
+        cleared.remove_between(first + 590, first + 1_001);
+        let entry = cleared.get(url).unwrap();
+        assert_eq!((entry.visits, entry.earlier_visit), (59, Some(first)));
+        for (synced, admitted) in [(-2, true), (-1, false), (0, false), (1, false), (2, true)] {
+            let key = format!("h:{url}");
+            let value = serde_json::json!({ "t": "", "n": 1, "vt": [first + synced] });
+            let visible = [(key.clone(), value)].into_iter().collect();
+            let changed = [key].into_iter().collect();
+            let plan = super::super::plan_apply(&cleared, &visible, &changed, first + 9_999);
+            let plan = plan.expect("a valid record");
+            assert_eq!(!plan.add.is_empty(), admitted, "{synced} ms apart");
+            let mut history =
+                merged_history(&cleared, &plan.updates).unwrap_or_else(|| cleared.clone());
+            let listed = &history.get(url).unwrap().visit_times;
+            assert_eq!(listed.contains(&(first + synced)), admitted);
+            history.remove_between(first - 1, first + 2);
+            let left = history.get(url).unwrap().visits;
+            if !admitted {
+                assert_eq!(left, 58, "{synced} ms apart");
+            }
+        }
+    }
+
+    #[test]
     fn a_merged_page_remembers_the_oldest_visit_it_drops() {
         let page = |times: std::ops::RangeInclusive<i64>, earlier_visit| HistoryEntry {
             url: "https://a.example/".into(),

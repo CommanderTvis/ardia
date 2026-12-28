@@ -421,9 +421,11 @@ pub fn plan_apply(
         };
         let old = listed.get(&page_key(url)).or(kept);
         let have = old.map(|o| o.visit_times.clone()).unwrap_or_default();
+        let remembered = old.and_then(|o| o.earlier_visit);
+        let known: Vec<i64> = have.iter().copied().chain(remembered).collect();
         let fresh: Vec<i64> = kept_visits(&v.vt)
             .into_iter()
-            .filter(|t| *t >= since && !near(&have, *t))
+            .filter(|t| *t >= since && !near(&known, *t))
             .collect();
         if !fresh.is_empty() {
             plan.add.push((url.to_owned(), v.t.clone(), fresh.clone()));
