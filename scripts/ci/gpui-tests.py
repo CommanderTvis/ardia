@@ -1975,7 +1975,7 @@ CRASH_DEBUGGER = Path("C:/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.
 CRASH_DEBUGGER_TIMEOUT = 60
 CRASH_DUMP_BYTES = 64 << 20
 CRASH_ROWS = 120
-CRASH_COMMANDS = ".exr -1;.ecxr;r rip;kn 40;.echo other threads;~*kn 10;lm o;q"
+CRASH_COMMANDS = ".exr -1;.ecxr;r rip;kn 40;.echo other threads;~*r rip;~*kn 10;lm o;q"
 CRASH_FRAME = re.compile(r"^([0-9a-f]{2}) [0-9a-f`]+ ([0-9a-f`]+)\s+(\S.*)$")
 RUST_NAME_PART = re.compile(r"s[0-9A-Za-z]*_(?=\d)|B[0-9A-Za-z]*_|(\d+)_?")
 crash_dumps = None
@@ -2039,8 +2039,10 @@ def crash_rows(said, symbols, module):
         return int(text.replace("`", ""), 16)
 
     base = re.search(rf"^([0-9a-f`]+) [0-9a-f`]+\s+{re.escape(module)}\s", said, re.MULTILINE)
-    rip = re.search(r"\brip=([0-9a-f]+)", said)
+    crashed, _, others = said.partition("\nother threads")
+    rip = re.search(r"\brip=([0-9a-f]+)", crashed)
     address, rows = number(rip[1]) if rip else None, []
+    starts = iter(re.findall(r"\brip=([0-9a-f]+)", others))
     for line in said[max(0, said.find("ExceptionAddress:")):].splitlines():
         if re.match(r"^\s*(?:ExceptionCode|Subcode|Parameter\[\d\]):", line):
             rows.append(line.strip())
@@ -2048,7 +2050,7 @@ def crash_rows(said, symbols, module):
             rows.append(line)
         elif re.match(r"^[.#\s]*\d+\s+Id: ", line):
             rows.append(line.split(" Suspend:")[0].strip())
-            address = None
+            address = number(next(starts, "0"))
         elif frame := CRASH_FRAME.match(line):
             number_of_frame, returns_to, place = frame.groups()
             offset = address - number(base[1]) if base and address is not None else -1

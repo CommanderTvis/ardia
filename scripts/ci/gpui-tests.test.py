@@ -4334,8 +4334,13 @@ class RunnerTest(unittest.TestCase):
         "01 000000f1`8dfff610 00007ffd`e2bedd37     a_program+0x1200",
         "02 000000f1`8dfff680 00000000`00000000     kernel32!BaseThreadInitThunk+0x17",
         "other threads",
-        ".  1  Id: 5d0.1b3c Suspend: 0 Teb: 000000f1`8d9c4000 Unfrozen",
+        "rip=00007ffdf0dc0014",
+        "rip=00007ff700001190",
+        "   0  Id: 5d0.1b3c Suspend: 0 Teb: 000000f1`8d9c4000 Unfrozen",
         "00 000000f1`8dfff5e0 00007ff7`00001200     ntdll!NtWaitForSingleObject+0x14",
+        "01 000000f1`8dfff5e0 00000000`00000000     a_program+0x1200",
+        ".  1  Id: 5d0.1b3d Suspend: 0 Teb: 000000f1`8d9c6000 Unfrozen",
+        "00 000000f1`8dfff5e0 00000000`00000000     a_program+0x1190",
         "00007ff7`00000000 00007ff7`00030000   a_program   (no symbols)",
     ])
 
@@ -4358,8 +4363,11 @@ class RunnerTest(unittest.TestCase):
             "01 probe_dump::main+0x80",
             "02 kernel32!BaseThreadInitThunk+0x17",
             "other threads",
-            ".  1  Id: 5d0.1b3c",
+            "0  Id: 5d0.1b3c",
             "00 ntdll!NtWaitForSingleObject+0x14",
+            "01 probe_dump::main+0x80",
+            ".  1  Id: 5d0.1b3d",
+            "00 probe_dump::main+0x10",
         ])
         self.assertFalse(dump.exists())
 
