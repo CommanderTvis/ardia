@@ -1347,6 +1347,7 @@ mod tests {
                 ardia.page as isize,
                 space,
                 0x39,
+                Route::Redirect(ardia.owner as isize),
                 |_| false,
             )
         });
