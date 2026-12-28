@@ -2047,6 +2047,8 @@ def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, c
     if was_stopped(returncode, cancelled):
         raise TestStopped(f"{label} was stopped")
     if returncode != 0:
+        tail = (output or "")[-3000:].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+        print(f"::error title=diag::{label} exit {returncode}%0A{tail}", flush=True)
         raise TestFailed(f"{label} failed (exit {returncode}):\n{output}")
     if os.environ.get("CI") and (hint := DID_NOTHING.search(output or "")):
         issue = IDLE_HARNESSES.get(exe.name.split("-")[0].removesuffix(".exe"))
@@ -4281,6 +4283,7 @@ def finish_clippy(clippy, *, cancel=False):
         print(log.read(), end="", flush=True)
         log.close()
     if code:
+        print("::error title=diag::clippy failed", flush=True)
         raise ValueError(f"clippy failed (exit {code})")
 
 
