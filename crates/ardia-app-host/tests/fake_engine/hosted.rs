@@ -617,7 +617,7 @@ mod fake_engine {
             calls("engine.op")
                 .iter()
                 .any(|call| call.args["op"] == "askBeforeTerminating"),
-            cfg!(target_os = "linux"),
+            platform::ASKS_BEFORE_ITS_QUITS,
             "only the Linux engine can ask before a quit it starts"
         );
         eprintln!("fake_engine: questions answered by the app's policy");
