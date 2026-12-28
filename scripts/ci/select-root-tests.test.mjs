@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { chooseShards, CONVENTIONS_OWNED_TESTS, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits, testSource } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 import { isAlive } from "../lib/pid.mjs";
+import { STUCK } from "../lib/stuck.mjs";
 import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
@@ -699,7 +700,7 @@ test("a test file that hangs is stopped and named", (t) => {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
   writeFileSync(join(cwd, "hangs.test.mjs"), 'import { writeFileSync } from "node:fs"; import { test } from "node:test"; writeFileSync("pid", String(process.pid)); test("ends", () => {}); test("hangs", () => new Promise(() => setInterval(() => {}, 1000)));');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: STUCK });
   assert.equal(status, 1);
   assert.match(stderr, /FAIL hangs\.test\.mjs .*signal=SIGKILL/);
   assert.match(stderr, /hangs\.test\.mjs didn't finish within 1\.5 s, so it was stopped/);
@@ -714,7 +715,7 @@ test("a test file that hangs while it loads says so and shows the command it wai
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
   writeFileSync(join(cwd, "loads.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; spawnSync("sleep", ["61"]); test("never starts", () => {});');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: STUCK });
   assert.equal(status, 1);
   assert.match(stderr, /No test had started, so the file itself hangs while it loads \(0 finished\)/);
   assert.match(stderr, /\n      \d+ \S+ sleep 61\n/);
@@ -725,7 +726,7 @@ test("a test that blocks its whole process is still named, with the command it w
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
   writeFileSync(join(cwd, "blocks.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("ends", () => {}); test("blocks", () => { spawnSync("sleep", ["62"]); }); test("never starts", () => {});');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: STUCK });
   assert.equal(status, 1);
   assert.match(stderr, /Still running: "blocks" \(1 finished\)/);
   assert.match(stderr, /\n      \d+ \S+ sleep 62\n/);
@@ -736,7 +737,7 @@ test("a hung test is named with its group when an earlier test with the same nam
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
   writeFileSync(join(cwd, "same.test.mjs"), 'import { describe, test } from "node:test"; describe("iPhone", () => { test("opens", () => {}); }); describe("Android", () => { test("opens", () => new Promise(() => setInterval(() => {}, 1000))); });');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: STUCK });
   assert.equal(status, 1);
   assert.match(stderr, /Still running: "Android > opens" \(1 finished\)/);
 });
@@ -746,7 +747,7 @@ test("a file whose test ends but leaves a process holding its output fails, and 
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
   writeFileSync(join(cwd, "leaves.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("leaves", () => { spawnSync("sh", ["-c", "sleep 60 & echo $! >pid"], { stdio: "inherit" }); });');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "2500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "2500" }, encoding: "utf8", timeout: STUCK });
   const left = Number(readFileSync(join(cwd, "pid"), "utf8"));
   t.after(() => isAlive(left) && process.kill(left, "SIGKILL"));
   assert.equal(status, 1, stderr);

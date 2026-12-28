@@ -14,6 +14,7 @@ import { globToRegExp, readRootTestGlobs } from "./select-root-tests.mjs";
 import { SUITES } from "./linux-fixture-scope.mjs";
 import { changeFilters, embeddedInputs, globPattern, matched, REPO, tracked, triggerPaths, workflow } from "./workflow-embeds.mjs";
 import { requirePackage } from "../lib/packages.cjs";
+import { STUCK } from "../lib/stuck.mjs";
 import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
@@ -1159,12 +1160,11 @@ test("Linux readers overlap unmount with upload and propagate the worker result"
     writeFileSync(join(dir, "findmnt"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(dir, "sudo"), `#!/bin/bash
 echo "$@" >> "$RUNNER_TEMP/calls"
-until [[ -f "$RUNNER_TEMP/upload" || $SECONDS -ge 5 ]]; do sleep 0.05; done
-[[ -f "$RUNNER_TEMP/upload" ]] || exit 1
+until [[ -f "$RUNNER_TEMP/upload" ]]; do [[ -d "$RUNNER_TEMP" ]] || exit 1; sleep 0.05; done
 exit ${code}
 `, { mode: 0o755 });
     const result = spawnSync("bash", ["--norc", "-ec", [steps[start].run, 'touch "$RUNNER_TEMP/upload"', steps.at(-1).run].join("\n")], {
-      cwd: REPO, encoding: "utf8", timeout: 10000,
+      cwd: REPO, encoding: "utf8", timeout: STUCK,
       env: { PATH: dir + ":" + process.env.PATH, RUNNER_TEMP: dir, CARGO_TARGET_DIR: join(dir, "target") },
     });
     assert.equal(result.status, code, result.stdout + result.stderr);
@@ -2264,7 +2264,7 @@ test("Linux binary uploads join the writer and propagate record, prune and timeo
   const stub = join(dir, "python3");
   writeFileSync(stub, '#!/bin/sh\necho "$3"\nif [ "$3" = record ]; then exit "$RECORD"; fi\nexit "$PRUNE"\n', { mode: 0o755 });
   const run = (command, env = {}) => spawnSync("bash", ["-euc", command], {
-    encoding: "utf8", timeout: 5000, cwd: dir,
+    encoding: "utf8", timeout: STUCK, cwd: dir,
     env: { ...process.env, PATH: dir + ":" + process.env.PATH, STICKY_ROOT: dir, GITHUB_SHA: "head", GITHUB_OUTPUT: output, RUNNER_TEMP: dir, work, ...env },
   });
   assert.equal(run(start, { STICKY_WRITER: "skipped" }).status, 0);
@@ -2485,7 +2485,7 @@ test("Native release checks start on each completed format and keep the release 
     writeFileSync(join(dir, "chrome"), "ArdiaAppStart ardia-shared-wayland-display");
     writeFileSync(join(dir, "libwayland-client.so.0"), "");
     const result = spawnSync("bash", ["-c", fixture + run], {
-      cwd: dir, encoding: "utf8", timeout: 10000,
+      cwd: dir, encoding: "utf8", timeout: STUCK,
       env: { ...process.env, LANE: lane, CPU: cpu, VERSION: "1.0.0", GITHUB_SHA: "sha", ENGINE_DIR: dir, RUNNER_TEMP: dir,
         GITHUB_RUN_ID: "42", GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_OUTPUT: join(dir, "output"), FLATHUB_LINT: "lint",
         FAIL: fail, ORDER: order, EXPECTED: expected },
@@ -2612,7 +2612,7 @@ test("Missing Linux release tool status blocks native packaging but only drops F
     writeFileSync(join(dir, "apt-release.log"), "installing");
     const result = spawnSync("bash", ["-ec", `sleep() { SECONDS=1000; }\n${wait.run}`], {
       env: { ...process.env, ...wait.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output },
-      timeout: 5000,
+      timeout: STUCK,
     });
     assert.equal(result.status, kind === "flatpak" ? 0 : 1);
     assert.equal(readFileSync(output, "utf8"), "");
@@ -2765,8 +2765,7 @@ test("Linux verifies each recorded display independently and keeps both failure 
           if [[ "$*" == *AppImage* ]]; then
             return 44
           fi
-          until [[ -f "$RUNNER_TEMP/location-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
-          test -f "$RUNNER_TEMP/location-started" || return 48
+          until [[ -f "$RUNNER_TEMP/location-started" ]]; do [[ -d "$RUNNER_TEMP" ]] || return 48; sleep 0.01; done
           return 43
         fi
         if [[ "$*" == *location-check* ]]; then
@@ -2774,15 +2773,14 @@ test("Linux verifies each recorded display independently and keeps both failure 
           [[ "$HOME $XDG_RUNTIME_DIR" == "$RUNNER_TEMP/location-home $RUNNER_TEMP/location-runtime" ]] || return 47
           return 46
         fi
-        until [[ -f "$RUNNER_TEMP/reauth-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
-        test -f "$RUNNER_TEMP/reauth-started" || return 45
+        until [[ -f "$RUNNER_TEMP/reauth-started" ]]; do [[ -d "$RUNNER_TEMP" ]] || return 45; sleep 0.01; done
         echo "$HOME $XDG_RUNTIME_DIR $*"
         if [[ "$*" == *--wayland* ]]; then return 42; fi
         return 41
       }
     `;
     const result = spawnSync("bash", ["-c", mock + smoke.run], {
-      encoding: "utf8", timeout: 10000,
+      encoding: "utf8", timeout: STUCK,
       env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary, VERSION: "test", CPU: "x64",
         CHECKS: "smoke reauth", SMOKE_DISPLAY: display, HAS_LOADER: "true", HAS_WAYLAND: "true", ENGINE_EXACT: "true", DRM_CHECK: "false" },
     });
@@ -2808,7 +2806,7 @@ test("Linux verifies each recorded display independently and keeps both failure 
     }
   `;
   const skipped = spawnSync("bash", ["-c", skipMock + smoke.run], {
-    encoding: "utf8", timeout: 10000,
+    encoding: "utf8", timeout: STUCK,
     env: { ...process.env, RUNNER_TEMP: skippedDir, GITHUB_STEP_SUMMARY: skippedSummary, VERSION: "test", CPU: "x64",
       CHECKS: "smoke reauth", SMOKE_DISPLAY: "Wayland", HAS_LOADER: "true", HAS_WAYLAND: "false", HAS_WAYLAND_LIB: "false", HAS_WAYLAND_SWITCH: "false", ENGINE_EXACT: "true", DRM_CHECK: "false" },
   });
@@ -3033,7 +3031,7 @@ test("GPUI Linux shards keep runtime source scans, harness manifests and fixture
   const dir = mkdtempSync(join(tmpdir(), "linux-shard-checkout-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const run = (script) => spawnSync("bash", ["-c", script], {
-    cwd: dir, encoding: "utf8", timeout: 10000, env: { ...process.env, RUNNER_TEMP: dir, ...steps[start].env },
+    cwd: dir, encoding: "utf8", timeout: STUCK, env: { ...process.env, RUNNER_TEMP: dir, ...steps[start].env },
   });
   const setup = run(`set -e
     git init -q
@@ -3185,7 +3183,7 @@ test("desktop sparse checkout retries are bounded and preserve each job's failur
     const dir = mkdtempSync(join(tmpdir(), "checkout-retry-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const run = (script) => spawnSync("bash", ["-ec", script], {
-      cwd: dir, encoding: "utf8", timeout: 10000,
+      cwd: dir, encoding: "utf8", timeout: STUCK,
       env: { ...process.env, ...windows.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "output"), PATH: `${dir}:${process.env.PATH}` },
     });
     writeFileSync(join(dir, "git"), `#!/bin/bash\necho attempt >> calls\ncat >/dev/null\n[[ $(wc -l < calls) -eq ${success} ]] || exit 42\n`, { mode: 0o755 });
@@ -3292,7 +3290,7 @@ test("Windows configures Git through the environment and selects the newest work
   writeFileSync(join(bin, "cygpath"), '#!/bin/bash\necho "$2"\n', { mode: 0o755 });
   const env = { RUNNER_TEMP: dir, RUNNER_TOOL_CACHE: dir, GITHUB_ENV: join(dir, "env"), GITHUB_OUTPUT: join(dir, "output"), GITHUB_PATH: join(dir, "path") };
   writeFileSync(join(dir, "node24.part"), "incomplete");
-  const pending = spawnSync("bash", ["-eo", "pipefail", "-c", select.run], { env: { ...process.env, ...env }, timeout: 5000 });
+  const pending = spawnSync("bash", ["-eo", "pipefail", "-c", select.run], { env: { ...process.env, ...env }, timeout: STUCK });
   assert.equal(pending.status, 0, pending.error?.message);
   assert.ok(!existsSync(env.GITHUB_OUTPUT) && !existsSync(env.GITHUB_PATH));
   for (const [arch, onPath, expected] of [["X64", true, ""], ["X64", false, "24.12.1/x64"], ["ARM64", false, "24.8.0/arm64"], ["X86", false, ""]]) {
@@ -3382,7 +3380,7 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
       `;
       const run = (script) => {
         const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
-          cwd: dir, encoding: "utf8", timeout: 20000, env: { ...process.env, ...env, APP_PROFILE: "ci-package", RUNNER_TEMP: dir, PATH: `${tools}:${process.env.PATH}`,
+          cwd: dir, encoding: "utf8", timeout: STUCK, env: { ...process.env, ...env, APP_PROFILE: "ci-package", RUNNER_TEMP: dir, PATH: `${tools}:${process.env.PATH}`,
             GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") },
         });
         assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
@@ -3660,7 +3658,7 @@ test("desktop builds expand sources during setup and join before reusing timesta
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const run = (cmd, args, options = {}) => {
       const result = spawnSync(cmd, args, {
-        encoding: "utf8", cwd: dir, timeout: 10000,
+        encoding: "utf8", cwd: dir, timeout: STUCK,
         env: { ...process.env, ...steps[start].env, RUNNER_TEMP: dir, CARGO_TARGET_DIR: job.env?.CARGO_TARGET_DIR, STICKY_ROOT: dir, GITHUB_SHA: "example", GITHUB_JOB: job === gpui ? "windows-build" : "" }, ...options,
       });
       assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
@@ -3757,7 +3755,7 @@ test("Windows starts Peek after smoke navigation, then checks the unmarked packa
           [[ $8 == -ExpectedVersion && $9 == 1.2.3 && \${10} == -ReadyFile ]] || return 89
           if [[ $SMOKE_CODE == 17 && $PEEK_CODE == 0 ]]; then return 17; fi
           touch "\${11}"
-          read -r -t 5 < signal || return 90
+          read -r < signal || return 90
           return "$SMOKE_CODE"
         fi
         [[ $3 == scripts/windows/peek-clicks-gpui.ps1 ]] || return 91
@@ -3770,7 +3768,7 @@ test("Windows starts Peek after smoke navigation, then checks the unmarked packa
       mkfifo signal
     `;
     const result = spawnSync("bash", ["-c", stub + run], {
-      encoding: "utf8", cwd: dir, timeout: 10000,
+      encoding: "utf8", cwd: dir, timeout: STUCK,
       env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary, VERSION: "1.2.3", SMOKE_CODE: smokeCode, PEEK_CODE: peekCode, UNMARKED_CODE: unmarkedCode },
     });
     assert.equal(result.status, smokeCode || peekCode || unmarkedCode ? 1 : 0, result.error?.message ?? result.stdout + result.stderr);
@@ -4187,13 +4185,13 @@ test("Windows Defender runs detached and publishes the worker result after the l
   stub("powershell.exe", `
     echo "$*"
     exec 3<>release
-    read -r -t 10 result <&3 || exit 1
+    until read -r -t 1 result <&3; do [[ -d "$RUNNER_TEMP" ]] || exit 1; done
     echo "worker finished"
     exit "$result"
   `);
   const run = (script) => {
     const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
-      encoding: "utf8", timeout: 10000,
+      encoding: "utf8", timeout: STUCK,
       env: { ...process.env, RUNNER_TEMP: dir, PATH: `${dir}:${process.env.PATH}` },
     });
     assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
@@ -4205,7 +4203,7 @@ test("Windows Defender runs detached and publishes the worker result after the l
   for (const code of [0, 42]) {
     run(start);
     assert.ok(!existsSync(join(dir, "defender.status")));
-    const output = run(`sleep() { echo ${code} > "$RUNNER_TEMP/release"; unset -f sleep; }\n${wait}`);
+    const output = run(`unset SECONDS\ndate() { echo 0; }\nsleep() { echo ${code} > "$RUNNER_TEMP/release"; unset -f sleep; }\n${wait}`);
     assert.match(readFileSync(join(dir, "defender.pid"), "utf8"), /^\d+ 5678\n$/);
     assert.equal(readFileSync(join(dir, "defender.status"), "utf8"), `${code}\n`);
     assert.match(output, /-NoProfile -NonInteractive -ExecutionPolicy Bypass -File defender-exclusions.ps1\nworker finished\n/);
@@ -4227,7 +4225,7 @@ test("Windows Defender timeout only terminates the matching native worker tree",
         taskkill.exe() { echo "$*" > killed; return 1; }
       `;
       const result = spawnSync("bash", ["-eo", "pipefail", "-c", mock + wait], {
-        encoding: "utf8", timeout: 5000, env: { ...process.env, RUNNER_TEMP: dir },
+        encoding: "utf8", timeout: STUCK, env: { ...process.env, RUNNER_TEMP: dir },
       });
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.match(result.stdout, /::warning::.*timed out.*15 seconds/);
@@ -4252,7 +4250,7 @@ test("Windows Defender join deducts elapsed setup time from the 15-second wait b
       taskkill.exe() { echo "$*" > killed; }
     `;
     const result = spawnSync("bash", ["-eo", "pipefail", "-c", mock + wait], {
-      encoding: "utf8", timeout: 5000, env: { ...process.env, RUNNER_TEMP: expired },
+      encoding: "utf8", timeout: STUCK, env: { ...process.env, RUNNER_TEMP: expired },
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.ok(!existsSync(join(expired, "slept")));
@@ -4272,7 +4270,7 @@ test("Windows Defender join deducts elapsed setup time from the 15-second wait b
       taskkill.exe() { echo "$*" > killed; }
     `;
     const result = spawnSync("bash", ["-eo", "pipefail", "-c", mock + wait], {
-      encoding: "utf8", timeout: 5000, env: { ...process.env, RUNNER_TEMP: partial },
+      encoding: "utf8", timeout: STUCK, env: { ...process.env, RUNNER_TEMP: partial },
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.equal(readFileSync(join(partial, "ticks"), "utf8"), "tick\n");
@@ -5196,7 +5194,7 @@ test("Rust smoke suites isolate outputs and report every failure in launch order
   for (const platform of ["linux", "macos"]) {
     const step = jobs["core-" + platform].steps.find((step) => step.run?.includes("core-smoke.sh"));
     const result = spawnSync("bash", ["-ec", step.run], {
-      cwd: join(REPO, "packages/core-rs"), encoding: "utf8", timeout: 30000,
+      cwd: join(REPO, "packages/core-rs"), encoding: "utf8", timeout: STUCK,
       env: { ...process.env, RUNNER_TEMP: dir, ORIGINAL_PATH: process.env.PATH, PATH: dir + ":" + process.env.PATH },
     });
     assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -6357,7 +6355,7 @@ name=\${3##*/}
 touch "seen/$name" "running/$name"
 [ "$(ls running | wc -l)" -le ${processors} ] || { echo "more run than there are processors"; exit 96; }
 case "$name" in ${files.map((name, at) => `${name}) group=${Math.min(files.length, (Math.floor(at / processors) + 1) * processors)} ;;`).join(" ")} esac
-for _ in $(seq 200); do
+while [ -d seen ]; do
   if [ "$(ls seen | wc -l)" -ge "$group" ]; then
     echo "first line of $name"
     sleep 0.05
@@ -6367,11 +6365,10 @@ for _ in $(seq 200); do
   fi
   sleep 0.05
 done
-echo "$name ran alone"
 exit 97
 `, { mode: 0o755 });
     writeFileSync(join(dir, "bin/nproc"), `#!/bin/sh\necho ${processors}\n`, { mode: 0o755 });
-    const done = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: dir, encoding: "utf8", env: { PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: join(dir, "tmp") } });
+    const done = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: dir, encoding: "utf8", timeout: STUCK, env: { PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: join(dir, "tmp") } });
     return { code: done.status, out: done.stdout };
   };
   const shown = (codes = {}) => real.map((name) => {
