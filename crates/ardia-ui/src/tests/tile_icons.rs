@@ -3,7 +3,7 @@ use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, TabId};
 use gpui::TestAppContext;
 
-use super::support::{Browser, send_msg, tab_selector};
+use super::support::{Browser, leak, send_msg, tab_selector};
 use crate::msg::Msg;
 use crate::sidebar::icon_picker::NO_ROW_ICON;
 
@@ -23,11 +23,12 @@ fn letter_tile(cx: &mut TestAppContext) -> (Browser, TabId) {
     (browser, tile)
 }
 
-fn pick(browser: &Browser, cx: &mut TestAppContext, tile: &TabId, keys: &str) {
+fn pick(browser: &Browser, cx: &mut TestAppContext, tile: &TabId, name: &str) {
     let command = format!("changeTabIcon:{tile}");
     send_msg(browser, cx, Msg::Command(command.into()));
     browser.redraw(cx);
-    browser.keys(cx, keys);
+    assert!(browser.bounds(cx, "icon-picker").is_some(), "it opened");
+    browser.typed(cx, name);
     browser.keys(cx, "enter");
     browser.redraw(cx);
     assert!(browser.bounds(cx, "icon-picker").is_none(), "it closed");
@@ -37,7 +38,7 @@ fn drawn(browser: &Browser, cx: &mut TestAppContext, tile: &TabId, letters: &str
     let icon = ["tile-icon", "strip-pin-icon"]
         .into_iter()
         .any(|kind| browser.bounds(cx, tab_selector(kind, tile)).is_some());
-    let face = format!("tile-letter-face:{letters}");
+    let face = leak(format!("tile-letter-face:{letters}"));
     [icon, browser.bounds(cx, face).is_some()]
 }
 
@@ -47,7 +48,7 @@ fn an_icon_picked_for_a_letter_tile_is_drawn_in_the_sidebar_and_the_top_strip(
 ) {
     let (browser, tile) = letter_tile(cx);
     assert_eq!(drawn(&browser, cx, &tile, "M"), [false, true]);
-    pick(&browser, cx, &tile, "s t a r");
+    pick(&browser, cx, &tile, "star");
     let state = browser.state();
     let icon = state.tab(tile.as_str()).unwrap().custom_icon.clone();
     assert_eq!(icon.as_deref(), Some("symbol:star"), "the choice is saved");
@@ -74,7 +75,7 @@ fn an_icon_picked_after_own_letters_replaces_them(cx: &mut TestAppContext) {
     browser.act(cx, letters("GM"));
     browser.redraw(cx);
     assert_eq!(drawn(&browser, cx, &tile, "GM"), [false, true]);
-    pick(&browser, cx, &tile, "s t a r");
+    pick(&browser, cx, &tile, "star");
     assert_eq!(drawn(&browser, cx, &tile, "GM"), [true, false]);
     browser.act(cx, letters("AM"));
     browser.redraw(cx);
@@ -157,7 +158,7 @@ fn own_letters_survive_an_icon_picked_where_no_letters_show(cx: &mut TestAppCont
     browser.act(cx, letters);
     let logos = SettingsPatch::new().set("minimalismPinnedIcons", "logos");
     browser.patch(cx, logos);
-    pick(&browser, cx, &tile, "s t a r");
+    pick(&browser, cx, &tile, "star");
     assert_eq!(drawn(&browser, cx, &tile, "GM"), [true, false]);
     let back = SettingsPatch::new().set("minimalismPinnedIcons", "letters");
     browser.patch(cx, back);
