@@ -70,7 +70,8 @@ export async function endsWithin(child, ms, what) {
   if (exited(child)) return;
   let timer;
   const late = new Promise((_, fail) => { timer = setTimeout(() => fail(new Error(`${what} didn't end within ${Math.round(ms / 1000)} s`)), ms); });
-  await Promise.race([new Promise((done) => child.once("exit", done)), late]).finally(() => clearTimeout(timer));
+  const ended = new Promise((done, fail) => child.once("exit", done).once("error", (error) => fail(new Error(`${what} didn't start: ${error.message}`))));
+  await Promise.race([ended, late]).finally(() => clearTimeout(timer));
 }
 
 export function cropTo(main, screen) {

@@ -87,6 +87,8 @@ test("the film waits until its 2x screen is gone, and ends one that hangs", asyn
   assert.equal(slow.child.exitCode, 0, "it went by itself before the film let go of the pointer");
   assert.throws(() => checkRetinaScreen(slow), /ended during the film \(0\)/);
   await assert.rejects(endRetinaScreen(await open(leaves, "process.exit(1)")), /macOS still has the 2x screen/);
+  const lost = { ...(await open(leaves)), program: "/no/such/program" };
+  await assert.rejects(endRetinaScreen(lost), /The look for the 2x screen didn't start: spawn \/no\/such\/program ENOENT/);
   const stuck = await open("setInterval(() => {}, 1000)");
   await assert.rejects(endRetinaScreen(stuck, 200), /The 2x screen didn't end within 0 s/);
   assert.equal(stuck.child.signalCode, "SIGKILL");
