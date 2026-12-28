@@ -1,4 +1,5 @@
 import argparse
+import base64
 import contextlib
 import hashlib
 import importlib.util
@@ -1174,7 +1175,44 @@ class RealSeries(unittest.TestCase):
                 self.assertTrue(series_base.safe_relative(path), path)
 
 
+DEP_REPOSITORY = "https://dep.googlesource.com/dep"
+
+
 class Extend(unittest.TestCase):
+    def commit_all(self, repository):
+        git = ["git", "-C", repository, "-c", "user.email=t@t", "-c", "user.name=t"]
+        for command in (["init", "-q"], ["add", "."], ["commit", "-qm", "tag"]):
+            subprocess.run(git + command, check=True, capture_output=True)
+        return packer.git_head(repository)
+
+    def serve(self, url, timeout=None):
+        self.asked.append(url)
+        repository, rest = url.split("/+/", 1)
+        where, form = rest.split("?format=")
+        at = "refs/tags/1.2.3.4/" if repository == packer.CHROMIUM_REMOTE else f"{self.revision}/"
+        if repository not in (packer.CHROMIUM_REMOTE, DEP_REPOSITORY) or not where.startswith(at):
+            raise AssertionError(f"asked for {url}")
+        path = where[len(at):].rstrip("/")
+        held = self.src if repository == packer.CHROMIUM_REMOTE else self.checkout
+        shown = subprocess.run(["git", "-C", held, "ls-tree" if form == "JSON" else "show", f"HEAD:{path}"], capture_output=True)
+        if shown.returncode:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO())
+        if form == "TEXT":
+            return io.BytesIO(base64.b64encode(self.served.get(path, shown.stdout)))
+        entries = [dict(zip(("mode", "type", "id"), line.split("\t")[0].split()), name=line.split("\t")[1])
+                   for line in shown.stdout.decode().splitlines()]
+        return io.BytesIO(b")]}'\n" + json.dumps({"entries": [dict(e, mode=int(e["mode"], 8)) for e in entries]}).encode())
+
+    @contextlib.contextmanager
+    def googlesource(self, served=None):
+        self.asked, self.served = [], served or {}
+        for listing in (checker.tag_directory, checker.checkout_directory):
+            listing.cache_clear()
+            self.addCleanup(listing.cache_clear)
+        with mock.patch("urllib.request.urlopen", side_effect=self.serve), \
+                mock.patch.object(packer, "load_checker", return_value=checker):
+            yield
+
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="ac-series-extend-test-")
         self.src = os.path.join(self.dir, "chromium_git/chromium/src")
@@ -1186,16 +1224,26 @@ class Extend(unittest.TestCase):
         for path, text in files.items():
             pathlib.Path(self.src, path).write_text(text)
         os.chmod(os.path.join(self.src, "chrome/f.cc"), 0o755)
+        self.checkout = os.path.join(self.src, "third_party/dep/src")
+        os.makedirs(os.path.join(self.checkout, "ui"))
+        for path, text in {"ui/view.ts": "view\n", "ui/run.sh": "run\n", "ui/patched.ts": "patched\n", "top.ts": "top\n"}.items():
+            pathlib.Path(self.checkout, path).write_text(text)
+        os.chmod(os.path.join(self.checkout, "ui/run.sh"), 0o755)
+        os.symlink("view.ts", os.path.join(self.checkout, "ui/link.ts"))
+        self.revision = self.commit_all(self.checkout)
+        pathlib.Path(self.src, ".gitmodules").write_text("".join(
+            f'[submodule "{path}"]\n\tpath = {path}\n\turl = {url}\n' for path, url in (
+                ("third_party/dep/src", DEP_REPOSITORY), ("third_party/unlinked", DEP_REPOSITORY),
+                ("internal", "https://chrome-internal.googlesource.com/secret"))))
         git = ["git", "-C", self.src, "-c", "user.email=t@t", "-c", "user.name=t"]
-        subprocess.run(git[:3] + ["init", "-q"], check=True)
-        subprocess.run(git + ["add", "."], check=True)
-        subprocess.run(git + ["commit", "-qm", "tag"], check=True)
+        self.commit_all(self.src)
         pathlib.Path(self.src, "components/store/edited.cc").write_text("changed by step 3\n")
         pathlib.Path(self.src, "components/store/untracked.cc").write_text("new\n")
         self.helium = os.path.join(self.dir, "helium")
         os.makedirs(os.path.join(self.helium, "patches/core"))
         pathlib.Path(self.helium, "patches/core/p.patch").write_text(
-            "--- a/components/store/helium.cc\n+++ b/components/store/helium.cc\n")
+            "--- a/components/store/helium.cc\n+++ b/components/store/helium.cc\n"
+            "--- a/third_party/dep/src/ui/patched.ts\n+++ b/third_party/dep/src/ui/patched.ts\n")
         pathlib.Path(self.helium, "domain_substitution.list").write_text("components/store/domsub.cc\n")
         hgit = ["git", "-C", self.helium, "-c", "user.email=t@t", "-c", "user.name=t"]
         subprocess.run(hgit[:3] + ["init", "-q"], check=True)
@@ -1234,19 +1282,89 @@ class Extend(unittest.TestCase):
                 self.assertIn(reason, str(caught.exception))
                 self.assertIn("fresh step-3 run", str(caught.exception))
 
+    def test_a_file_of_a_linked_dep_checkout_is_taken_from_the_linked_revision(self):
+        paths = ["third_party/dep/src/ui/view.ts", "third_party/dep/src/ui/run.sh", "third_party/dep/src/top.ts"]
+        expected = {paths[0]: (b"view\n", 0o644), paths[1]: (b"run\n", 0o755), paths[2]: (b"top\n", 0o644)}
+        self.assertEqual(packer.pristine_extensions(self.src, self.checkouts, paths, "HEAD"), expected)
+        self.assertEqual(packer.tagged_blob(self.src, paths[0], "HEAD")[1], f"third_party/dep/src {self.revision}")
+        pathlib.Path(self.checkout, "ui/view.ts").write_text("later\n")
+        self.commit_all(self.checkout)
+        self.assertEqual(packer.tagged_blob(self.src, paths[0], "HEAD")[0], (b"view\n", 0o644))
+        with self.assertRaisesRegex(series_base.Problem, "isn't Chromium's at the tag"):
+            packer.pristine_extensions(self.src, self.checkouts, paths[:1], "HEAD")
+
+    def test_check_only_refuses_every_file_extend_refuses_and_no_other(self):
+        for path, taken in {
+                "components/store/new.cc": True, "chrome/f.cc": True, ".gitmodules": True,
+                "third_party/dep/src/ui/view.ts": True, "third_party/dep/src/ui/run.sh": True,
+                "third_party/dep/src/top.ts": True,
+                "third_party/dep/src/ui/patched.ts": False, "third_party/dep/src/ui/link.ts": False,
+                "third_party/dep/src/ui/none.ts": False, "third_party/dep/src/none/view.ts": False,
+                "third_party/dep/src/ui": False, "third_party/dep/src": False, "third_party/dep/srcs/top.ts": False,
+                "third_party/unlinked/top.ts": False, "internal/secret.cc": False,
+                "components/store": False, "components/store/untracked.cc": False, "components/none/new.cc": False,
+                "components/store/helium.cc": False, "components/store/domsub.cc": False,
+                "chrome/app/x.grd": False}.items():
+            with self.subTest(path=path):
+                try:
+                    packer.pristine_extensions(self.src, self.checkouts, [path], "HEAD", named={"chrome/VERSION"})
+                    extend_takes = True
+                except series_base.Problem:
+                    extend_takes = False
+                code, text, _, _ = self.run_extend(self.extend_args(True), {path: "pr.patch"})
+                self.assertEqual((extend_takes, code), (taken, 0 if taken else 3), text)
+
+    def test_a_pinned_dep_file_is_staged_as_extend_packs_it(self):
+        _, archive = self.base_archive()
+        path, commit = "third_party/dep/src/ui/view.ts", packer.git_head(self.src)
+        files = packer.pristine_extensions(self.src, self.checkouts, [path], commit)
+        extended, _ = packer.extend_archive(archive, files, self.dir, f"chromium {commit}", "def",
+                                            {path: packer.tagged_blob(self.src, path, commit)[1]})
+        self.assertEqual(extended["extensions"][0]["origin"], f"third_party/dep/src {self.revision}")
+        pins = pathlib.Path(self.dir, "pins.tsv")
+        pins.write_text(packer.extension_pins(extended, files, commit))
+
+        def stage(cache, served=None):
+            scratch = pathlib.Path(tempfile.mkdtemp(dir=self.dir))
+            manifest = series_base.extract(archive, scratch)
+            with self.googlesource(served), mock.patch.object(checker.packer, "helium_pin", return_value=commit), \
+                    mock.patch.object(checker.packer, "helium_for_check", return_value=self.checkouts):
+                checker.stage_extensions(extended["extended_from"], manifest, scratch, os.path.join(self.dir, cache), pins)
+            return manifest, scratch
+
+        for again in (False, True):
+            manifest, scratch = stage("cache")
+            self.assertEqual((manifest["files"], manifest["extensions"]), (extended["files"], extended["extensions"]))
+            self.assertEqual((scratch / path).read_bytes(), b"view\n")
+            self.assertEqual(self.asked == [], again)
+        for name in ("ui/view.ts", ".gitmodules"):
+            with self.subTest(changed=name), self.assertRaisesRegex(series_base.Problem, "isn't the file"):
+                stage(f"cache-{len(name)}", {name: b"changed\n"})
+        good = pins.read_text()
+        for old, new, reason in ((hashlib.sha256(b"view\n").hexdigest(), "0" * 64, "another sha256"),
+                                 ("\t644\t", "\t755\t", "mode 755"), (commit, "0" * 40, "not pinned"),
+                                 ("ui/view.ts", "ui/patched.ts", "patches/core/p.patch")):
+            pins.write_text(good.replace(old, new))
+            with self.subTest(reason=reason), self.assertRaisesRegex(series_base.Problem, reason):
+                stage("cache")
+
+    def test_check_only_stops_when_a_server_gives_no_answer(self):
+        with self.googlesource(), mock.patch("urllib.request.urlopen", side_effect=urllib.error.HTTPError(
+                "u", 403, "Forbidden", {}, io.BytesIO())), self.assertRaises(series_base.Problem):
+            checker.tagged_source("1.2.3.4", "components/store/new.cc", os.path.join(self.dir, "cache"))
+
     def test_a_mode_that_differs_from_head_is_refused(self):
         os.chmod(os.path.join(self.src, "components/store/new.cc"), 0o755)
         with self.assertRaises(series_base.Problem):
             packer.pristine_extensions(self.src, self.checkouts, ["components/store/new.cc"], "HEAD")
 
     def base_archive(self):
-        base = os.path.join(self.dir, "base")
+        base = tempfile.mkdtemp(prefix="base-", dir=self.dir)
         os.makedirs(os.path.join(base, "chrome"))
         pathlib.Path(base, "chrome/f.cc").write_text(ORIGINAL)
         fields = dict(self.ident, verified=list(series_base.VERIFIED),
                       provenance={"step3_run": "r", "step3_stamp_sha256": "s", "capture_sha256": "c"})
-        dest = os.path.join(self.dir, "packed")
-        os.makedirs(dest)
+        dest = tempfile.mkdtemp(prefix="packed-", dir=self.dir)
         return series_base.write_tarball(base, {"chrome/f.cc", "ardia/layer.cc"}, fields, dest)
 
     def test_the_extended_archive_keeps_the_base_and_its_provenance_and_names_what_it_added(self):
@@ -1540,7 +1658,8 @@ class Extend(unittest.TestCase):
                 mock.patch.object(series_base, "base_paths", return_value=(required, {})), \
                 mock.patch.object(packer, "step3_named_files", return_value={"chrome/VERSION"}), \
                 mock.patch.object(packer, "tree_version", side_effect=AssertionError("read the tree")) as tree, \
-                mock.patch.object(packer, "helium_for_check", return_value=[(self.helium, self.pinned)]):
+                mock.patch.object(packer, "helium_for_check", return_value=[(self.helium, self.pinned)]), \
+                self.googlesource():
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:
