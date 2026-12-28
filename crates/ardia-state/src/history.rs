@@ -155,17 +155,9 @@ impl HistoryEntry {
             entry.last_visit = *entry.visit_times.iter().max()?;
             removed += usize::from(!self.visit_times.contains(&self.last_visit));
         }
-        let oldest_listed = self.visit_times.iter().min();
-        let all_dropped_ones_cleared =
-            self.earlier_visit.as_ref().is_some_and(cleared) && oldest_listed.is_some_and(cleared);
         let left = u32::try_from(entry.visit_times.len()).unwrap_or(u32::MAX);
         let removed = u32::try_from(removed).unwrap_or(u32::MAX);
-        entry.visits = if all_dropped_ones_cleared {
-            left
-        } else {
-            self.visits.saturating_sub(removed).max(left)
-        }
-        .max(1);
+        entry.visits = self.visits.saturating_sub(removed).max(left).max(1);
         Some(entry)
     }
 
@@ -613,7 +605,6 @@ mod tests {
                     let list_is_cleared = listed.iter().all(|at| first.contains(at));
                     let mut left = groups.clone();
                     left.retain(|(at, _)| !first.contains(at));
-                    let count: usize = left.iter().map(|(_, count)| count).sum();
                     let case = (&groups, first);
                     assert_eq!(
                         history.remove_between(first.start, first.end),
@@ -622,9 +613,6 @@ mod tests {
                     );
                     outlived_the_list += usize::from(list_is_cleared && !left.is_empty());
                     check_left(&history, &left, &case);
-                    if let Some(entry) = history.get(PAGE) {
-                        assert!(entry.visits as usize >= count, "{case:?}");
-                    }
                     for second in &ranges {
                         let mut again = history.clone();
                         again.remove_between(second.start, second.end);
@@ -642,6 +630,7 @@ mod tests {
         let Some(entry) = history.get(PAGE) else {
             return;
         };
+        let count: usize = left.iter().map(|(_, count)| count).sum();
         let known = entry.visit_times.iter().chain(&entry.earlier_visit);
         for at in known.chain([&entry.last_visit]) {
             assert!(
@@ -654,7 +643,51 @@ mod tests {
             Some(&entry.last_visit),
             "{case:?}"
         );
-        assert!(entry.visits as usize >= entry.visit_times.len(), "{case:?}");
+        assert!(entry.visits as usize >= count.max(1), "{case:?}");
+    }
+
+    #[test]
+    fn an_older_visit_that_arrives_between_two_clears_never_lowers_the_count_too_far() {
+        let mut history = visited(&[(1, 1), (10, 49), (20, 25), (30, 25)]);
+        history.remove_between(30, 31);
+        history.record_visit(PAGE, "Kept", None, 5);
+        history.remove_between(1, 6);
+        let entry = history.get(PAGE).unwrap();
+        assert_eq!((entry.visits, entry.last_visit), (49 + 25, 20));
+
+        let ranges = || (0..=4).flat_map(|from| (from + 1..=5).map(move |to| from..to));
+        for order in 0..4_usize.pow(3) {
+            for sizes in 0..2_usize.pow(3) {
+                let groups: Vec<(Millis, usize)> = (0..3)
+                    .map(|step| {
+                        let at = order / 4_usize.pow(step) % 4 + 1;
+                        let size = [1, MAX_VISIT_TIMES + 1][sizes / 2_usize.pow(step) % 2];
+                        (at as Millis, size)
+                    })
+                    .collect();
+                let before = visited(&groups);
+                for (first, late) in
+                    ranges().flat_map(|first| (1..=4).map(move |at| (first.clone(), at)))
+                {
+                    let mut between = before.clone();
+                    between.remove_between(first.start, first.end);
+                    if between.is_empty() {
+                        continue;
+                    }
+                    between.record_visit(PAGE, "Kept", None, late);
+                    let mut left = groups.clone();
+                    left.retain(|(at, _)| !first.contains(at));
+                    left.push((late, 1));
+                    for second in ranges() {
+                        let mut history = between.clone();
+                        history.remove_between(second.start, second.end);
+                        let mut left = left.clone();
+                        left.retain(|(at, _)| !second.contains(at));
+                        check_left(&history, &left, &(&groups, &first, late, second));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -669,7 +702,7 @@ mod tests {
         let mut newer = visited(&[(150, MAX_VISIT_TIMES * 2), (300, 1)]);
         assert_eq!(newer.remove_between(hour.start, hour.end), 0);
         let entry = newer.get(PAGE).unwrap();
-        assert_eq!((entry.visits, entry.last_visit), (1, 300));
+        assert_eq!((entry.last_visit, &entry.visit_times), (300, &vec![300]));
         assert_eq!(entry.earlier_visit, None);
     }
 }
