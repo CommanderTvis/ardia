@@ -789,3 +789,26 @@ fn sidebar_address_field_keeps_url_clickable_on_left_and_reveals_capped_actions_
         "moving back onto the URL text collapses trailing buttons"
     );
 }
+
+#[gpui::test]
+fn revealed_copy_and_site_controls_sit_right_of_the_pinned_extensions(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| host.set_extensions(vec![pinned("fixture")]));
+    setting(&browser, cx, "addressBar", "sidebar");
+    browser.new_tab(cx, "https://example.com/");
+    browser.redraw(cx);
+    point_at(&browser, cx, "arc-address-actions");
+    let extensions = browser.drawn(cx, "sidebar-field-extensions");
+    let copy = browser.drawn(cx, "field-copy");
+    let site = browser.drawn(cx, "field-site-trailing");
+    assert!(copy.left() >= extensions.right());
+    assert!(site.left() >= copy.right());
+
+    setting(&browser, cx, "addressBarButtons", "always");
+    browser.redraw(cx);
+    let extensions = browser.drawn(cx, "sidebar-field-extensions");
+    let copy = browser.drawn(cx, "field-copy");
+    assert!(
+        extensions.left() >= copy.right(),
+        "Always show keeps its own order"
+    );
+}
