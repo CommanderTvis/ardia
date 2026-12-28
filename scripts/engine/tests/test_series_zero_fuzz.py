@@ -1293,6 +1293,17 @@ class Extend(unittest.TestCase):
         with self.assertRaisesRegex(series_base.Problem, "isn't Chromium's at the tag"):
             packer.pristine_extensions(self.src, self.checkouts, paths[:1], "HEAD")
 
+    def test_only_public_chromium_repositories_and_safe_paths_count_as_dep_checkouts(self):
+        urls = {"a/src": DEP_REPOSITORY, "b": "https://chromium.googlesource.com/x/y.git",
+                "internal": "https://chrome-internal.googlesource.com/secret", "plain": "http://dep.googlesource.com/dep",
+                "other": "https://googlesource.com.example/dep", "user": "https://me@dep.googlesource.com/dep",
+                "query": "https://dep.googlesource.com/dep?x", "../out": DEP_REPOSITORY, "/abs": DEP_REPOSITORY}
+        text = "".join(f'[submodule "{path}"]\n\tpath = {path}\n\turl = {url}\n' for path, url in urls.items())
+        self.assertEqual(packer.dep_checkouts(text), {path: urls[path] for path in ("a/src", "b")})
+        self.assertEqual(packer.dep_checkouts(""), {})
+        with self.assertRaisesRegex(series_base.Problem, "gitmodules"):
+            packer.dep_checkouts("path = a\n")
+
     def test_check_only_refuses_every_file_extend_refuses_and_no_other(self):
         for path, taken in {
                 "components/store/new.cc": True, "chrome/f.cc": True, ".gitmodules": True,
