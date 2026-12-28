@@ -329,7 +329,7 @@ void TabOp::Pressed(std::string type, CdpResult result) {
         !first_hit_frame_.empty() &&
         !FrameWithToken(web_contents(), first_hit_frame_);
     if (frame_gone || CliAnyFrameRefused(web_contents())) {
-      return StopRepeat();
+      return StopRepeat("the clicked frame went away or can't be used");
     }
     hits_.ForgetScroll();
     return HitAt(point_, target_,
@@ -425,25 +425,46 @@ void TabOp::QuickRechecked() {
   TakeTree();
 }
 
+bool TabOp::SomethingElseAt(int hit) const {
+  if (hit < 0 ||
+      model_->frames[model_->items[hit].frame].token != first_hit_frame_) {
+    return true;
+  }
+  if (BlockerOf(*model_, hit, target_) >= 0) {
+    return true;
+  }
+  const int first = model_->Find(model_->items[hit].frame, first_hit_dom_);
+  if (first < 0) {
+    return false;
+  }
+  const auto control_of = [this](int at) {
+    while (at >= 0 && !model_->items[at].interactive) {
+      at = model_->items[at].parent;
+    }
+    return at;
+  };
+  const int control = control_of(first);
+  return control != control_of(hit) ||
+         (control < 0 && target_ < 0 && !model_->IsAncestor(hit, first) &&
+          BlockerOf(*model_, hit, first) >= 0);
+}
+
 void TabOp::RepeatChecked(int hit) {
-  const bool other_frame =
-      hit < 0 ||
-      model_->frames[model_->items[hit].frame].token != first_hit_frame_;
   const bool frame_gone = !first_hit_frame_.empty() &&
                           !FrameWithToken(web_contents(), first_hit_frame_);
-  if (HitFrameRefused(web_contents(), *model_, hit) ||
-      (!args_.force && other_frame) || frame_gone) {
-    return StopRepeat();
+  if (HitFrameRefused(web_contents(), *model_, hit) || frame_gone) {
+    return StopRepeat("the clicked frame went away or can't be used");
+  }
+  if (!args_.force && SomethingElseAt(hit)) {
+    return StopRepeat("something else is at that point now");
   }
   Press("mousePressed");
 }
 
-void TabOp::StopRepeat() {
+void TabOp::StopRepeat(const char* why) {
   ++CliCounts().clicks_blocked;
-  Fail(base::StringPrintf(
-      "stopped after %d of %d clicks: the clicked frame went away or can't "
-      "be used",
-      presses_, args_.click_count));
+  Fail(base::StringPrintf("stopped after %d of %d clicks: %s", presses_,
+                          args_.click_count, why));
 }
 
 }

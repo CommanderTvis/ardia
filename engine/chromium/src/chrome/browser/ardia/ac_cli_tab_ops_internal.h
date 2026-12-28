@@ -95,8 +95,9 @@ class TabOp : public content::WebContentsObserver {
   void QuickHit(int hit);
   void QuickAxRead(CdpResult result);
   void QuickRechecked();
+  bool SomethingElseAt(int hit) const;
   void RepeatChecked(int hit);
-  void StopRepeat();
+  void StopRepeat(const char* why);
 
   bool ModelFrameRefused();
   bool RetakeIfStale();

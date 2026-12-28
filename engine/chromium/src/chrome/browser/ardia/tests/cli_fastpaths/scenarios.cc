@@ -1315,6 +1315,8 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
   int tree_reads = 0;
   int hit_dom = 10;
   bool show_modal = false;
+  bool show_menu = false;
+  std::vector<int> dom_after_press;
   bool fail_ax_disable = false;
   std::set<std::string> disabled_ax_sessions;
   double page_y = 0.0;
@@ -1339,9 +1341,18 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
       base::ListValue ch;
       if (!ax_removed) ch.Append("2");
       if (show_modal) ch.Append("3");
+      if (show_menu) ch.Append("4").Append("7");
       base::ListValue nodes;
       nodes.Append(MakeAxNode(1, -1, 1, "RootWebArea", "Root", std::move(rprops), std::move(ch)));
-      if (!ax_removed) nodes.Append(MakeAxNode(2, 1, 10, "button", "Save", base::ListValue(), base::ListValue()));
+      if (!ax_removed) nodes.Append(MakeAxNode(2, 1, 10, "button", "Save", base::ListValue(), show_menu ? base::ListValue().Append("5").Append("6") : base::ListValue()));
+      if (show_menu) {
+        nodes.Append(MakeAxNode(4, 1, 40, "menu", "More", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(5, 2, 50, "image", "Icon", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(6, 2, 60, "generic", "Badge", base::ListValue(), base::ListValue().Append("9")));
+        nodes.Append(MakeAxNode(7, 1, 70, "paragraph", "Text", base::ListValue(), base::ListValue().Append("8")));
+        nodes.Append(MakeAxNode(8, 7, 80, "emphasis", "Word", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(9, 6, 90, "link", "Delete", base::ListValue(), base::ListValue()));
+      }
       if (show_modal) {
         base::ListValue dprops;
         dprops.Append(MakeAxProp("modal", base::Value(true)));
@@ -1368,6 +1379,13 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
         node_idx.Append(2);
         bounds.Append(base::ListValue().Append(200.0).Append(200.0).Append(300.0).Append(200.0));
         bnodes.Append(30);
+        nnames.Append(4);
+        attrs.Append(base::ListValue());
+      }
+      if (show_menu) {
+        node_idx.Append(show_modal ? 3 : 2);
+        bounds.Append(base::ListValue().Append(20.0).Append(20.0).Append(400.0).Append(30.0));
+        bnodes.Append(70);
         nnames.Append(4);
         attrs.Append(base::ListValue());
       }
@@ -1412,7 +1430,10 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
     }
     if (method == "Input.dispatchMouseEvent") {
       const std::string* type = params.FindString("type");
-      if (type && *type == "mousePressed") ++presses;
+      if (type && *type == "mousePressed") {
+        if (static_cast<size_t>(presses) < dom_after_press.size()) hit_dom = dom_after_press[presses];
+        ++presses;
+      }
       return base::DictValue();
     }
     if (method == "DOM.scrollIntoViewIfNeeded") {
@@ -1538,6 +1559,82 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
     CHECK(reason == (on_target ? "" : "unverified"));
   }
   hit_dom = 10;
+
+  const int attached = ardia::g_cdp_attach_count, detached = ardia::g_cdp_detach_count;
+  constexpr int kRoot = 1, kButton = 10, kMenu = 40, kIcon = 50, kBadge = 60, kText = 70, kWord = 80, kInnerLink = 90, kNew = 999, kTextItem = 6;
+  struct Repeat {
+    bool ref;
+    std::vector<int> then;
+    int wanted;
+    bool force = false;
+    bool leads_to_target = false;
+    int count = 2;
+    int first = kButton;
+    int item = 1;
+  };
+  for (const Repeat& repeat : std::vector<Repeat>{
+           {true, {kButton}, 2},
+           {true, {kIcon}, 2},
+           {true, {kNew}, 2, false, true},
+           {true, {kRoot}, 2, false, true},
+           {true, {kMenu}, 1},
+           {true, {kInnerLink}, 1},
+           {true, {kNew}, 1},
+           {true, {kRoot}, 1},
+           {true, {kMenu}, 2, true},
+           {true, {kButton, kMenu}, 2, false, false, 3},
+           {true, {kButton, kIcon}, 3, false, false, 3},
+           {false, {kButton}, 2},
+           {false, {kIcon}, 2},
+           {false, {kRoot}, 1},
+           {false, {kInnerLink}, 1},
+           {false, {kMenu}, 1},
+           {false, {kNew}, 1},
+           {false, {kMenu}, 2, true},
+           {false, {kBadge}, 2, false, false, 2, kIcon},
+           {false, {kMenu}, 1, false, false, 2, kIcon},
+           {false, {kRoot}, 2, false, false, 2, kWord},
+           {false, {kMenu}, 1, false, false, 2, kText},
+           {false, {kButton}, 1, false, false, 2, kText},
+           {true, {kMenu}, 1, false, false, 2, kText, kTextItem},
+           {true, {kWord}, 2, false, false, 2, kText, kTextItem},
+           {false, {kText, kWord}, 3, false, false, 3, kWord},
+       }) {
+    show_menu = true;
+    hit_dom = repeat.first;
+    dom_after_press = repeat.then;
+    drawn_by_target = repeat.leads_to_target;
+    presses = 0;
+    ardia::g_resolve_item = repeat.item;
+    bool clicked = false;
+    std::string error;
+    ardia::TabOpArgs args;
+    args.kind = ardia::TabOpKind::kClick;
+    if (repeat.ref) {
+      args.ref = "e1";
+    } else {
+      args.point = gfx::PointF(60.0f, 35.0f);
+    }
+    args.click_count = repeat.count;
+    args.force = repeat.force;
+    ardia::Reply reply;
+    reply.on_ok = [&](base::DictValue out) { clicked = out.FindBool("clicked").value_or(false); };
+    reply.on_err = [&](std::string e) { error = std::move(e); };
+    ardia::StartTabOp(&wc, args, std::move(reply));
+    pump();
+    if (presses != repeat.wanted) std::fprintf(stderr, "ref %d, first %d, then %d: %d presses, %s\n", repeat.ref, repeat.first, repeat.then.back(), presses, error.c_str());
+    CHECK(presses == repeat.wanted);
+    CHECK(clicked == (repeat.wanted == repeat.count));
+    CHECK(error.empty() == clicked);
+    CHECK(clicked || error.find("something else is at that point now") != std::string::npos);
+  }
+  show_menu = false;
+  dom_after_press.clear();
+  drawn_by_target = false;
+  hit_dom = kButton;
+  CHECK(ardia::g_cdp_attach_count - attached == ardia::g_cdp_detach_count - detached);
+  ardia::g_cdp_attach_count = attached;
+  ardia::g_cdp_detach_count = detached;
 
   {
     content::NavigationHandle nav;
