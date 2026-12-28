@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
 const NOW: i64 = 1_795_660_000_000;
@@ -69,6 +70,7 @@ fn set_aside(data: &Path, stamp: u128) -> PathBuf {
         .join(format!("{KEPT_ASIDE_PREFIX}{stamp}"))
 }
 
+#[cfg(unix)]
 #[test]
 fn only_listed_documents_are_carried_and_the_session_is_renamed() {
     let current = session(Some(11));
@@ -154,6 +156,7 @@ fn only_supported_document_names_are_importable() {
     assert_eq!(LINUX.target_name("onboarding.json"), "onboarding.json");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_legacy_ardia_lock_never_replaces_the_live_one() {
     let engine = webui_profile(&[
@@ -239,6 +242,7 @@ fn a_source_document_that_cant_be_carried_changes_nothing_and_the_next_start_ret
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_document_that_cant_be_read_leaves_the_folder_as_it_was_and_the_next_start_retries() {
     use std::os::unix::fs::PermissionsExt;
@@ -312,6 +316,7 @@ fn a_profile_without_a_saved_session_imports_nothing_and_leaves_no_marker() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_linked_document_or_documents_folder_is_not_followed() {
     let engine = webui_profile(&[(WEBUI_SESSION, &session(Some(11)))]);
@@ -343,6 +348,7 @@ fn a_linked_document_or_documents_folder_is_not_followed() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_data_folder_that_resolves_into_the_earlier_profile_is_refused_before_anything_changes() {
     let current = session(Some(11));
@@ -490,6 +496,7 @@ fn a_crash_or_failure_at_any_step_loses_nothing_and_the_next_start_finishes_the_
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_retry_that_cant_stage_after_documents_moved_stops_the_start_until_it_finishes() {
     let (engine, current) = three_documents();

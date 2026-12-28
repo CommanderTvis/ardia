@@ -517,5 +517,5 @@ fn import_earlier(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
