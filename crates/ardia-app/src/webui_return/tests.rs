@@ -72,6 +72,19 @@ fn it_is_due_only_until_this_app_was_used_or_has_the_data() {
         kept(way.progress(), &left);
         assert_eq!(due(local.path()), again, "after {TRIES} tries: {left}");
     }
+    kept(way.progress(), r#"{"installed":[]}"#);
+    assert!(!due(local.path()), "an older list with nothing aside");
+    kept(
+        way.progress(),
+        r#"{"mode":"replace","local_state":true,"installed":[]}"#,
+    );
+    assert!(due(local.path()), "an older list with the new key written");
+    kept(way.progress(), r#"{"installed":[]}"#);
+    kept(
+        &format!("{}/User Data-1/Default/History", way.kept_folder()),
+        "older history",
+    );
+    assert!(due(local.path()), "an older list with a profile left aside");
     for missing in ["session.json", "Chromium/Local State"] {
         let local = earlier_app();
         std::fs::remove_file(local.path().join(WEBUI_FOLDER).join(missing)).unwrap();
@@ -175,7 +188,9 @@ fn with_older_data(app_key: &str) -> tempfile::TempDir {
 fn a_profile_left_aside_is_recovered_after_the_last_try_and_an_undone_one_is_left_alone() {
     for app_key in [WEB_KEY, OTHER_KEY] {
         let (mut left_aside, mut undone, mut only_unmarked, mut interrupted) = (0, 0, 0, 0);
-        for (fail, undo_stops) in (1..20).flat_map(|at| [(at, None), (at, Some(1))]) {
+        for (fail, undo_stops) in
+            (1..20).flat_map(|at| [None, Some(1), Some(2), Some(3)].map(|undo| (at, undo)))
+        {
             let local = with_older_data(app_key);
             let faults = Faults {
                 fail_at_commit: Some(fail),
@@ -216,19 +231,13 @@ fn a_profile_left_aside_is_recovered_after_the_last_try_and_an_undone_one_is_lef
                     undone += 1;
                     assert!(!due(local.path()), "{case}");
                 }
-                found => {
-                    let begun = local
-                        .path()
-                        .join(APP_FOLDER)
-                        .join(Direction::BackToApp.progress())
-                        .exists();
-                    assert_eq!(due(local.path()), begun, "{case}: {found:?}");
-                    if begun {
-                        interrupted += 1;
-                        assert!(ready(local.path(), &Plain), "{case}");
-                        assert_eq!(history(local.path()).as_deref(), Some("web history"));
-                    }
+                found if due(local.path()) => {
+                    interrupted += 1;
+                    assert!(undo_stops.is_some(), "{case}: {found:?}");
+                    assert!(ready(local.path(), &Plain), "{case}");
+                    assert_eq!(history(local.path()).as_deref(), Some("web history"));
                 }
+                found => assert_eq!(found, Some("older history"), "{case}"),
             }
         }
         assert!(

@@ -20,6 +20,15 @@ fn saved(data_dir: &Path, name: &str) -> serde_json::Value {
 
 fn half_swapped(data_dir: &Path) -> bool {
     let progress = saved(data_dir, Direction::BackToApp.progress());
+    if progress.is_object() && progress.get("kept").is_none() {
+        let kept = data_dir.join(Direction::BackToApp.kept_folder());
+        if progress["mode"] == "replace" && progress["local_state"] == true {
+            return true;
+        }
+        if std::fs::read_dir(kept).is_ok_and(|mut kept| kept.next().is_some()) {
+            return true;
+        }
+    }
     ["installed", "kept"].iter().any(|field| {
         progress[field]
             .as_array()

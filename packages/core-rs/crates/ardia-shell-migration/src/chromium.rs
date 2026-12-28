@@ -374,6 +374,7 @@ struct Progress {
     local_state: bool,
     installed: BTreeSet<String>,
     kept: Vec<String>,
+    key_lost: [u64; 2],
 }
 
 impl Progress {
@@ -388,6 +389,7 @@ impl Progress {
             "local_state": self.local_state,
             "installed": self.installed.iter().collect::<Vec<_>>(),
             "kept": self.kept,
+            "key_lost": self.key_lost,
         })
     }
 
@@ -449,6 +451,7 @@ impl Progress {
             local_state,
             installed,
             kept,
+            key_lost: [0, 1].map(|at| value["key_lost"][at].as_u64().unwrap_or_default()),
         })
     }
 }
@@ -614,15 +617,33 @@ impl Run<'_> {
     }
 
     fn read_progress(&self) -> io::Result<Option<Progress>> {
-        Ok(
-            match self.webui.dir().read(self.direction.progress(), PROGRESS_LIMIT)? {
-                Fetched::Data(bytes) => serde_json::from_slice::<Value>(&bytes)
-                    .ok()
-                    .as_ref()
-                    .and_then(|value| Progress::parse(value, self.direction)),
-                _ => None,
-            },
-        )
+        let Fetched::Data(bytes) = self.webui.dir().read(self.direction.progress(), PROGRESS_LIMIT)? else {
+            return Ok(None);
+        };
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let mut progress = Progress::parse(&value, self.direction);
+        if let Some(progress) = &mut progress {
+            if self.direction == Direction::BackToApp && value.get("kept").is_none() {
+                progress.kept = self.unlisted_kept()?;
+            }
+        }
+        Ok(progress)
+    }
+
+    fn unlisted_kept(&self) -> io::Result<Vec<String>> {
+        let folder = self.direction.kept_folder();
+        let Some(kept) = self.webui.folder(&[folder], false)? else {
+            return Ok(Vec::new());
+        };
+        let mut names = Vec::new();
+        for name in kept.list()? {
+            if kept.entry(&name)? == Entry::Directory {
+                let changed = std::fs::symlink_metadata(self.webui.resolved.join(folder).join(&name))?.modified()?;
+                names.push((changed, name));
+            }
+        }
+        names.sort();
+        Ok(names.into_iter().map(|(_, name)| name).collect())
     }
 
     fn kept_name(&self) -> String {
@@ -1143,7 +1164,8 @@ impl Run<'_> {
             self.rollback_step()?;
             let mut before = None;
             for folder in &aside {
-                if before.is_none() {
+                let theirs = webui_state(Some(folder))?.encrypted_key() == progress.key.as_deref();
+                if before.is_none() && !theirs {
                     if let Opened::File(file, _) = folder.open_source(names::LOCAL_STATE)? {
                         before = Some(file);
                     }
@@ -1218,6 +1240,7 @@ impl Run<'_> {
             self.counts.skipped_invalid,
             self.counts.skipped_clash,
         ] = progress.skipped;
+        [self.counts.key_missing, self.counts.key_unreadable] = progress.key_lost;
         if progress.installed.len() < progress.profiles.len() {
             progress.kept.push(self.kept_name());
             if let Err((stage, error)) = self.save_progress(&progress) {
@@ -1330,6 +1353,7 @@ impl Run<'_> {
                         Direction::ToWebui => Vec::new(),
                         Direction::BackToApp => vec![self.kept_name()],
                     },
+                    key_lost: [self.counts.key_missing, self.counts.key_unreadable],
                 };
                 if !progress.profiles.is_empty() {
                     self.stage_profiles(source, &progress.profiles)?;
