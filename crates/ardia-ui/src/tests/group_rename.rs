@@ -128,7 +128,7 @@ fn blank_group_from_the_sidebar_stays_visible_after_escape(cx: &mut TestAppConte
     assert!(state.is_empty_card_tab(&state.tabs[&blank]));
     let made = state.group_of(blank.as_str()).expect("the new group");
     assert!(made.pinned);
-    assert_eq!(made.tab_ids, [blank.clone()]);
+    assert_eq!(made.tab_ids, std::slice::from_ref(&blank));
     let header = header_over(&browser, cx, &blank);
     right_click_rename(&browser, cx, header);
     rename_in_place(&browser, cx, &made.id, "Reading");
