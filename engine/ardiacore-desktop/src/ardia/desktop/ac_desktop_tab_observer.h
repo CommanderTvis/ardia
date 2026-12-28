@@ -122,6 +122,9 @@ class DesktopTabObserver : public content::WebContentsObserver,
   bool frozen() const { return frozen_; }
   void set_frozen(bool frozen) { frozen_ = frozen; }
   bool media_session_active() const { return media_session_sample_.active; }
+  std::optional<content::MediaPlayerId> heard_player() const {
+    return player_volumes_.HeardPlayer();
+  }
   bool media_session_playing() const {
     return media_session_sample_.active && media_session_sample_.playing;
   }
