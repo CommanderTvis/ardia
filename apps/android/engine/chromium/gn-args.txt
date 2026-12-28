@@ -37,7 +37,6 @@ enable_vr=false
 enable_arcore=false
 enable_cardboard=false
 enable_openxr=false
-enable_offline_pages=false
 enable_spellcheck=false
 enable_web_speech=false
 enable_paint_preview=false
