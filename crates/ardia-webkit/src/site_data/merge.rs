@@ -4,7 +4,8 @@ use ardia_state::model::PageEngine;
 
 use super::{
     Base, PageCookie, StorageItems, bare_domain, classify_drm_storage, cookie_expiry_minute,
-    cookie_fingerprint, cookie_map, covered_by, storage_fingerprint, storage_map,
+    cookie_fingerprint, cookie_map, covered_by, domain_of_key, site_of_host, storage_fingerprint,
+    storage_map,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -107,6 +108,7 @@ pub fn merge_site_cookies(
         },
         |key| to == PageEngine::Chromium || webkit_drops_count(key),
     );
+    keep_split_logins_whole(&mut merged, &source, &dest, base, &source_wins);
     merged.divergent.retain(|key| {
         source
             .get(key)
@@ -148,6 +150,75 @@ pub fn merge_site_cookies(
         });
     }
     merged
+}
+
+fn keep_split_logins_whole(
+    merged: &mut Merged<PageCookie>,
+    source: &BTreeMap<String, PageCookie>,
+    dest: &BTreeMap<String, PageCookie>,
+    base: &Base,
+    source_wins: &SourceWins,
+) {
+    let same_login = |a: &str, b: &str| {
+        let (a, b) = (bare_domain(a), bare_domain(b));
+        site_of_host(&a) == site_of_host(&b)
+            || covered_by(&a, std::slice::from_ref(&b))
+            || covered_by(&b, std::slice::from_ref(&a))
+    };
+    let moving: HashSet<&String> = merged
+        .put
+        .iter()
+        .chain(&merged.drop)
+        .map(|(key, _)| key)
+        .collect();
+    let split: HashSet<String> = dest
+        .iter()
+        .filter(|(key, kept)| {
+            !moving.contains(key)
+                && base.get(*key).is_some_and(|shared| {
+                    let theirs = source.get(*key).map(cookie_fingerprint);
+                    let ours = cookie_fingerprint(kept);
+                    ours != *shared
+                        && theirs.as_ref() != Some(shared)
+                        && theirs.as_ref() != Some(&ours)
+                })
+        })
+        .map(|(key, _)| domain_of_key(key).to_owned())
+        .collect();
+    if split.is_empty() {
+        return;
+    }
+    let belongs = |key: &str| {
+        split
+            .iter()
+            .any(|domain| same_login(domain_of_key(key), domain))
+    };
+    let mut kept = Vec::new();
+    merged.put.retain(|(key, cookie)| {
+        let replaces = dest.get(key).is_some_and(|own| own.value != cookie.value);
+        let stays = replaces && !source_wins.overrides(cookie) && belongs(key);
+        if stays {
+            kept.push(key.clone());
+        }
+        !stays
+    });
+    merged.drop.retain(|(key, _)| {
+        let stays = belongs(key);
+        if stays {
+            kept.push(key.clone());
+        }
+        !stays
+    });
+    for key in kept {
+        merged.held += 1;
+        if source.contains_key(&key) {
+            merged.divergent.push(key.clone());
+        }
+        match base.get(&key) {
+            Some(shared) => merged.base.insert(key, shared.clone()),
+            None => merged.base.remove(&key),
+        };
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -286,4 +357,116 @@ pub fn merge_site_storage(
     );
     merged.skipped_drm = skipped_drm;
     merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOGIN: [&str; 3] = ["SID", "LSID", "__Secure-1PSIDTS"];
+
+    fn login(session: &str, rotated: usize) -> Vec<PageCookie> {
+        LOGIN
+            .iter()
+            .enumerate()
+            .map(|(at, name)| PageCookie {
+                name: (*name).to_owned(),
+                value: format!("{session}:{}", (rotated >> at) & 1),
+                domain: if *name == "LSID" {
+                    "accounts.google.com"
+                } else {
+                    ".google.com"
+                }
+                .to_owned(),
+                path: "/".to_owned(),
+                expires: 2_000_000_000.0,
+                secure: true,
+                ..PageCookie::default()
+            })
+            .collect()
+    }
+
+    fn after(dest: &[PageCookie], merged: &Merged<PageCookie>) -> Vec<String> {
+        let mut jar = cookie_map(dest, 1.0);
+        for (key, cookie) in &merged.put {
+            jar.insert(key.clone(), cookie.clone());
+        }
+        for (key, _) in &merged.drop {
+            jar.remove(key);
+        }
+        jar.values().map(|cookie| cookie.value.clone()).collect()
+    }
+
+    #[test]
+    fn a_carry_never_leaves_half_of_one_login_and_half_of_another() {
+        let base = cookie_map(&login("first", 0), 1.0)
+            .iter()
+            .map(|(key, cookie)| (key.clone(), cookie_fingerprint(cookie)))
+            .collect::<Base>();
+        let mut broken = Vec::new();
+        let mut checked = 0;
+        for rotated in 0..8 {
+            for (other, other_name) in [
+                (login("second", 0), "second login"),
+                (Vec::new(), "signed out"),
+            ] {
+                for to in [PageEngine::Chromium, PageEngine::Webkit] {
+                    for wins in [false, true] {
+                        let dest = login("first", rotated);
+                        let merged = merge_site_cookies(
+                            &other,
+                            &dest,
+                            &base,
+                            &mut BTreeMap::new(),
+                            1.0,
+                            SourceWins::when_one_side_missing(wins),
+                            to,
+                            |_| true,
+                        );
+                        let jar = after(&dest, &merged);
+                        let sessions: HashSet<_> = jar
+                            .iter()
+                            .filter_map(|value| value.split(':').next())
+                            .collect();
+                        checked += 1;
+                        if sessions.len() > 1 || !matches!(jar.len(), 0 | 3) {
+                            broken.push(format!("{other_name} into {to:?}, rotated {rotated:03b}, newer {wins}: {jar:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            broken.is_empty(),
+            "{} of {checked} broken:\n{}",
+            broken.len(),
+            broken.join("\n")
+        );
+    }
+
+    #[test]
+    fn an_unsplit_login_still_switches_and_signs_out_across_engines() {
+        let dest = login("first", 0);
+        let base = cookie_map(&dest, 1.0)
+            .iter()
+            .map(|(key, cookie)| (key.clone(), cookie_fingerprint(cookie)))
+            .collect::<Base>();
+        for (source, left) in [(login("second", 0), 3), (Vec::new(), 0)] {
+            for to in [PageEngine::Chromium, PageEngine::Webkit] {
+                let merged = merge_site_cookies(
+                    &source,
+                    &dest,
+                    &base,
+                    &mut BTreeMap::new(),
+                    1.0,
+                    SourceWins::when_one_side_missing(false),
+                    to,
+                    |_| true,
+                );
+                let jar = after(&dest, &merged);
+                assert_eq!(jar.len(), left);
+                assert!(jar.iter().all(|value| value == "second:0"));
+            }
+        }
+    }
 }
