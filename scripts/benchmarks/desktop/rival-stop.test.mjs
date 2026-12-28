@@ -90,11 +90,11 @@ test("every bench that takes perflab cancels through rival-stop", () => {
 
 test("every bench that takes perflab owns a browser before opening it and never waits inside locked", () => {
   for (const [bench, source] of takers) {
-    assert.doesNotMatch(source, /\b(?:exec|execFile|execSync|execFileSync|spawn|spawnSync)\(\s*["'`]open\b/,
+    assert.doesNotMatch(source, /\b(?:exec|execFile|execSync|execFileSync|spawn|spawnSync)\(\s*["'\x60]open\b/,
       `${bench}: open a browser with await openApp(argv) from rival-stop.mjs, which a ^C doesn't cut off and which leaves the cancel able to run`);
     const opened = source.indexOf("await openApp(");
     if (opened !== -1) assert.ok(source.slice(0, opened).includes("live.add(this)"), `${bench}: call live.add(this) before await openApp(argv), or a cancel during the launch leaves the browser running`);
-    assert.doesNotMatch(source, /["'`]--take["'`](?![^\]]*["'`]--wait["'`],\s*(?:lockHeld \? "5" : )?["'`]0["'`]\])|perflab --take(?![^\n]*--wait 0\b)/,
+    assert.doesNotMatch(source, /["'\x60]--take["'\x60](?![^\]]*["'\x60]--wait["'\x60],\s*(?:lockHeld \? "5" : )?["'\x60]0["'\x60]\])|perflab --take(?![^\n]*--wait 0\b)/,
       `${bench}: take perflab with "--wait", "0" and sleep between tries (lockHeld ? "5" : "0" to renew a take it holds). A take that waits inside locked holds the cancel, or outlives a killed bench`);
     assert.doesNotMatch(source, /\b(?:execFileSync|execSync|spawnSync)\([^\n]*scripts\/agent\/locked/,
       `${bench}: call runLocked(args) from rival-stop.mjs, which ends a hung locked so a ^C can run`);
