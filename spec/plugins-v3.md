@@ -313,7 +313,14 @@ under the theme tints. The chrome multiplier scales the card color independently
 pages, split panes and utility content keep opaque backing. Clearing or disabling a plugin
 reveals lower layers. Safe Mode restores the platform defaults of Liquid Glass on macOS
 and opaque windows on Windows and Linux. Reduce Transparency or Increase Contrast
-forces opaque backing and chrome while a plugin window override is active.
+forces opaque backing and chrome while a plugin window override is active. Windows
+follows the contrast theme and the Transparency effects switch at startup and on changes.
+
+A transparent window or a blur request without native support has no synthetic
+backing unless the plugin sets `backdropOpacity`. Where native blur is available,
+the host draws the theme tints and grain over it. Zero opacity removes the blur.
+For intermediate values, Windows scales the acrylic tint and macOS scales the
+native material. Wayland compositors control blur strength.
 
 `capabilities()` returns `{ windowMaterials: string[], nativeBlur: boolean }`. macOS and
 Windows offer all three materials. Wayland supports transparent windows and

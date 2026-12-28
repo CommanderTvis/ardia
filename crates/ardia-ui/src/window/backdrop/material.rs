@@ -29,6 +29,9 @@ pub(crate) fn background_for(style: WindowStyle) -> WindowBackgroundAppearance {
         None => crate::platform::current_chrome_background(),
         Some(WindowMaterial::Opaque) => WindowBackgroundAppearance::Opaque,
         Some(WindowMaterial::Transparent) => WindowBackgroundAppearance::Transparent,
+        Some(WindowMaterial::Blurred) if style.backdrop_opacity == Some(0.0) => {
+            WindowBackgroundAppearance::Transparent
+        }
         Some(WindowMaterial::Blurred) => WindowBackgroundAppearance::Blurred,
     }
 }
@@ -86,6 +89,10 @@ impl BackdropDriver {
         Some(FallbackBackdrop {
             material_opacity: match window.background_appearance() {
                 WindowBackgroundAppearance::Opaque => 1.0,
+                WindowBackgroundAppearance::Blurred if window.supports_window_blur() => 0.0,
+                WindowBackgroundAppearance::Transparent | WindowBackgroundAppearance::Blurred => {
+                    self.window_style.backdrop_opacity.unwrap_or(0.0)
+                }
                 _ => self.window_style.backdrop_opacity.unwrap_or(1.0),
             },
             spec: self.shown.or(self.target)?,

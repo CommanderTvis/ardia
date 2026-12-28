@@ -1059,3 +1059,49 @@ fn plugin_materials_preserve_and_restore_the_host_background(cx: &mut TestAppCon
         }
     });
 }
+
+#[gpui::test]
+fn window_material_only_adds_a_synthetic_backing_when_needed(cx: &mut TestAppContext) {
+    use ardia_theme::plugin_overlay::WindowMaterial::{Blurred, Opaque, Transparent};
+    let browser = Browser::open(cx);
+    for native in [false, true] {
+        browser.visual(cx).set_composites_visual_effects(native);
+        browser.update(cx, |view, window, _| {
+            let mut look = view.look.clone();
+            let mut driver = BackdropDriver::default();
+            let spec = gpui::BackdropLayerSpec::default();
+            let now = std::time::Instant::now();
+            driver.aim(spec, false, now);
+            for (material, opacity, expected) in [
+                (Blurred, None, 0.0),
+                (Blurred, Some(1.0), if native { 0.0 } else { 1.0 }),
+                (Blurred, Some(0.58), if native { 0.0 } else { 0.58 }),
+                (Blurred, Some(0.0), 0.0),
+                (Transparent, None, 0.0),
+                (Transparent, Some(0.58), 0.58),
+                (Opaque, Some(0.0), 1.0),
+            ] {
+                look.window.material = Some(material);
+                look.window.backdrop_opacity = opacity;
+                driver.sync_window(&look, window);
+                driver.apply(window, now);
+                if material == Blurred && opacity == Some(0.0) {
+                    assert_eq!(
+                        window.background_appearance(),
+                        WindowBackgroundAppearance::Transparent
+                    );
+                }
+                let fallback = driver.fallback_backdrop(window).unwrap();
+                assert_eq!(
+                    fallback.material().a,
+                    expected,
+                    "{native} {material:?} {opacity:?}"
+                );
+                assert_eq!(fallback.spec.material_opacity, opacity.unwrap_or(1.0));
+                assert_eq!(fallback.spec.base_tint, spec.base_tint);
+                assert!(driver.painted_fallback(window).is_some());
+                assert!(driver.panel_fallback(window).is_some());
+            }
+        });
+    }
+}

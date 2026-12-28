@@ -2867,6 +2867,10 @@ impl PlatformWindow for WaylandWindow {
         self.0.request_redraw();
     }
 
+    fn supports_window_blur(&self) -> bool {
+        crate::window_effects().1
+    }
+
     fn background_appearance(&self) -> WindowBackgroundAppearance {
         self.borrow().background_appearance
     }

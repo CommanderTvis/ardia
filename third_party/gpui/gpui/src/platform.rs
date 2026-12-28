@@ -1654,6 +1654,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn composites_visual_effects(&self) -> bool {
         false
     }
+    #[allow(missing_docs)]
+    fn supports_window_blur(&self) -> bool {
+        self.composites_visual_effects()
+    }
     fn set_backdrop_layer(&self, _spec: Option<BackdropLayerSpec>) {}
     /// Sets the gradients the backdrop layer draws, see [`BackdropGradients`].
     fn set_backdrop_gradients(&self, _gradients: BackdropGradients) {}
