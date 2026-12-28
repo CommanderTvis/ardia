@@ -111,6 +111,8 @@ shared_library_with_jni("libardia_chromium") {
   ]
   configs -= [ "//build/config/android:hide_all_but_jni_onload" ]
   configs += [ "//build/config/android:hide_all_but_jni" ]
+  add_stubs_for_missing_jni = true
+  remove_uncalled_jni = true
   java_targets = [ ":ardia_chromium_apk" ]
 }
 
