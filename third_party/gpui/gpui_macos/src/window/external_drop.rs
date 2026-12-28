@@ -135,7 +135,6 @@ pub(crate) fn read_pasteboard(pasteboard: &NSPasteboard) -> DraggedContents {
         }
     }
     let mut address_bytes = 0;
-    let mut links_left_out = false;
     let items: *mut NSArray<AnyObject> = unsafe { msg_send![pasteboard, pasteboardItems] };
     if let Some(items) = unsafe { items.as_ref() } {
         for item in items.iter() {
@@ -143,13 +142,8 @@ pub(crate) fn read_pasteboard(pasteboard: &NSPasteboard) -> DraggedContents {
             for kind in unsafe { [NSPasteboardTypeFileURL, NSPasteboardTypeURL] } {
                 let is_url = kind == unsafe { NSPasteboardTypeURL };
                 let already = if is_url { address_bytes } else { 0 };
-                let string = match string_that_fits(item, kind, already) {
-                    Ok(Some(string)) => string,
-                    Ok(None) => continue,
-                    Err(TooBig) => {
-                        links_left_out |= is_url;
-                        continue;
-                    }
+                let Some(string) = string_that_fits(item, kind, already) else {
+                    continue;
                 };
                 match file_path_of_url(&string) {
                     Some(path) => contents.file_urls.push(path),
@@ -163,26 +157,21 @@ pub(crate) fn read_pasteboard(pasteboard: &NSPasteboard) -> DraggedContents {
             }
         }
     }
-    let text_may_name_a_missing_link = links_left_out && contents.web_urls.len() == 1;
-    if !text_may_name_a_missing_link {
-        let text = string_that_fits(pasteboard, unsafe { NSPasteboardTypeString }, 0);
-        contents.text = text.ok().flatten().map(|text| text.to_string());
-    }
+    let text = string_that_fits(pasteboard, unsafe { NSPasteboardTypeString }, 0);
+    contents.text = text.map(|text| text.to_string());
     contents
 }
-
-struct TooBig;
 
 fn string_that_fits(
     source: &AnyObject,
     kind: &NSPasteboardType,
     already: usize,
-) -> Result<Option<Retained<NSString>>, TooBig> {
+) -> Option<Retained<NSString>> {
     let data: Option<Retained<NSData>> = unsafe { msg_send![source, dataForType: kind] };
     if data.is_some_and(|data| !ExternalItems::fits(already + data.length())) {
-        return Err(TooBig);
+        return None;
     }
-    Ok(unsafe { msg_send![source, stringForType: kind] })
+    unsafe { msg_send![source, stringForType: kind] }
 }
 
 fn file_path_of_url(string: &NSString) -> Option<PathBuf> {
@@ -780,8 +769,13 @@ mod tests {
                 read(&[url(&half), url(&half), url(page)]) == items(&[&half, page], None),
             ),
             (
-                "text that may name a link left out",
-                read(&[url(&half), url(&half), string("Example")]) == items(&[&half], None),
+                "text beside long addresses",
+                read(&[url(&half), url(&half), string("Example")])
+                    == items(&[&half], Some("Example")),
+            ),
+            (
+                "a file beside long addresses",
+                read(&[url(&half), url(&half), file_url("/tmp/a.txt")]) == paths(&["/tmp/a.txt"]),
             ),
             (
                 "text beside links that all fit",

@@ -5,7 +5,7 @@ import { files, production, read } from "../lib/gpui-source.mjs";
 const readers = {
   "third_party/gpui/gpui_macos/src/window/external_drop.rs": {
     decodes: /stringForType/g,
-    measured: /if data\.is_some_and\(\|data\| !ExternalItems::fits\(already \+ data\.length\(\)\)\) \{\s*return Err\(TooBig\);\s*\}\s*Ok\(unsafe \{ msg_send!\[source, stringForType: kind\] \}\)/,
+    measured: /if data\.is_some_and\(\|data\| !ExternalItems::fits\(already \+ data\.length\(\)\)\) \{\s*return None;\s*\}\s*unsafe \{ msg_send!\[source, stringForType: kind\] \}/,
   },
   "third_party/gpui/gpui_windows/src/external_drop.rs": {
     decodes: /\bdecode\(/g,
