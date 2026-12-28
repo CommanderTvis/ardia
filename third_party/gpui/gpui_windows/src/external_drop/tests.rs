@@ -193,6 +193,8 @@ fn oversized_text_is_left_out_whole_and_keeps_the_link_beside_it() {
     let files = (CF_HDROP.0, file_list(&["C:\\a.txt"]));
     let paths = vec![PathBuf::from("C:\\a.txt")];
     let short = (CF_UNICODETEXT.0, wide("An example"));
+    let older = (*ANSI_URL, page.as_bytes().to_vec());
+    let both = [(*WIDE_URL, long.clone()), older, short.clone()];
     let beside_short = |format| dropped(&[(format, long.clone()), short.clone()]);
     let only_short = items(None, Some("An example"));
     for (case, as_expected) in [
@@ -211,6 +213,10 @@ fn oversized_text_is_left_out_whole_and_keeps_the_link_beside_it() {
         ),
         ("a long address", beside_short(*WIDE_URL) == only_short),
         (
+            "a long address in both formats",
+            dropped(&both) == only_short,
+        ),
+        (
             "a long older address",
             beside_short(*ANSI_URL) == only_short,
         ),
@@ -224,7 +230,7 @@ fn oversized_text_is_never_decoded() {
     let long = vec![b'a'; ExternalItems::MAX_BYTES + 2];
     let data: IDataObject = Dragged(vec![(CF_UNICODETEXT.0, long)]).into();
     let text = Medium::text(&data, CF_UNICODETEXT.0, |_| panic!("decoded"));
-    assert!(text.is_none());
+    assert!(matches!(text, Err(TooBig)));
 }
 
 #[test]

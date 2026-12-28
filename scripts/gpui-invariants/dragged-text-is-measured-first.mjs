@@ -5,11 +5,11 @@ import { files, production, read } from "../lib/gpui-source.mjs";
 const readers = {
   "third_party/gpui/gpui_macos/src/window/external_drop.rs": {
     decodes: /stringForType/g,
-    measured: /if data\.is_some_and\(\|data\| !ExternalItems::fits\(data\.length\(\)\)\) \{\s*return None;\s*\}\s*unsafe \{ msg_send!\[source, stringForType: kind\] \}/,
+    measured: /if data\.is_some_and\(\|data\| !ExternalItems::fits\(already \+ data\.length\(\)\)\) \{\s*return Err\(TooBig\);\s*\}\s*Ok\(unsafe \{ msg_send!\[source, stringForType: kind\] \}\)/,
   },
   "third_party/gpui/gpui_windows/src/external_drop.rs": {
     decodes: /\bdecode\(/g,
-    measured: /ExternalItems::fits\(bytes\.len\(\)\)\.then\(\|\| decode\(bytes\)\)/,
+    measured: /if !ExternalItems::fits\(bytes\.len\(\)\) \{\s*return Err\(TooBig\);\s*\}\s*Ok\(Some\(decode\(bytes\)\)\)/,
   },
 };
 
@@ -24,13 +24,14 @@ test("a system measures what another program drags in before it decodes it (#187
   for (const [path, rule] of Object.entries(readers)) assert.equal(problem(production(read(path)), rule), null, path);
 });
 
-test("decoding first and measuring after doesn't pass", () => {
+test("a reader that decodes first, or doesn't measure, is refused", () => {
   const [mac, windows] = Object.entries(readers).map(([path, rule]) => [production(read(path)), rule]);
-  const early = (code, from, to) => {
+  const refused = ([code, rule], from, to) => {
     assert.ok(code.includes(from), from);
-    return code.replace(from, to);
+    assert.ok(problem(code.replace(from, to), rule), to);
   };
-  const eager = "{ let text = decode(bytes); ExternalItems::fits(bytes.len()).then_some(text) }";
-  assert.ok(problem(early(windows[0], "ExternalItems::fits(bytes.len()).then(|| decode(bytes))", eager), windows[1]));
-  assert.ok(problem(early(mac[0], "let data: Option<Retained<NSData>>", "let _: *mut NSString = unsafe { msg_send![source, stringForType: kind] };\n    let data: Option<Retained<NSData>>"), mac[1]));
+  refused(windows, "if !ExternalItems::fits(bytes.len()) {", "let early = decode(bytes);\n        if !ExternalItems::fits(bytes.len()) {");
+  refused(windows, "!ExternalItems::fits(bytes.len())", "false");
+  refused(mac, "let data: Option<Retained<NSData>>", "let _: *mut NSString = unsafe { msg_send![source, stringForType: kind] };\n    let data: Option<Retained<NSData>>");
+  refused(mac, "!ExternalItems::fits(already + data.length())", "false");
 });
