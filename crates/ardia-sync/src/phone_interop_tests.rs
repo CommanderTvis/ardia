@@ -627,8 +627,10 @@ mod folded_folders {
                 hidden_left.is_empty(),
                 "{case}: {hidden_left:?} outlived their folder"
             );
-            let above = if gone.is_empty() { LEVELS } else { ANCHOR + 1 };
-            let lost = self.deleted(2..above);
+            let emptied =
+                |level: usize| !gone.is_empty() && level > ANCHOR && self.local(level).is_none();
+            let mut lost = self.deleted(2..self.deleted_from);
+            lost.retain(|level| !emptied(*level));
             assert!(
                 lost.is_empty(),
                 "{case}: {lost:?} were published as deleted"
