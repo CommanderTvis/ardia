@@ -230,16 +230,22 @@ internal class ChromiumPage(
         flinging = false
         audibleMediaIds.clear()
         hide()
-        val live = contents
-        if (live != null) {
-            if (ContentFeatureMap.isEnabled("WebContentsDiscard")) {
-                live.discard {}
-            } else {
-                live.stop()
-            }
+        val live = contents ?: run {
+            state.value = state.value.copy(isLive = false, isLoading = false)
+            visit = VisitKind.Restored
+            return
         }
-        state.value = state.value.copy(isLive = false, isLoading = false)
-        visit = VisitKind.Restored
+        if (ContentFeatureMap.isEnabled("WebContentsDiscard")) {
+            live.discard {
+                if (contents === live && live.navigationController.needsReload()) {
+                    state.value = state.value.copy(isLive = false, isLoading = false)
+                    visit = VisitKind.Restored
+                }
+            }
+        } else {
+            live.stop()
+            state.value = state.value.copy(isLoading = false)
+        }
     }
 
     fun detach() {
@@ -350,7 +356,7 @@ internal class ChromiumPage(
                 continuation.resume(false, onCancellation = { _, _, _ -> bitmap.recycle() })
             }
         }
-        if (!ok) {
+        if (!ok || view.value !== hostView || flinging) {
             bitmap.recycle()
             return null
         }

@@ -159,13 +159,15 @@ private class ChromiumTabs : BundledTabs {
     }
 
     private fun trimLive(keep: String) {
-        while (liveIds.size > LIVE_LIMIT) {
-            val victim = recency.firstOrNull {
-                it != keep && it != selected && pages[it]?.let { page -> page.state.value.isLive && !page.isPlayingAudio } == true
-            } ?: break
-            recency.remove(victim)
+        val excess = liveIds.size - LIVE_LIMIT
+        if (excess <= 0) return
+        val victims = recency.filter {
+            it != keep && it != selected && pages[it]?.let { page -> page.state.value.isLive && !page.isPlayingAudio } == true
+        }.take(excess)
+        for (victim in victims) {
             pages[victim]?.discard()
         }
+        recency.retainAll { it == keep || it == selected || pages[it]?.state?.value?.isLive == true }
     }
 
     companion object {
