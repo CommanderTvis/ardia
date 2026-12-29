@@ -112,8 +112,10 @@ impl BlockerBook {
         Arc::clone(self.locks.entry(profile).or_default())
     }
 
-    fn keys(&mut self) -> Arc<PickerKeys> {
-        Arc::clone(self.keys.get_or_insert_with(|| Arc::new(PickerKeys::new())))
+    fn keys(&mut self) -> Option<Arc<PickerKeys>> {
+        let made = || PickerKeys::new().map(Arc::new);
+        self.keys = self.keys.take().or_else(made);
+        self.keys.clone()
     }
 
     pub fn session_filters(&self, profile: &ProfileId) -> &[String] {
@@ -497,6 +499,9 @@ impl AppCoordinator {
         {
             return Ok(tab);
         }
+        if self.is_shutting_down() {
+            return Err("Ardia is quitting".into());
+        }
         let opened = engine.open_tab(
             window,
             OpenTab {
@@ -508,11 +513,8 @@ impl AppCoordinator {
         );
         let tab = opened.map_err(|problem| problem.to_string())?;
         self.hidden_tab_added(window, tab);
-        self.bridge
-            .lock()
-            .blocker
-            .pages
-            .insert(profile, (window, tab));
+        let pages = &mut self.bridge.lock().blocker.pages;
+        pages.insert(profile, (window, tab));
         Ok(tab)
     }
 
@@ -878,19 +880,17 @@ impl AppCoordinator {
         let owner = blocker_owner(profile);
         if let (Some(id), Some(engine)) = (self.engine_profile(&owner), self.engine())
             && self.bridge.lock().blocker.maybe_lost.contains(&id)
+            && crate::reconcile::engine_profile_gone(engine.as_ref(), id)
         {
-            if crate::reconcile::engine_profile_gone(engine.as_ref(), id) {
-                if let Some(private) = self.engine_profile(profile).filter(|own| *own != id) {
-                    self.forget_engine_profile(private);
-                }
-                self.forget_engine_profile(id);
-                let _ = self.resolve_profile(&owner);
-                self.mark_dirty();
-                return false;
+            if let Some(private) = self.engine_profile(profile).filter(|own| *own != id) {
+                self.forget_engine_profile(private);
             }
-            self.look_for_lost_blocker(&owner, id, engine.as_ref());
+            self.forget_engine_profile(id);
+            let _ = self.resolve_profile(&owner);
+            self.mark_dirty();
+            return false;
         }
-        self.start_missed_blocker(profile);
+        self.bring_back_blocker(profile);
         true
     }
 
@@ -1453,7 +1453,7 @@ impl AppCoordinator {
         op: PickerOp,
         args: &[Value],
     ) -> Option<futures::future::LocalBoxFuture<'static, Option<Value>>> {
-        let keys = self.bridge.lock().blocker.keys();
+        let keys = self.bridge.lock().blocker.keys()?;
         let engine_tab = self.engine_tab(tab)?;
         self.engine()?;
         Some(self.evaluate_engine_tab(engine_tab, &scripts::picker_call(&keys, op, args), None))
@@ -1928,6 +1928,8 @@ fn note_blocker_write(adds_list: bool, removes_list: bool, result: &Result<Value
 
 #[cfg(test)]
 mod tests {
+    mod adopted_pages;
+
     use super::*;
     use ardia_engine::ProfileCommand;
     use serde_json::json;
@@ -2548,12 +2550,33 @@ mod tests {
         work: ProfileId,
     }
 
+    impl AppCoordinator {
+        pub(crate) fn lose_blocker(&self, id: EngineProfileId, started: bool) {
+            let mut bridge = self.bridge.lock();
+            let blocker = &mut bridge.blocker;
+            blocker.starting.remove(&id);
+            if started {
+                blocker.loaded.insert(id, scripts::EXTENSION_ID.into());
+                blocker.maybe_lost.insert(id);
+            } else {
+                blocker.loaded.remove(&id);
+                blocker.missed_starts.insert(id, 1);
+            }
+        }
+    }
+
     impl BlockerWorld {
         fn new() -> Self {
-            let world = crate::tab_lifecycle::tests::World::new(0);
+            Self::on(ardia_engine::EngineBackend::Mock)
+        }
+
+        fn on(backend: ardia_engine::EngineBackend) -> Self {
+            let world = crate::tab_lifecycle::tests::World::on(backend, 0, |app| {
+                let mut bridge = app.bridge.lock();
+                bridge.blocker.launch.settle();
+                bridge.blocker.idle_after = Some(Duration::from_millis(50));
+            });
             let app = &world.app;
-            app.bridge.lock().blocker.launch.settle();
-            app.bridge.lock().blocker.idle_after = Some(Duration::from_millis(50));
             world.engine.set_evaluator(|_, _| {
                 Ok(Some(
                     json!({"value": {"lists": ["easylist"], "whitelist": []}}),
@@ -2651,6 +2674,18 @@ mod tests {
     }
 
     #[test]
+    fn a_blocker_world_starts_with_no_launch_read_or_idle_wait_left_running() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = BlockerWorld::new();
+        let bridge = world.world.app.bridge.lock();
+        assert!(!bridge.blocker.launch_reading, "the launch read still runs");
+        assert!(
+            bridge.blocker.idle_watching.is_empty(),
+            "a wait for the blocker's page to go idle started before the test"
+        );
+    }
+
+    #[test]
     fn a_failed_start_is_tried_again_when_a_tab_opens() {
         let world = BlockerWorld::new();
         world.world.engine.fail_component_loads(1);
@@ -2666,7 +2701,11 @@ mod tests {
 
     impl BlockerWorld {
         fn blocked_and_idle() -> (Self, EngineProfileId) {
-            let world = Self::new();
+            Self::blocked_and_idle_on(ardia_engine::EngineBackend::Mock)
+        }
+
+        fn blocked_and_idle_on(backend: ardia_engine::EngineBackend) -> (Self, EngineProfileId) {
+            let world = Self::on(backend);
             let app = &world.world.app;
             let id = app.engine_profile(&world.personal).unwrap();
             app.content_blocker_profile_loaded(&world.personal, id);
@@ -3072,6 +3111,24 @@ mod tests {
     }
 
     #[test]
+    fn the_blockers_own_page_never_opens_while_quitting() {
+        let (world, id) = BlockerWorld::blocked_and_idle();
+        let (app, engine) = (&world.world.app, &world.world.engine);
+        let window = ardia_engine::BrowserEngine::create_window(
+            engine.as_ref(),
+            ardia_engine::Rect::new(0.0, 0.0, 400.0, 300.0),
+        )
+        .unwrap();
+        app.quit_now();
+        let pages = engine.live_tabs();
+        assert!(app.blocker_page(id, "blocker-fixture", window).is_err());
+        assert_eq!(engine.live_tabs(), pages);
+        engine.emit(EngineEvent::QuitCancelled);
+        world.world.pump();
+        assert!(app.blocker_page(id, "blocker-fixture", window).is_ok());
+    }
+
+    #[test]
     fn a_question_that_no_page_followed_is_asked_again() {
         let (world, id) = BlockerWorld::blocked_and_idle();
         let app = &world.world.app;
@@ -3131,7 +3188,7 @@ mod tests {
         let page = app.engine_tab(&tab).unwrap();
         app.unbind_tab(&tab);
         ardia_engine::BrowserEngine::close_now(engine.as_ref(), page).unwrap();
-        app.bridge.lock().lifecycle.history_bound.remove(&tab);
+        app.bridge.lock().lifecycle.history_pages.unload(&tab);
         engine.close_profile(id);
         app.mark_dirty();
         world.wait("the tab never got its page back", || {

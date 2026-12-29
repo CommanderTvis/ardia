@@ -37,6 +37,7 @@ mod exit_clear;
 mod features;
 mod flight;
 mod groups;
+mod icon_face;
 mod library;
 mod listed_icons;
 mod logging;
@@ -54,6 +55,7 @@ use std::path::Path;
 
 pub use ardia_core as core_ffi;
 pub use ardia_import as import_ffi;
+use ardia_mobile_store::downloads::{self, DownloadRecord, StoredFile};
 use ardia_mobile_store::outbox::{self, OutboxAction};
 use ardia_omnibox::safety::{self, DisplayUrl, UrlSource, ValidatedUrl};
 use ardia_sync_core::phrase;
@@ -89,7 +91,8 @@ pub use crate::features::{
 };
 pub use crate::flight::FlightSample;
 pub use crate::groups::TabGroups;
-pub use crate::library::{BookmarkAdded, SettingEntry, Settings, Space};
+pub use crate::icon_face::{IconFace, icon_face};
+pub use crate::library::{BookmarkAdded, GonePages, SettingEntry, Settings, Space};
 pub use crate::logging::{CoreLogger, LogLevel, clear_logger, set_logger};
 pub use crate::omnibox::{
     CustomEngine, EngineInfo, InputKind, Omnibox, RemoteSite, RemoteSuggestions, SearchConfig,
@@ -140,6 +143,12 @@ pub fn display_url(url: String) -> DisplayUrl {
 
 #[uniffi::export]
 #[must_use]
+pub fn readable_url(url: String) -> String {
+    ardia_omnibox::readable::readable_url(&url)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn shared_app_icon(url: String) -> Option<String> {
     ardia_browsing_core::shared_hosts::app_icon(&url).map(str::to_owned)
 }
@@ -152,6 +161,16 @@ pub fn clean_file_name(name: String) -> String {
 
 #[uniffi::export]
 #[must_use]
+pub fn saved_file(
+    record: DownloadRecord,
+    listed: Vec<DownloadRecord>,
+    files: Vec<StoredFile>,
+) -> Option<u32> {
+    downloads::saved_file(&record, &listed, &files)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn shown_file_name(name: String) -> String {
     safety::shown_file_name(&name)
 }
@@ -160,6 +179,12 @@ pub fn shown_file_name(name: String) -> String {
 #[must_use]
 pub fn markdown_link(title: String, url: String) -> String {
     ardia_omnibox::copied_link::markdown_link(&title, &url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn clean_link_title(title: String, url: String) -> String {
+    ardia_omnibox::copied_link::clean_link_title(&title, &url).unwrap_or_default()
 }
 
 #[uniffi::export]
