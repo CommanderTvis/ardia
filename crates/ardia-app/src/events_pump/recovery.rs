@@ -6,11 +6,11 @@ use ardia_state::TabId;
 use ardia_state::omnibox::typed_redirects::is_http_url;
 
 use crate::coordinator::AppCoordinator;
-use crate::counted::Counted;
+use crate::counted;
 
 #[derive(Default)]
 pub(super) struct RendererRecoveries {
-    pending: HashMap<EngineTabId, Counted<TabId>>,
+    pending: HashMap<EngineTabId, counted::Counted<TabId>>,
 }
 
 impl RendererRecoveries {
@@ -22,7 +22,7 @@ impl RendererRecoveries {
                 code: 15,
             } if status == "killed" && app.backend() != EngineBackend::Windows => {
                 if let Some(id) = app.state_tab(*tab) {
-                    self.pending.insert(*tab, Counted::new(id));
+                    self.pending.insert(*tab, counted::Counted::new(id));
                 }
             }
             EngineEvent::RendererGone { tab, .. }
