@@ -7,6 +7,7 @@
 #import "ArdiaCore.h"
 #import "answers.h"
 #import "code_range.h"
+#import "dialog_keys.h"
 #import "keyboard_holder.h"
 #import "link_event.h"
 #import "bridge.h"
@@ -1828,6 +1829,7 @@ static void RevealInsertedTab(ArdiaCoreWindow *window, ArdiaCoreTab *tab, ArdiaC
 }
 
 - (BOOL)window:(ArdiaCoreWindow *)window handleKeyEvent:(NSEvent *)event {
+  ardia_dialog_keys::NotePageDialog(window.window, event.window);
   const NSEventModifierFlags chord = event.modifierFlags &
       (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
   if (chord == NSEventModifierFlagCommand) {
@@ -4032,7 +4034,7 @@ id MenuCommandArg(NSMenuItem *item, NSDictionary *command) {
 
 }
 
-@interface ABMainMenu : NSMenu
+@interface ABMainMenu : ABMenuBar
 @end
 
 @implementation ABMainMenu
@@ -4057,7 +4059,7 @@ id MenuCommandArg(NSMenuItem *item, NSDictionary *command) {
 
 - (void)perform:(NSMenuItem *)item {
   NSDictionary *command = [item.representedObject isKindOfClass:NSDictionary.class] ? item.representedObject : nil;
-  if (!command) return;
+  if (!command || ardia_dialog_keys::HoldBack(command[@"command"])) return;
   if ([@[ @"closeTab", @"closeWindow" ] containsObject:command[@"command"] ?: @""] && CloseForeignWindow(NSApp.keyWindow)) {
     Emit(@{@"event" : @"menuCommand", @"command" : @"closedForeignWindow", @"arg" : command[@"command"]});
     return;
