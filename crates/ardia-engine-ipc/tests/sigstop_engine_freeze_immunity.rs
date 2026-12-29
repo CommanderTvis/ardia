@@ -188,7 +188,7 @@ fn sigstop_engine_freeze_immunity() {
             }
         }
 
-        if frozen && hang_seen_after.is_none() {
+        if frozen {
             backpressured += refused;
             accepted += unsent - navigations.len();
         }
