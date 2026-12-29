@@ -816,8 +816,8 @@ mod tests {
 
     #[test]
     fn only_an_enabled_ardia_repository_gets_the_repository_steps() {
-        let shipped = include_str!("../../../scripts/linux/rpm/ardia.repo");
-        let zypper = include_str!("../../../scripts/linux/rpm/ardia-zypper.repo");
+        let shipped = include_str!("../../../packaging/linux/rpm/ardia.repo");
+        let zypper = include_str!("../../../packaging/linux/rpm/ardia-zypper.repo");
         assert!(repository_enabled(shipped));
         assert!(repository_enabled(zypper));
         for turned_off in ["enabled=0", "enabled = 0", "enabled=false", "enabled=No"] {
