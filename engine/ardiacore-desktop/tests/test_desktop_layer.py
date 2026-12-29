@@ -4233,7 +4233,13 @@ void ControlOnlyThePlayerYouHear() {
         run({"play", 0});
         players.Start(1 - first, true);
         players.Start(first, true);
-        assert(players.HeardPlayer() == audible && players.Heard() == 0.65);
+        heard = players.HeardPlayer();
+        assert(heard == audible && players.Heard() == 0.65);
+        run({"rate", 1.0});
+        assert(told.size() == 6);
+        for (int at : {4, 5}) {
+          assert(told[at].player == audible && told[at].rate == 1.0);
+        }
         players.Stop(audible);
         assert(players.Heard() == 0.0);
       }

@@ -83,7 +83,7 @@ void Walk(size_t order, size_t length) {
 }
 
 int main() {
-  constexpr size_t kLength = 5;
+  constexpr size_t kLength = 6;
   size_t orders = 1;
   for (size_t at = 0; at < kLength; ++at) orders *= kPlayers * kEvents;
   for (size_t order = 0; order < orders; ++order) Walk(order, kLength);
