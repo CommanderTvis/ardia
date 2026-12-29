@@ -380,13 +380,13 @@ struct Page {
     }
   }
 
-  void Report(const char* what) {
+  void Expect(uint32_t own_press, const char* what) {
     assert(keyboard.page_down.empty());
-    std::printf("%s:", what);
-    for (uint32_t serial : page_serials) {
-      std::printf(" %u", serial);
+    if (page_serials == std::vector<uint32_t>{own_press}) {
+      return;
     }
-    std::printf("\n");
+    std::printf("the page lost its own key and got the one Ardia took, when %s\n", what);
+    std::exit(1);
   }
 
   WaylandConnection connection;
@@ -402,7 +402,7 @@ int main() {
     page.Tap(12, 13);
     AppClaims(claims, 1, 12);
     page.AfterAppDispatch();
-    page.Report("both keyboards get the same serial");
+    page.Expect(10, "both keyboards get the same serial");
   }
   {
     Page page;
@@ -410,7 +410,7 @@ int main() {
     page.Tap(24, 26);
     AppClaims(claims, 1, 25);
     page.AfterAppDispatch();
-    page.Report("the engine's keyboard gets its serial first");
+    page.Expect(20, "the engine's keyboard gets its serial first");
   }
   {
     Page page;
@@ -418,7 +418,7 @@ int main() {
     page.Tap(35, 37);
     AppClaims(claims, 1, 34);
     page.AfterAppDispatch();
-    page.Report("the app's keyboard gets its serial first");
+    page.Expect(31, "the app's keyboard gets its serial first");
   }
   {
     Page page;
@@ -427,20 +427,16 @@ int main() {
     page.AfterAppDispatch();
     page.Tap(42, 43);
     page.AfterAppDispatch();
-    page.Report("the app reads a press before the engine does");
+    page.Expect(40, "the app reads a press before the engine does");
   }
+  std::printf("ok\n");
 }
 ''')
         with tempfile.TemporaryDirectory() as tmp:
             source = pathlib.Path(tmp) / 'wayland_claim_owner_test.cc'
             source.write_text(harness)
             output = compile_and_run(self, 'wayland-claim-owner', [source, '-Wno-missing-field-initializers'])
-        self.assertEqual(output.splitlines(), [
-            'both keyboards get the same serial: 10',
-            "the engine's keyboard gets its serial first: 20",
-            "the app's keyboard gets its serial first: 31",
-            'the app reads a press before the engine does: 40',
-        ])
+        self.assertEqual(output, 'ok\n')
 
     def test_every_order_of_keys_focus_moves_and_app_turns_leaves_no_claim_behind(self):
         harness = claimed_key_harness(PATCH.read_text(), r'''
