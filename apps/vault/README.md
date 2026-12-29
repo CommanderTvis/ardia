@@ -47,7 +47,7 @@ counts, and the socket peer covers a request without it. `/healthz` is never rat
 
 One account also takes at most 10 sign-in attempts in 15 minutes across all addresses, counted in Postgres.
 Past that it answers `429` with `retry-after`, except to an address the account has signed in from, so behind a
-proxy the setting above matters here too.
+proxy the setting above matters here too. Letting those addresses past the account limit is deliberate (#19241).
 
 Email verification is off by default, which suits self-hosting and tests. `VAULT_REQUIRE_EMAIL_VERIFICATION=1`
 makes Better Auth email a 24-hour link at sign-up and refuses `PUT /api/v1/vault/key` with `403` until the
