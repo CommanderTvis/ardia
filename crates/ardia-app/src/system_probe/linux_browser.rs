@@ -1117,6 +1117,11 @@ mod tests {
                     .unwrap()
                     .ends_with("Hidden=true\n")
             );
+
+            let tabbed = "\t--incognito  \t\"a \tb\"";
+            machine.save(&format!("{}{tabbed}", text(&saved)), "");
+            machine.run(&current, "read", &[]);
+            assert_eq!(machine.exec(), format!("{}{tabbed}", text(&machine.link())));
         }
 
         #[test]

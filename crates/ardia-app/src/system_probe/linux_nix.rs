@@ -104,9 +104,10 @@ fn with_program(text: &str, exec: &str, outdated: impl Fn(&str) -> bool) -> Opti
             && key.trim_matches([' ', '\t']) == "Exec"
         {
             let value = value.trim_start_matches([' ', '\t']);
-            let raw = value.trim_end_matches([' ', '\t', '\r', '\n']);
+            let end = value.find(['\t', '\r', '\n']).unwrap_or(value.len());
+            let head = value[..end].trim_end_matches(' ');
             let mut arguments = String::new();
-            let program = parse_exec(raw, |tail| {
+            let program = parse_exec(head, |tail| {
                 arguments = escape_desktop_string(tail);
                 true
             });
@@ -114,7 +115,7 @@ fn with_program(text: &str, exec: &str, outdated: impl Fn(&str) -> bool) -> Opti
                 out.push_str(&line[..line.len() - value.len()]);
                 out.push_str(exec);
                 out.push_str(&arguments);
-                out.push_str(&value[raw.len()..]);
+                out.push_str(&value[head.len()..]);
                 changed = true;
                 continue;
             }
