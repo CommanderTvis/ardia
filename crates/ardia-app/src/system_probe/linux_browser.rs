@@ -49,7 +49,7 @@ fn starts_copy(command: &str, path: &OsStr, exe: &Path, launch: &Path) -> bool {
     program(command, path).is_some_and(|file| launches_copy(&file, exe, launch, nix_prefix(exe)))
 }
 
-fn nix_prefix(exe: &Path) -> Option<&Path> {
+pub(super) fn nix_prefix(exe: &Path) -> Option<&Path> {
     exe.ancestors().nth(3).filter(|prefix| {
         prefix.join("lib/ardia/ardia") == exe
             && read_desktop_entry(&exe.with_file_name(MARKER_NAME))

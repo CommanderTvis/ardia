@@ -1,5 +1,6 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 
 use crate::platform::linux_login::{
     linux_autostart_dir, linux_is_flatpak, linux_login_executable, linux_login_item_in,
@@ -13,6 +14,13 @@ pub use crate::platform::browser_settings::{
 
 #[path = "linux_browser.rs"]
 mod browser;
+
+#[path = "linux_nix.rs"]
+mod nix;
+
+#[cfg(test)]
+#[path = "linux_nix_tests.rs"]
+mod nix_tests;
 
 pub fn settings_can_change_system() -> bool {
     !is_login_item_isolated() && !is_flatpak() && browser_settings_tool().is_some()
@@ -43,11 +51,25 @@ fn autostart_dir() -> Option<PathBuf> {
 }
 
 fn resolved_executable() -> Option<PathBuf> {
+    let exe = crate::control_peer::remembered_executable();
+    if let Some(package) = exe.and_then(nix::package) {
+        return Some(nix::login_command(package, &search_path()));
+    }
     let appimage = std::env::var_os("APPIMAGE");
-    linux_login_executable(
-        appimage.as_deref(),
-        crate::control_peer::remembered_executable(),
-    )
+    linux_login_executable(appimage.as_deref(), exe)
+}
+
+fn search_path() -> OsString {
+    std::env::var_os("PATH").unwrap_or_default()
+}
+
+fn repair_saved_entry_once(autostart: &Path) {
+    static REPAIR: Once = Once::new();
+    REPAIR.call_once(|| {
+        if let Some(package) = crate::control_peer::remembered_executable().and_then(nix::package) {
+            nix::repair_saved_entry(autostart, package, &search_path());
+        }
+    });
 }
 
 pub fn login_item() -> LoginItem {
@@ -57,6 +79,7 @@ pub fn login_item() -> LoginItem {
     let Some(dir) = autostart_dir() else {
         return LoginItem::NotRegistered;
     };
+    repair_saved_entry_once(&dir);
     let Some(exe) = resolved_executable() else {
         return LoginItem::NotFound;
     };
@@ -76,6 +99,7 @@ pub fn set_open_at_login(on: bool) -> bool {
         log::warn!("open-at-login: no XDG_CONFIG_HOME or HOME available");
         return false;
     };
+    repair_saved_entry_once(&dir);
     if !on {
         return linux_set_open_at_login_in(&dir, Path::new(""), false);
     }

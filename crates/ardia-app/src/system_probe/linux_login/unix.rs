@@ -187,6 +187,11 @@ pub(crate) fn linux_set_open_at_login_in(autostart_dir: &Path, exe: &Path, on: b
         log::warn!("open-at-login: couldn't create autostart folder: {err}");
         return false;
     }
+    write_autostart_file(autostart_dir, &contents)
+}
+
+pub(crate) fn write_autostart_file(autostart_dir: &Path, contents: &str) -> bool {
+    let target = autostart_dir.join(LINUX_AUTOSTART_FILE);
     let Some((staging, mut file)) = create_temp_autostart_file(autostart_dir) else {
         return false;
     };
