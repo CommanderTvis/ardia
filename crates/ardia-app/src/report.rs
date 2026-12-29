@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use crate::live::now_ms;
 use crate::net::{NetError, Reply, Transport};
 
+mod details;
 mod window;
 
 pub const ENDPOINT_ENV: &str = "ARDIA_FEEDBACK_URL";
@@ -384,6 +385,7 @@ pub struct ReportHub {
     draft_restored: AtomicBool,
     draft_saver: Mutex<DraftSaver>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    engine_version: details::EngineVersion,
 }
 
 #[derive(Default)]
@@ -453,6 +455,7 @@ impl ReportHub {
             draft_restored: AtomicBool::new(false),
             draft_saver: Mutex::new(DraftSaver::default()),
             workers: Mutex::new(Vec::new()),
+            engine_version: Default::default(),
         })
     }
 
@@ -745,6 +748,7 @@ impl ReportHub {
     ) -> PayloadContext {
         let mut diagnostics = Map::new();
         diagnostics.insert("kind".into(), Value::from(view.draft.kind.value()));
+        self.add_details(view, &mut diagnostics);
         PayloadContext {
             install_id: install_id.to_owned(),
             session_id: None,
@@ -786,6 +790,7 @@ impl ReportHub {
                 if matches!(self.view().recording, RecordingState::Recording { .. }) {
                     return;
                 }
+                self.engine_version.refresh();
                 let restored = self.restore_draft_once();
                 if self.view().sent.is_some() {
                     self.reset();
@@ -1366,6 +1371,10 @@ impl crate::coordinator::AppCoordinator {
                     coordinator: self.weak(),
                 })),
             );
+            let engine = self.weak();
+            hub.engine_version.read_with(Arc::new(move || {
+                engine.upgrade()?.engine()?.chromium_version().ok()
+            }));
             let asking = self.weak();
             hub.ask_before_stopping_with(Arc::new(move |window, answer| {
                 let Some(coordinator) = asking.upgrade() else {
@@ -2384,6 +2393,87 @@ mod tests {
             "the draft still comes back, as in the old app, without its missing recording"
         );
         assert!(later.view().recording.recorded().is_none());
+    }
+
+    #[test]
+    fn a_report_carries_system_info_and_settings_only_while_their_switches_are_on() {
+        let store = Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::ids::IdGen::with_launch("report-details"),
+        ));
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("window")
+            .window
+            .expect("id");
+        let stub = StubTransport::new(Box::new(|method, url, _| {
+            if method == "POST" && url.ends_with("/feedback") {
+                reply(201, json!({"id": "FB-32", "upload_token": "tok"}))
+            } else {
+                reply(200, json!({"id": "FB-32"}))
+            }
+        }));
+        let hub = ReportHub::new(
+            Some(stub.clone() as Arc<dyn Transport>),
+            Some(store),
+            None,
+            None,
+        );
+        hub.command(ReportCommand::Open {
+            window,
+            source: ReportSource::Menu,
+        });
+        let previewed = || {
+            hub.command(ReportCommand::SetPreview(true));
+            let text = hub.view().payload_preview.clone().expect("preview");
+            serde_json::from_str::<Value>(&text).expect("json")["diagnostics"].clone()
+        };
+        let both = previewed();
+        assert!(both["system"].is_object(), "no system info in {both}");
+        assert!(both["settings"].is_object(), "no settings in {both}");
+        assert_eq!(
+            both["system"]["app"],
+            format!("Ardia {}", crate::cli::current_app_version())
+        );
+        assert_eq!(both["system"]["arch"], std::env::consts::ARCH);
+        assert_eq!(both["system"]["windows"], 1);
+        assert_eq!(both["system"]["private_windows"], 0);
+        assert!(
+            both["system"]
+                .as_object()
+                .is_some_and(|system| system.values().all(|value| !value.is_null())),
+            "a value this system can't read was guessed in {both}"
+        );
+        assert_eq!(both["settings"]["setting_tabLayout"], "sidebar");
+        for (key, on, system, settings) in [
+            (AttachmentKey::System, false, false, true),
+            (AttachmentKey::Settings, false, false, false),
+            (AttachmentKey::System, true, true, false),
+        ] {
+            hub.command(ReportCommand::SetAttach { key, on });
+            let shown = previewed();
+            assert_eq!(shown.get("system").is_some(), system, "{shown}");
+            assert_eq!(shown.get("settings").is_some(), settings, "{shown}");
+        }
+        hub.command(ReportCommand::SetAttach {
+            key: AttachmentKey::Settings,
+            on: true,
+        });
+        let shown = previewed();
+        hub.command(ReportCommand::SetTitle("Black video".into()));
+        hub.command(ReportCommand::SetDescription(
+            "Sound plays over a black picture.".into(),
+        ));
+        hub.command(ReportCommand::Send);
+        hub.settle();
+        assert!(hub.view().sent.is_some());
+        let body = stub.calls.lock()[0].3.clone().expect("body");
+        let sent: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(sent["diagnostics"], shown);
     }
 
     #[test]

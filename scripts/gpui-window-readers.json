@@ -63,6 +63,7 @@
     "crates/ardia-app/src/reader.rs": ["push_reader_look", "shown_tabs"],
     "crates/ardia-app/src/reconcile.rs": ["close_vanished_tabs", "close_vanished_windows", "forget_profile_binding"],
     "crates/ardia-app/src/recorder/macos.rs": ["begin"],
+    "crates/ardia-app/src/report/details.rs": ["system"],
     "crates/ardia-app/src/scripting/mac.rs": ["front_to_back"],
     "crates/ardia-app/src/shared_folders/groups.rs": ["folder_place"],
     "crates/ardia-app/src/shell/menu.rs": ["menu_waits_for_pager"],
