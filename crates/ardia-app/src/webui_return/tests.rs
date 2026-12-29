@@ -22,7 +22,13 @@ fn write(path: &Path, body: &str) {
 }
 
 fn earlier_app() -> tempfile::TempDir {
-    let local = tempfile::tempdir().unwrap();
+    earlier_app_in(&std::env::temp_dir())
+}
+
+fn earlier_app_in(parent: &Path) -> tempfile::TempDir {
+    #[cfg(unix)]
+    let parent = parent.canonicalize().unwrap();
+    let local = tempfile::tempdir_in(parent).unwrap();
     let folder = local.path().join(WEBUI_FOLDER);
     write(&folder.join("session.json"), "{}");
     write(&folder.join("Chromium/Local State"), "{}");
@@ -35,6 +41,23 @@ fn earlier_app() -> tempfile::TempDir {
 
 fn history(local: &Path) -> Option<String> {
     std::fs::read_to_string(local.join("Ardia/User Data/Default/History")).ok()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_fixture_resolves_a_linked_temp_folder_but_migration_still_refuses_it() {
+    let root = tempfile::tempdir().unwrap();
+    let link = root.path().join("tmp");
+    std::fs::create_dir(root.path().join("real")).unwrap();
+    std::os::unix::fs::symlink("real", &link).unwrap();
+    let local = earlier_app_in(&link);
+    let linked = link.join(local.path().file_name().unwrap());
+    let report = bring_back(&linked, &Plain, |_| ()).unwrap();
+    assert_eq!(report.outcome, Outcome::Refused);
+    assert_eq!(report.failed_stage, Some(ChromiumStage::Layout));
+
+    assert!(ready(local.path(), &Plain));
+    assert_eq!(history(local.path()).as_deref(), Some("web history"));
 }
 
 #[test]
@@ -58,23 +81,33 @@ fn it_is_due_only_until_this_app_was_used_or_has_the_data() {
     );
     let kept = |name: &str, body: &str| write(&local.path().join("Ardia").join(name), body);
     let way = Direction::BackToApp;
-    let progress = |mode, local_state, installed: &[&str]| {
-        serde_json::json!({ "mode": mode, "local_state": local_state, "installed": installed })
-            .to_string()
+    let progress = |installed: &[&str], aside: &[&str]| {
+        serde_json::json!({ "installed": installed, "kept": aside }).to_string()
     };
-    let whole = progress("replace", false, &[]);
-    kept(way.progress(), &whole);
+    kept(way.progress(), &progress(&[], &[]));
     assert!(due(local.path()), "a stopped copy is finished");
     kept(way.attempt(), &format!(r#"{{"attempt":{TRIES}}}"#));
     for (left, again) in [
-        (whole, false),
-        (progress("restored", true, &[]), false),
-        (progress("replace", true, &[]), true),
-        (progress("restored", true, &["Default"]), true),
+        (progress(&[], &[]), false),
+        (progress(&["Default"], &[]), true),
+        (progress(&[], &["User Data-1"]), true),
     ] {
         kept(way.progress(), &left);
         assert_eq!(due(local.path()), again, "after {TRIES} tries: {left}");
     }
+    kept(way.progress(), r#"{"installed":[]}"#);
+    assert!(!due(local.path()), "an older list with nothing aside");
+    kept(
+        way.progress(),
+        r#"{"mode":"replace","local_state":true,"installed":[]}"#,
+    );
+    assert!(due(local.path()), "an older list with the new key written");
+    kept(way.progress(), r#"{"installed":[]}"#);
+    kept(
+        &format!("{}/User Data-1/Default/History", way.kept_folder()),
+        "older history",
+    );
+    assert!(due(local.path()), "an older list with a profile left aside");
     for missing in ["session.json", "Chromium/Local State"] {
         let local = earlier_app();
         std::fs::remove_file(local.path().join(WEBUI_FOLDER).join(missing)).unwrap();
@@ -177,8 +210,10 @@ fn with_older_data(app_key: &str) -> tempfile::TempDir {
 #[test]
 fn a_profile_left_aside_is_recovered_after_the_last_try_and_an_undone_one_is_left_alone() {
     for app_key in [WEB_KEY, OTHER_KEY] {
-        let (mut left_aside, mut undone, mut only_unmarked) = (0, 0, 0);
-        for (fail, undo_stops) in (1..20).flat_map(|at| [(at, None), (at, Some(1))]) {
+        let (mut left_aside, mut undone, mut only_unmarked, mut interrupted) = (0, 0, 0, 0);
+        for (fail, undo_stops) in
+            (1..20).flat_map(|at| [None, Some(1), Some(2), Some(3)].map(|undo| (at, undo)))
+        {
             let local = with_older_data(app_key);
             let faults = Faults {
                 fail_at_commit: Some(fail),
@@ -219,12 +254,18 @@ fn a_profile_left_aside_is_recovered_after_the_last_try_and_an_undone_one_is_lef
                     undone += 1;
                     assert!(!due(local.path()), "{case}");
                 }
-                found => assert!(undo_stops.is_some(), "{case}: {found:?}"),
+                found if due(local.path()) => {
+                    interrupted += 1;
+                    assert!(undo_stops.is_some(), "{case}: {found:?}");
+                    assert!(ready(local.path(), &Plain), "{case}");
+                    assert_eq!(history(local.path()).as_deref(), Some("web history"));
+                }
+                found => assert_eq!(found, Some("older history"), "{case}"),
             }
         }
         assert!(
-            left_aside > 0 && undone > 0 && only_unmarked > 0,
-            "{left_aside} left aside, {undone} undone, {only_unmarked} only unmarked"
+            left_aside > 0 && undone > 0 && only_unmarked > 0 && interrupted > 0,
+            "{left_aside} left aside, {undone} undone, {only_unmarked} only unmarked, {interrupted} interrupted"
         );
     }
 }
