@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -754,7 +755,15 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   assert.equal(macos.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS, "-C link-arg=-Wl,-no_deduplicate");
   const gpuiJobs = YAML.parse(workflow("gpui.yml")).jobs;
   const windows = gpuiJobs["windows-build"];
-  assert.equal(windows.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, "-C link-arg=/DEBUG:NONE");
+  assert.equal(windows.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, "-C link-arg=/DEBUG:NONE -C link-arg=/DEBUG:SYMTAB");
+  assert.doesNotMatch(JSON.stringify(windows.steps), /crash-dumps|\.dmp/, "a crash dump holds the whole environment, and anyone can download an artifact");
+  const uploads = windows.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).flatMap((step) => step.with.path.trim().split("\n"));
+  assert.ok(uploads.length > 0);
+  const cannotHoldDumps = (path) => /^\$\{\{ runner\.temp \}\}\/gpui-(?!crash)[\w.-]+$/.test(path.trim().replace(/\$\{\{ steps\.[\w.-]+ \}\}/g, "x"));
+  for (const path of uploads) assert.ok(cannotHoldDumps(path), `${path} could include a crash dump`);
+  for (const path of ["", "/", "/*", "/gpui-*", "/gpui-crash-dumps-x", "/gpui-x/..", "/gpui-x/../gpui-crash-dumps-x", "/gpui-[c]rash-dumps-x", "/gpui-${{ env.X }}"]) {
+    assert.ok(!cannotHoldDumps("${{ runner.temp }}" + path), path);
+  }
   assert.equal(windows.env.CARGO_PROFILE_DEV_OPT_LEVEL, "0");
   assert.equal(windows.env.CARGO_PROFILE_DEV_CODEGEN_UNITS, "128");
   assert.equal(gpuiJobs.linux.env.CARGO_PROFILE_DEV_OPT_LEVEL, "0");
@@ -4104,7 +4113,8 @@ for (const file of desktopWorkflows) test(`${file} bounds every checkout and pas
         Object.assign(settings, Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map((line) => line.split("="))));
       }
       if (!step.uses?.startsWith("actions/checkout@")) continue;
-      assert.equal(step["timeout-minutes"], 6, id);
+      const limit = file !== "checks.yml" || id !== "repo" ? 6 : step.id === "checkout" ? 1 : 5;
+      assert.equal(step["timeout-minutes"], limit, id);
       assert.ok(job["timeout-minutes"] > step["timeout-minutes"], id);
       const git = spawnSync("git", ["config", "--list", "--show-scope"], {
         cwd: dir, encoding: "utf8", env: { ...baseEnv, ...settings, ...step.env },
@@ -5835,17 +5845,21 @@ function sparseCheckoutsOf(name, text) {
       : []));
 }
 
+function sparseFiles(file, rules, cone, paths) {
+  writeFileSync(file, rules);
+  const result = spawnSync("git", ["sparse-checkout", "check-rules", cone ? "--cone" : "--no-cone", "--rules-file", file], {
+    cwd: REPO, input: paths.join("\n") + "\n", encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return new Set(result.stdout.trim().split("\n"));
+}
+
 function sparseCheckoutsMissingCargoPath(workflows, dir) {
   const consumers = cargoPathConsumers();
   const insideFolder = (consumer) => `${posix.dirname(consumer)}/sparse-probe/file`;
   return Object.entries(workflows).flatMap(([name, text]) => sparseCheckoutsOf(name, text).flatMap(({ where, rules, cone, job }, index) => {
     const file = join(dir, `${name}-${index}`);
-    writeFileSync(file, rules);
-    const result = spawnSync("git", ["sparse-checkout", "check-rules", cone ? "--cone" : "--no-cone", "--rules-file", file], {
-      cwd: REPO, input: [...consumers, ...consumers.map(insideFolder), CARGO_PATH].join("\n") + "\n", encoding: "utf8",
-    });
-    assert.equal(result.status, 0, result.stderr);
-    const kept = new Set(result.stdout.trim().split("\n"));
+    const kept = sparseFiles(file, rules, cone, [...consumers, ...consumers.map(insideFolder), CARGO_PATH]);
     const sourcing = consumers.filter((consumer) => kept.has(consumer) && (!cone || kept.has(insideFolder(consumer)) || job.includes(consumer)));
     return sourcing.length && !kept.has(CARGO_PATH) ? [`${where} checks out ${sourcing.join(", ")} without ${CARGO_PATH}`] : [];
   }));
@@ -6352,10 +6366,44 @@ test("engine-series.yml uses blobless sparse checkout, main-only cache save, and
   assert.equal(save.with.key, restore.with.key);
   const checker = steps.find((step) => step.name === "Checker tests");
   assert.equal(checker.if, "steps.since.outputs.run_checker_tests == 'true'");
-  const checksRepo = YAML.parse(workflow("checks.yml")).jobs.repo.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
-  assert.equal(checksRepo.filter, "blob:limit=300k");
   const conv = YAML.parse(workflow("conventions.yml")).jobs.conventions.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   assert.equal(conv.filter, "blob:none");
+});
+
+test("a stalled Checks checkout is cut off after a minute, cleared and fetched again without blobs (#19220)", async (t) => {
+  const { steps } = YAML.parse(workflow("checks.yml")).jobs.repo;
+  const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+  assert.equal(checkouts.length, 2);
+  const [first, retry] = checkouts;
+  const at = steps.indexOf(first);
+  const clear = steps[at + 1];
+  assert.equal(steps[at + 2], retry);
+  assert.deepEqual([first.id, first.if, first["timeout-minutes"], first["continue-on-error"], first.with.filter], ["checkout", undefined, 1, true, "blob:limit=300k"]);
+  assert.deepEqual([retry.uses, retry["timeout-minutes"], retry["continue-on-error"]], [first.uses, 5, undefined]);
+  assert.deepEqual(retry.with, { ...first.with, filter: "blob:none" });
+  assert.equal(retry.with["persist-credentials"], false);
+  for (const step of [clear, retry]) assert.equal(step.if, "steps.checkout.outcome != 'success'");
+  assert.deepEqual([clear["continue-on-error"], clear["working-directory"]], [undefined, "${{ runner.temp }}"]);
+
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stalled-checkout-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [workspace, temp] = [join(dir, "work"), join(dir, "temp")];
+  mkdirSync(join(workspace, ".git/objects/pack"), { recursive: true });
+  mkdirSync(temp);
+  for (const file of [".git/shallow.lock", ".git/objects/pack/tmp_pack_1", "-partial", "a file"]) writeFileSync(join(workspace, file), "");
+  for (const file of ["git-credentials-1a.config", "kept"]) writeFileSync(join(temp, file), "");
+  const [stalled, other] = [workspace, dir].map((cwd) => spawn("sleep", ["600"], { cwd, stdio: "ignore" }));
+  t.after(() => [stalled, other].forEach((child) => child.kill("SIGKILL")));
+  const ended = once(stalled, "exit");
+  const run = spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", clear.run], {
+    cwd: temp,
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_WORKSPACE: workspace, RUNNER_TEMP: temp },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual([readdirSync(workspace), readdirSync(temp)], [[], ["kept"]]);
+  if (process.platform === "linux") assert.deepEqual(await ended, [null, "SIGKILL"], "a git left running can't write into the next checkout");
+  assert.doesNotThrow(() => process.kill(other.pid, 0));
 });
 
 test("engine-series.yml runs the checker's test files side by side, one per processor, and fails when any does (#18039)", (t) => {
@@ -6766,6 +6814,88 @@ test("a run that started as a draft never stands in for the ready one, whatever 
   }
 });
 
+function enginePathspecs(platform) {
+  const out = spawnSync(join(REPO, "engine/engine-key.sh"), ["--platform", platform, "--paths"], { cwd: REPO, encoding: "utf8" });
+  assert.equal(out.status, 0, out.stderr);
+  assert.ok(out.stdout.trim(), platform);
+  return out.stdout.trim().split("\n");
+}
+
+function engineFiles(platform) {
+  const specs = enginePathspecs(platform);
+  const files = spawnSync("git", ["ls-files", "--", ...specs], { cwd: REPO, encoding: "utf8" });
+  assert.equal(files.status, 0, files.stderr);
+  const required = new Set(files.stdout.trim().split("\n"));
+  for (const path of specs) {
+    if (!path.startsWith(":(") && statSync(join(REPO, path)).isFile()) required.add(path);
+  }
+  return [...required, "engine/engine-key.sh", "engine/engine-key.py", "engine/engine-key.test-paths"];
+}
+
+test("sparse workflow callers of fetch-engine.sh and engine-key.sh include every platform input", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "engine-inputs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const inputs = {};
+  const missing = new Set();
+  for (const [name, text] of Object.entries(allWorkflows())) {
+    if (!/(?:fetch-engine|engine-key)\.sh/.test(text)) continue;
+    const { jobs } = YAML.parse(text, { merge: true, maxAliasCount: -1 });
+    for (const [id, job] of Object.entries(jobs)) {
+      const checkouts = new Map();
+      for (const step of job.steps ?? []) {
+        if (step.uses?.startsWith("actions/checkout@")) checkouts.set(step.with?.path ?? ".", step.with);
+        const run = step.run ?? "";
+        if (step.env?.RELEASE_SOURCES && run.includes("git sparse-checkout set")) {
+          checkouts.set(".", { "sparse-checkout": step.env.RELEASE_SOURCES, "sparse-checkout-cone-mode": false });
+        }
+        if (!/(?:fetch-engine|engine-key)\.sh/.test(run)) continue;
+        const platforms = new Set([...run.matchAll(/engine-key\.sh["']?\s+--platform\s+(\w+)/g)].map((match) => match[1]));
+        if (run.includes("fetch-engine.sh")) {
+          platforms.add(run.includes("scripts/linux/fetch-engine.sh") || run.includes("--arch") ? "linux" : "macos");
+        }
+        assert.ok(platforms.size, `${name} ${id} must identify its engine platform`);
+        for (const [path, checkout] of checkouts) {
+          if (path !== "." && !run.includes(`${path}/`) && !/\$(?:tree|GPUI_TREE)\//.test(run)) continue;
+          let rules = checkout?.["sparse-checkout"];
+          if (!rules) continue;
+          if (run.includes('git sparse-checkout add "${paths[@]}"')) {
+            const paths = run.match(/paths=\(([^)]+)\)/)[1].trim().split(/\s+/);
+            rules += "\n" + paths.join("\n");
+          }
+          for (const platform of platforms) {
+            const required = inputs[platform] ??= engineFiles(platform);
+            const kept = sparseFiles(join(dir, "rules"), rules, checkout["sparse-checkout-cone-mode"] !== false, required);
+            for (const file of required) {
+              if (!kept.has(file)) missing.add(`${name} ${id} (${path}, ${platform}) misses ${file}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual([...missing], []);
+});
+
+test("release ubo-seed publishes a directory only after a successful nonempty engine fetch", (t) => {
+  const job = YAML.parse(workflow("release.yml")).jobs["ubo-seed"];
+  const step = job.steps.find((s) => s.id === "engine");
+  const dir = mkdtempSync(join(tmpdir(), "ubo-fetch-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fetch = join(dir, "packages/ardiacore/scripts/fetch-engine.sh");
+  mkdirSync(dirname(fetch), { recursive: true });
+  writeFileSync(fetch, '#!/bin/bash\n[[ "$*" == "--arch linux-x86_64" ]] || exit 2\necho "$RESULT"\nexit "$STATUS"\n', { mode: 0o755 });
+  const output = join(dir, "output");
+  for (const [status, result] of [[42, "/partial"], [0, ""], [0, "/engine path"]]) {
+    writeFileSync(output, "");
+    const run = spawnSync("bash", ["-ec", step.run], {
+      cwd: dir, encoding: "utf8", env: { ...process.env, ...job.env, GITHUB_OUTPUT: output, STATUS: String(status), RESULT: result },
+    });
+    const ok = status === 0 && result !== "";
+    assert.equal(run.status === 0, ok, `fetch returned ${status} and '${result}': ${run.stderr}`);
+    assert.equal(readFileSync(output, "utf8"), ok ? `dir=${result}\n` : "");
+  }
+});
+
 test("Engine CI and PGO blobless checkouts use sparse checkout covering every engine-key input and stream macOS PGO restore", (t) => {
   const engineCi = YAML.parse(workflow("engine-ci.yml"));
   const enginePgo = YAML.parse(workflow("engine-pgo.yml"));
@@ -6814,9 +6944,7 @@ test("Engine CI and PGO blobless checkouts use sparse checkout covering every en
   ]);
   const repoFiles = tracked();
   for (const platform of ["macos", "linux", "win"]) {
-    const out = spawnSync(join(REPO, "engine/engine-key.sh"), ["--platform", platform, "--paths"], { cwd: REPO, encoding: "utf8" });
-    assert.equal(out.status, 0, out.stderr);
-    for (const line of out.stdout.split("\n")) {
+    for (const line of enginePathspecs(platform)) {
       if (!line || line.startsWith(":(")) continue;
       const prefix = `${line}/`;
       const matchedFiles = repoFiles.filter((file) => file === line || file.startsWith(prefix));
@@ -7153,6 +7281,7 @@ test("every release workflow gates every entry job to its allowlist file", () =>
   }
   const gates = [
     ["release.yml", ".github/OWNER.td", owners],
+    ["windows-signpath.yml", ".github/OWNER.td", owners],
     ["ios-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],
     ["android-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],
     ["mobile-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],

@@ -53,7 +53,11 @@ Those versions kept everything in `%LOCALAPPDATA%\Ardia WebUI`. The first normal
 - **Browser profile**: before Chromium starts, `main.cc` `BringBackWebUIProfile` asks `ArdiaApp.dll`
   (`webui_return.rs`) to copy `Chromium` to `%LOCALAPPDATA%\Ardia\User Data` with `ardia-shell-migration`. The
   web version's `Ardia default` becomes `Default`. What `User Data` already held is kept in `webui-return-kept`, and
-  `webui-return.json` is written last. A stopped copy goes on at the next start.
+  `webui-return.json` is written last. The next start finishes a stopped copy from its own
+  staged files, without reading the web version's folder again. If that fails, everything is put back as it was before
+  the copy, so Ardia opens with all of the profiles or none of them (#19035). Should that fail too, the next start goes on.
+  `main.cc` only asks while `Ardia WebUI\Chromium\Local State` exists, so a stopped copy isn't finished if that whole
+  folder is deleted in between (#19084).
 - **Documents**: tabs, bookmarks, settings, the sync key and connected accounts follow through the import Linux uses
   (`webui_import.rs`, `scripts/linux/linux-port.md`), once the profile is there. The marker is
   `windows-webui-imported.json`, and what was in the way goes to `Backups\before-windows-webui-import-<ms>`.
@@ -63,6 +67,8 @@ Those versions kept everything in `%LOCALAPPDATA%\Ardia WebUI`. The first normal
 - A copy that fails, or waits 30 seconds for an earlier Ardia that is still open, is tried on at most 5 starts, and Ardia
   opens without the data each time. What was done in between is kept aside too once the copy works. Only a copy that
   stopped with a profile half swapped goes on after that. The documents have the same limit.
+- Files written by hand (`config.json`, `hooks.json`, themes) are copied by the very first start only, with their own rules:
+  `spec/config.md`, Files from earlier Windows versions.
 
 ## Updates (GPUI)
 
@@ -104,10 +110,28 @@ files setup can't unpack), and the next
 launch explains it. An update only installs after the user asks for it, so a blocked one isn't retried on its own. The
 automatic toggle, the channel and
 the check times live in `<data dir>\update-settings.json`, written in order by a writer thread through a uniquely named
-staging file and flushed when Ardia stops. Builds before this one have no updater, so they need one manual install. The installers carry no
-Authenticode signature yet (#7402, #2109): they are trusted through the pinned Ed25519 key and SHA-256 only. The Release
+staging file and flushed when Ardia stops. Builds before this one have no updater, so they need one manual install.
+The updater still checks the pinned Ed25519 key and SHA-256 only (#7402, #2109). The Release
 workflow's `windows-sign` job signs the feed and `publish.sh` uploads it (the release skill, step 5e). Watch
 `windows_update_checks`, `_check_failures`, `_downloads`, `_download_failures`, `_installs` and `_install_failures`.
+
+## Windows Authenticode signing
+
+The owner runs [Windows SignPath](../../.github/workflows/windows-signpath.yml) from Actions on the reviewed revision.
+Leave `version` blank for `ARDIA_VERSION` or override it. The build number always comes from `ARDIA_BUILD` in
+`version.env`. Start with `test-signing` and `x64`. The workflow checks the embedded signatures against Ardia's
+self-signed **Test certificate 2026** without installing it. Share the successful run and both signing request
+links in its summary with SignPath Foundation for review. Never distribute test-signed installers.
+
+Release signing stops before submitting a request until the production certificate is pinned. Once the Foundation
+imports **Release certificate 2026**, verify its public certificate in SignPath. In a reviewed change to
+`windows-signpath.yml`, set `RELEASE_SUBJECT` to its full Windows subject and `RELEASE_THUMBPRINT` to its
+40-digit hexadecimal thumbprint without spaces. Then select `release-signing` and `both`. The
+[approver](../../SECURITY.md#code-signing-policy) checks each architecture's `windows-binaries` request, then
+its `windows-installer` request in SignPath. Release signatures must pass `signtool verify /pa`.
+Download `windows-<policy>-<cpu>` for the signed installer and its SHA-256 file and
+`windows-signpath-symbols-<cpu>` for the matching app and update verifier symbols. This workflow publishes
+neither a release nor an update feed.
 
 ## The engine in the app
 
@@ -603,7 +627,7 @@ A test instance needs all of:
   React Native app's `%LOCALAPPDATA%\Ardia` and `%APPDATA%\Ardia` an upgraded install may still hold);
 - a test build: an `Ardia.test-build` file beside `Ardia.exe`.
 
-Windows builds are not signed yet, and the alpha publishes the exact installer CI built and tested, so no build flag
+The alpha publishes the exact installer CI built and tested, so no build flag
 can tell a published build from a tested one. The marker does instead: CI's tour step writes it into a copy of the
 assembled build before `tour-webui.ps1` runs it, `smoke-gpui.ps1` runs its packaged feature checks on a marked
 hard-link copy (`New-GpuiTestCopy`) so the engine opens `ARDIA_REMOTE_DEBUGGING_PORT` while the shippable folder
@@ -742,4 +766,4 @@ links) and the `ac_linux_content_hooks.h` header
    cookies, and HTML and CSV files; what is left is listed under Import from another browser.
 6. An installer exists (`scripts/windows/make-installer.ps1`, Inno Setup, per user, no admin prompt; CI builds
    `Ardia-Setup-<cpu>.exe` and installs and uninstalls it), every release ships them and refreshes the feed, and the
-   app updates itself from it (Updates, below). Left: signing both.
+   app updates itself from it (Updates, above). Production Authenticode signing and updater verification are tracked in #7402.

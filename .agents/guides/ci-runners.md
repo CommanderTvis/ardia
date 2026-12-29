@@ -186,9 +186,9 @@ artifact, for at most 2 minutes, and downloads it again. If that fails too, the 
 On `windows-11-arm` the Defender exclusions don't finish when they start with the job, not even in 60 seconds. Repeated
 after the engine is ready they take about 30, so those jobs repeat them before they wait for the build.
 
-A release packs each installer once, with full compression, in `Windows GPUI (x64)` and `(arm64)`. Three `Windows GPUI
+A release packs each installer once, with full compression, in `Windows GPUI (x64)` and `(arm64)`. Four `Windows GPUI
 installer` jobs per CPU then download that `windows-release-<cpu>` artifact, compare it with its `.sha256` and run shards
-`1,6,7`, `2,5` and `3,4` on it (#16308). `windows-sign` waits for all six, so nothing unchecked is signed or
+`1,6,7`, `2`, `5` and `3,4` on it (#16308, #19195). `windows-sign` waits for all eight, so nothing unchecked is signed or
 published. `scripts/ci/windows-workflow-overlap.test.mjs` fails when a shard has no job.
 
 `GPUI macOS (native)` runs on 12 vCPU at $0.160/min so every ready pull request stays under 4 minutes (on 6 vCPU it took 246 s median / 295 s max, whereas warm 12-vCPU runs take ~114–140 s plus queue, keeping billed cost roughly neutral per run). The bundle stays on 6 vCPU: in #8593, packaging on 6 vCPU cut median billed units from 108 to 60 and added 0.3 minutes across eight runs per tier.
@@ -260,6 +260,11 @@ execution environment.
   spent 30 seconds each on setup, and one NTFS test that takes under 5 seconds on Blacksmith took 41 to 50 there.
 - `GPUI Windows (x64)` runs the desktop harnesses one at a time, and up to two headless sweeps, while Cargo is still compiling
   (#18217). Tests that may open a window wait until the last harness ends.
+- When a test program in `GPUI Windows (x64)` dies with a native code such as `0xC0000409`, `gpui-tests.py` prints
+  `CRASHED with`, the reason and the functions each thread was in (#19048). Programs started from Git Bash inherit an error
+  mode without crash dumps, so the runner turns them back on; its `DLL not found` dialogs stay off, because they would wait
+  for a click. `/DEBUG:SYMTAB` gives the names; without `/DEBUG:NONE` before it, `lld-link` also writes a PDB (179 MB
+  for the app). Never upload a dump: it holds the process's whole environment, and anyone can download this repo's artifacts.
 - `windows-build` and `windows.yml`'s x64 build compile incrementally, except in a release. On 8 vCPUs an `ardia-state` edit
   rebuilds the tests in 30 seconds instead of 102 and the app in 19 instead of 68. Saves keep the state of the slowest
   crates in `target/windows-incremental`, because `rust-cache-save` deletes every `incremental` folder.
