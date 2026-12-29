@@ -3579,6 +3579,13 @@ mod little_frame_tests {
     }
 
     fn mac_link_tab() -> MacLinkTab {
+        mac_link_tab_after("https://linked.test/", |_, _| {})
+    }
+
+    fn mac_link_tab_after(
+        url: &str,
+        before_the_link: impl FnOnce(&AppCoordinator, &WindowId),
+    ) -> MacLinkTab {
         let (app, engine) = coordinator_with_backend(EngineBackend::Mac);
         let now = Arc::new(parking_lot::Mutex::new(std::time::Instant::now()));
         let reading = now.clone();
@@ -3595,15 +3602,17 @@ mod little_frame_tests {
             .engine_window(&window)
             .expect("the window has a Browser");
         let opener_page = app.engine_tab(&opener).expect("the opener has a page");
+        before_the_link(&app, &window);
+        settle_app(&app);
         let link = engine
             .simulate_link_tab(engine_window, opener_page, "foreground_tab")
             .expect("Chromium inserts the link's tab");
         engine
-            .set_page(link, "https://linked.test/", false)
+            .set_page(link, url, false)
             .expect("page");
         engine.emit(ardia_engine::EngineEvent::UrlChanged {
             tab: link,
-            url: "https://linked.test/".into(),
+            url: url.into(),
         });
         engine.emit(ardia_engine::EngineEvent::TabActivated {
             window: engine_window,
@@ -3611,14 +3620,6 @@ mod little_frame_tests {
         });
         settle_app(&app);
         let tab = app.state_tab(link).expect("the link's tab is listed");
-        assert_eq!(
-            app.store()
-                .snapshot()
-                .active_tab(window.as_str())
-                .map(|shown| shown.id.clone()),
-            Some(tab.clone()),
-            "the link's tab comes to the front"
-        );
         MacLinkTab {
             app,
             engine,
@@ -3630,6 +3631,41 @@ mod little_frame_tests {
 
     fn reads_undrawn(app: &AppCoordinator, tab: &TabId) -> Option<bool> {
         ardia_ui::UiHost::page_frame(app, tab).map(|frame| frame.widget_hidden)
+    }
+
+    fn shown_in_front(app: &AppCoordinator, tab: &TabId) -> bool {
+        let state = app.store().snapshot();
+        state
+            .active_tab(state.window_order[0].as_str())
+            .is_some_and(|shown| shown.id == *tab)
+    }
+
+    #[test]
+    fn a_links_tab_listed_behind_another_profile_is_not_held_for_its_paint() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let MacLinkTab { app, tab, .. } =
+            mac_link_tab_after("chrome-extension://abc/page.html", |app, window| {
+                let work = app
+                    .dispatch_action(Action::CreateProfile {
+                        name: "Work".into(),
+                        color: None,
+                        icon: None,
+                    })
+                    .unwrap()
+                    .profile
+                    .unwrap();
+                app.dispatch_action(Action::SwitchProfile {
+                    window: window.clone(),
+                    profile: work,
+                })
+                .unwrap();
+            });
+        assert!(!shown_in_front(&app, &tab), "the link's tab stays behind");
+        assert_eq!(
+            reads_undrawn(&app, &tab),
+            None,
+            "a tab that didn't open in front gets no first paint wait, so showing it later never keeps another profile's page up"
+        );
     }
 
     #[test]

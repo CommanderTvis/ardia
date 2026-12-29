@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use ardia_engine::{EngineBackend, PageFrame};
-use ardia_state::TabId;
+use ardia_state::{TabId, WindowId};
 use ardia_ui::window::switch_hold::SWITCH_HOLD_TIMEOUT;
 use serde_json::Value;
 
@@ -23,8 +23,13 @@ impl FirstPaintWait {
 }
 
 impl AppCoordinator {
-    pub(crate) fn await_first_paint(&self, tab: &TabId) {
-        if self.backend() != EngineBackend::Mac {
+    pub(crate) fn await_first_paint(&self, window: &WindowId, tab: &TabId) {
+        let in_front = self
+            .store()
+            .snapshot()
+            .active_tab(window.as_str())
+            .is_some_and(|active| active.id == *tab);
+        if self.backend() != EngineBackend::Mac || !in_front {
             return;
         }
         let since = self.clock_now();
