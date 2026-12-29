@@ -3,18 +3,21 @@ pub mod motion;
 pub mod personalize;
 pub mod power_up;
 
+use crate::primitives::tokens::typography::TextRole;
 use std::sync::{Arc, OnceLock};
 
+use crate::omnibox::CommandPanel;
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use crate::sidebar::motion_clock;
 use ardia_state::TabId;
 use ardia_state::tabs::Tab;
 use ardia_state::windows::WindowKind;
-use ardia_theme::ProfileColor;
 use ardia_theme::layout::command_bar;
-use ardia_theme::motion::Spring;
+use ardia_theme::motion::{Spring, SpringCurve};
 use ardia_theme::profile_theme::ThemeFamily;
+use ardia_theme::winter_icon::{WinterIconThemeKey, WinterMarkLayer};
+use ardia_theme::{ProfileColor, RgbaColor};
 use gpui::{
     AnyElement, Image, ImageFormat, IntoElement, ParentElement, RenderOnce, Styled, div, img,
     prelude::*,
@@ -30,17 +33,15 @@ pub const DIA_OFFSET: f32 = 1.0;
 pub const CENTRE_LIFT: f32 = 158.0;
 pub const MIN_CENTRED_TOP: f32 = 100.0;
 pub const BAR_DROP: f32 = 38.0;
-pub const HEADING_GAP_ABOVE_MARK: f32 = 12.0;
-pub const HEADING_EDGE: f32 = 16.0;
+pub const HEADING_GAP_ABOVE_MARK: f32 = ardia_theme::tokens::space::L;
+pub const HEADING_EDGE: f32 = ardia_theme::tokens::space::XL;
 pub const HEADING_HEIGHT: f32 = 74.0;
-pub const HEADING_GAP: f32 = 6.0;
-pub const HEADING_ROW_GAP: f32 = 10.0;
+pub const HEADING_GAP: f32 = ardia_theme::tokens::space::S;
+pub const HEADING_ROW_GAP: f32 = ardia_theme::tokens::space::ML;
 pub const HEADING_ICON: f32 = 24.0;
 pub const HEADING_ICON_WIDTH: f32 = 32.0;
 pub const HEADING_ICON_HEIGHT: f32 = 28.0;
-pub const HEADING_TITLE: f32 = 26.0;
 pub const HEADING_BLURB_WIDTH: f32 = 460.0;
-pub const HEADING_BLURB_LINE: f32 = 18.0;
 pub const INCOGNITO_BLURB: &str = "Pages you visit here aren't saved to your history. Cookies and site data are deleted when you close all Incognito windows.";
 
 pub fn mark_image() -> Arc<Image> {
@@ -64,55 +65,22 @@ impl MarkLayer {
     pub const PAINT_ORDER: [MarkLayer; 3] = [MarkLayer::Sun, MarkLayer::Back, MarkLayer::Front];
 }
 
-macro_rules! mark_bytes {
-    ($($color:ident => $name:literal),+ $(,)?) => {
-        fn mark_bytes(color: ProfileColor, layer: MarkLayer) -> &'static [u8] {
-            match (color, layer) {
-                $(
-                    (ProfileColor::$color, MarkLayer::Sun) => include_bytes!(concat!("../../assets/ntp-mark/", $name, "-sun.png")),
-                    (ProfileColor::$color, MarkLayer::Back) => include_bytes!(concat!("../../assets/ntp-mark/", $name, "-back.png")),
-                    (ProfileColor::$color, MarkLayer::Front) => include_bytes!(concat!("../../assets/ntp-mark/", $name, "-front.png")),
-                )+
-            }
+impl From<MarkLayer> for WinterMarkLayer {
+    fn from(layer: MarkLayer) -> Self {
+        match layer {
+            MarkLayer::Sun => WinterMarkLayer::Sun,
+            MarkLayer::Back => WinterMarkLayer::Back,
+            MarkLayer::Front => WinterMarkLayer::Front,
         }
-    };
-}
-
-mark_bytes! {
-    Plum => "plum",
-    Blue => "blue",
-    Purple => "purple",
-    Pink => "pink",
-    Red => "red",
-    Orange => "orange",
-    Yellow => "yellow",
-    Green => "green",
-    Neutral => "neutral",
+    }
 }
 
 pub fn mark_layer(color: ProfileColor, layer: MarkLayer) -> Arc<Image> {
-    static LAYERS: OnceLock<Vec<(ProfileColor, MarkLayer, Arc<Image>)>> = OnceLock::new();
-    let layers = LAYERS.get_or_init(|| {
-        ProfileColor::ALL
-            .iter()
-            .flat_map(|&color| {
-                MarkLayer::PAINT_ORDER.iter().map(move |&layer| {
-                    (
-                        color,
-                        layer,
-                        Arc::new(Image::from_bytes(
-                            ImageFormat::Png,
-                            mark_bytes(color, layer).to_vec(),
-                        )),
-                    )
-                })
-            })
-            .collect()
-    });
-    layers
-        .iter()
-        .find(|(c, l, _)| *c == color && *l == layer)
-        .map_or_else(mark_image, |(_, _, image)| Arc::clone(image))
+    themed_mark_layer(color.spec().swatch, false, layer)
+}
+
+pub fn themed_mark_layer(accent: RgbaColor, dark: bool, layer: MarkLayer) -> Arc<Image> {
+    crate::winter_icon::themed_mark_layer_svg(accent, dark, layer.into())
 }
 
 pub fn mark_color(family: ThemeFamily, incognito: bool) -> ProfileColor {
@@ -160,6 +128,28 @@ pub fn geometry(page: Rect) -> NtpGeometry {
     geometry_with_heading(page, false, 0.0)
 }
 
+pub fn hero_geometry(c: &Chrome, page: Rect, has_results: bool) -> NtpGeometry {
+    use crate::omnibox::Variant::Hero;
+    use crate::omnibox::view::{list_height, panel_height};
+
+    let incognito = c.window.kind == WindowKind::Incognito;
+    let mut geometry = geometry_with_heading(page, incognito, missing_toolbar(c.layout));
+    let room = if incognito {
+        c.layout.height - c.layout.page().y
+    } else {
+        page.h
+    };
+    let available = room - panel_height(c, Hero, 0.0);
+    let mut top = available - list_height(c, Hero, 1);
+    if incognito && top < HEADING_ICON_HEIGHT {
+        let fits_title = !has_results && available >= HEADING_ICON_HEIGHT;
+        top = if fits_title { HEADING_ICON_HEIGHT } else { 0.0 };
+    }
+    geometry.bar.y = geometry.bar.y.min(page.y + top.max(0.0));
+    geometry.mark.y = geometry.bar.y - MARK_ABOVE_BAR;
+    geometry
+}
+
 pub fn geometry_with_heading(page: Rect, heading: bool, under: f32) -> NtpGeometry {
     let width = bar_width(page.w).max(0.0);
     let x = page.x + (page.w / 2.0 - width / 2.0).max(command_bar::NTP_MIN_X) + DIA_OFFSET;
@@ -176,8 +166,8 @@ pub fn geometry_with_heading(page: Rect, heading: bool, under: f32) -> NtpGeomet
 }
 
 pub const SUN_DRIFT: f32 = 6.0;
-pub const INTRO_SPRING: Spring = Spring::new(0.4, 0.85);
-pub const INTRO_LENGTH: f64 = 1.6;
+pub const INTRO_SPRING: Spring = Spring::SMOOTH;
+const INTRO_AT_REST: f64 = 0.004;
 
 pub fn intro_layer(layer: MarkLayer) -> (f32, f64) {
     match layer {
@@ -187,20 +177,33 @@ pub fn intro_layer(layer: MarkLayer) -> (f32, f64) {
     }
 }
 
-pub fn intro_offsets(layer: MarkLayer, seconds: f64) -> (f32, f32) {
+fn intro_length(spring: SpringCurve) -> f64 {
+    MarkLayer::PAINT_ORDER
+        .map(|layer| {
+            let (hidden, delay) = intro_layer(layer);
+            delay + spring.settling_time(INTRO_AT_REST / f64::from(hidden))
+        })
+        .into_iter()
+        .fold(0.0, f64::max)
+}
+
+fn intro_offsets(spring: SpringCurve, layer: MarkLayer, seconds: f64) -> (f32, f32) {
     let (hidden, delay) = intro_layer(layer);
-    let rise = 1.0 - INTRO_SPRING.value(seconds - delay, 0.0) as f32;
+    let rise = 1.0 - spring.value(seconds - delay, 0.0) as f32;
     let drift = if layer == MarkLayer::Sun {
-        SUN_DRIFT * (1.0 - INTRO_SPRING.value(seconds - 0.25, 0.0) as f32)
+        SUN_DRIFT * rise
     } else {
         0.0
     };
     (drift, hidden * rise)
 }
 
+const MAX_INTRO_STARTS: usize = 256;
+
 thread_local! {
-    static INTRO_STARTS: std::cell::RefCell<std::collections::HashMap<TabId, Option<std::time::Instant>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static INTRO_STARTS: std::cell::RefCell<
+        crate::primitives::favicon::BoundedLru<TabId, Option<std::time::Instant>>,
+    > = std::cell::RefCell::new(crate::primitives::favicon::BoundedLru::new(MAX_INTRO_STARTS));
 }
 
 pub const FRESH_TAB_MS: i64 = 2_000;
@@ -211,13 +214,17 @@ pub fn opened_just_now(created_at: i64, now: i64) -> bool {
 
 fn intro_seconds(tab: &TabId, fresh: bool) -> f64 {
     INTRO_STARTS.with(|starts| {
-        starts
-            .borrow_mut()
-            .entry(tab.clone())
-            .or_insert_with(|| fresh.then(motion_clock::now))
-            .map_or(f64::INFINITY, |start| {
+        let mut starts = starts.borrow_mut();
+        if let Some(found) = starts.get(tab).copied() {
+            return found.map_or(f64::INFINITY, |start| {
                 motion_clock::since(start).as_secs_f64()
-            })
+            });
+        }
+        let start = fresh.then(motion_clock::now);
+        starts.insert(tab.clone(), start);
+        start.map_or(f64::INFINITY, |start| {
+            motion_clock::since(start).as_secs_f64()
+        })
     })
 }
 
@@ -229,21 +236,49 @@ fn fresh(tab: &Tab) -> bool {
 struct Mark {
     tab: TabId,
     fresh: bool,
-    color: ProfileColor,
+    accent: RgbaColor,
+    dark: bool,
     at: Rect,
+}
+
+#[derive(Default)]
+struct MarkFrames {
+    pending: Option<WinterIconThemeKey>,
+    shown: Option<[Arc<gpui::RenderImage>; 3]>,
 }
 
 impl RenderOnce for Mark {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let spring = INTRO_SPRING.snapshot();
         let seconds = if cx.reduce_motion() {
-            INTRO_LENGTH
+            f64::INFINITY
         } else {
             intro_seconds(&self.tab, self.fresh)
         };
-        if seconds < INTRO_LENGTH {
+        let moving = seconds < intro_length(spring);
+        if moving {
             window.request_animation_frame();
         }
-        let color = self.color;
+        let frames = window.use_keyed_state(
+            gpui::SharedString::from(format!("ntp-mark:{}", self.tab.as_str())),
+            cx,
+            |_, _| MarkFrames::default(),
+        );
+        let current = WinterIconThemeKey::from_rgba(self.accent, self.dark);
+        let pending = frames.read(cx).pending.filter(|key| *key != current);
+        for key in pending.into_iter().chain([current]) {
+            let layers = MarkLayer::PAINT_ORDER.map(|layer| {
+                themed_mark_layer(key.accent(), key.dark, layer).use_render_image(window, cx)
+            });
+            let [Some(sun), Some(back), Some(front)] = layers else {
+                frames.update(cx, |state, _| state.pending = Some(key));
+                break;
+            };
+            frames.update(cx, |state, _| {
+                state.pending = None;
+                state.shown = Some([sun, back, front]);
+            });
+        }
         div()
             .id("ntp-mark")
             .debug_selector(|| "ntp-mark".into())
@@ -253,18 +288,23 @@ impl RenderOnce for Mark {
             .w(px(self.at.w))
             .h(px(self.at.h))
             .overflow_hidden()
-            .children(MarkLayer::PAINT_ORDER.iter().map(move |&layer| {
-                let (x, y) = if seconds < INTRO_LENGTH {
-                    intro_offsets(layer, seconds)
-                } else {
-                    (0.0, 0.0)
-                };
-                img(mark_layer(color, layer))
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .size(px(MARK_SIZE))
-            }))
+            .children(
+                MarkLayer::PAINT_ORDER
+                    .into_iter()
+                    .zip(frames.read(cx).shown.iter().flatten().cloned())
+                    .map(move |(layer, image)| {
+                        let (x, y) = if moving {
+                            intro_offsets(spring, layer, seconds)
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        img(image)
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y))
+                            .size(px(MARK_SIZE))
+                    }),
+            )
     }
 }
 
@@ -330,33 +370,49 @@ fn power_up(c: &Chrome, tab: &Tab, page: Rect, bar: Rect) -> Option<AnyElement> 
     Some(power_up::PowerUpLayer::new(&tab.id, request, Arc::clone(c.host)).into_any_element())
 }
 
+fn mark_accent(c: &Chrome) -> RgbaColor {
+    if c.window.kind == WindowKind::Incognito {
+        return ProfileColor::Neutral.spec().swatch;
+    }
+    if let Some(custom) = c.look.theme.custom.as_ref() {
+        return custom.resolved(c.look.dark).accent();
+    }
+    if let Some(preset) = c.look.theme.family.preset() {
+        return preset.spec().swatch;
+    }
+    mark_color(c.look.theme.nearest, false).spec().swatch
+}
+
 fn mark(c: &Chrome, tab: &Tab, at: Rect, page: Rect) -> AnyElement {
     Mark {
         tab: tab.id.clone(),
         fresh: fresh(tab),
-        color: mark_color(c.look.theme.nearest, c.window.kind == WindowKind::Incognito),
+        accent: mark_accent(c),
+        dark: c.look.dark,
         at: Rect::new(at.x - page.x, at.y - page.y, at.w, at.h),
     }
     .into_any_element()
 }
 
-fn incognito_heading(c: &Chrome, bar: Rect, page: Rect) -> AnyElement {
-    let top = heading_top(bar.y - page.y, HEADING_HEIGHT);
+fn incognito_heading(c: &Chrome, bar: Rect) -> AnyElement {
+    let height = bar.y.min(HEADING_HEIGHT);
+    let compact = height < ardia_theme::tokens::DISPLAY_LINE_HEIGHT;
     div()
         .id("ntp-incognito-heading")
         .debug_selector(|| "ntp-incognito-heading".into())
         .absolute()
-        .left(px(bar.x - page.x))
-        .top(px(top))
+        .left(px(bar.x))
+        .top(px(heading_top(bar.y, height).max(0.0)))
         .w(px(bar.w))
-        .h(px(HEADING_HEIGHT))
+        .h(px(height))
+        .overflow_y_scroll()
         .flex()
         .flex_col()
         .items_center()
-        .justify_end()
         .gap(px(HEADING_GAP))
         .child(
             div()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(HEADING_ROW_GAP))
@@ -370,33 +426,66 @@ fn incognito_heading(c: &Chrome, bar: Rect, page: Rect) -> AnyElement {
                         .child(icon(Icon::Incognito, HEADING_ICON, c.p.text)),
                 )
                 .child(
-                    div()
+                    TextRole::Hero
+                        .apply(div())
                         .id("ntp-incognito-title")
+                        .debug_selector(|| "ntp-incognito-title".into())
                         .a11y(crate::primitives::a11y::Role::Heading, "Incognito")
-                        .text_size(px(HEADING_TITLE))
-                        .line_height(px(ardia_theme::tokens::DISPLAY_LINE_HEIGHT))
-                        .font_weight(gpui::FontWeight::BOLD)
+                        .when(compact, |this| {
+                            this.text_size(px(crate::primitives::tokens::type_size::large()))
+                                .line_height(px(HEADING_ICON_HEIGHT))
+                        })
                         .text_color(c.p.text)
                         .child(crate::i18n::t("Incognito")),
                 ),
         )
         .child(
-            div()
+            TextRole::Body
+                .apply(div())
+                .debug_selector(|| "ntp-incognito-blurb".into())
+                .flex_none()
+                .w_full()
                 .max_w(px(HEADING_BLURB_WIDTH))
                 .text_center()
-                .text_size(px(crate::primitives::tokens::type_size::body()))
-                .line_height(px(HEADING_BLURB_LINE))
+                .line_height(px(crate::primitives::tokens::line_height::PROSE_BODY))
                 .text_color(c.p.text_secondary)
                 .child(INCOGNITO_BLURB),
         )
         .into_any_element()
 }
 
-pub fn new_tab_page(c: &Chrome, page: Rect, tab: &Tab, hero_covered: bool) -> AnyElement {
+pub fn new_tab_page(c: &Chrome, page: Rect, tab: &Tab, panel: Option<&CommandPanel>) -> AnyElement {
+    crate::chrome_slots::compose(
+        crate::chrome_slots::SlotId::NewTabRoot,
+        c.window.id.as_str(),
+        Some(tab.id.as_str()),
+        || {
+            if crate::window::page_overlays::shows_empty_card(c.state, tab) {
+                div().size_full().into_any_element()
+            } else {
+                stock_new_tab_page(c, page, tab, panel)
+            }
+        },
+    )
+}
+
+fn stock_new_tab_page(
+    c: &Chrome,
+    page: Rect,
+    tab: &Tab,
+    panel: Option<&CommandPanel>,
+) -> AnyElement {
     let incognito = c.window.kind == WindowKind::Incognito;
-    let geometry = geometry_with_heading(page, incognito, missing_toolbar(c.layout));
+    let hero = panel.filter(|p| p.is_hero() && p.hero_tab.as_ref() == Some(&tab.id));
+    let geometry = hero_geometry(c, page, hero.is_some_and(CommandPanel::list_shown));
     let bar = geometry.bar;
     let local = Rect::new(bar.x - page.x, bar.y - page.y, bar.w, bar.h);
+    let show_heading = incognito && local.y >= HEADING_ICON_HEIGHT;
+    let mark_room = if incognito {
+        local.y - HEADING_HEIGHT - HEADING_GAP_ABOVE_MARK
+    } else {
+        local.y
+    };
     div()
         .id("new-tab-page")
         .debug_selector(|| "new-tab-page".into())
@@ -412,11 +501,20 @@ pub fn new_tab_page(c: &Chrome, page: Rect, tab: &Tab, hero_covered: bool) -> An
         .when_some(power_up(c, tab, page, local), |this, layer| {
             this.child(layer)
         })
-        .when(incognito, |this| {
-            this.child(incognito_heading(c, bar, page))
+        .when(show_heading, |this| this.child(incognito_heading(c, local)))
+        .when(mark_room > 0.0, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .w_full()
+                    .h(px(2.0 * local.y))
+                    .when(mark_room < MARK_ABOVE_BAR, |this| {
+                        this.scale(mark_room / MARK_ABOVE_BAR)
+                    })
+                    .child(mark(c, tab, geometry.mark, page)),
+            )
         })
-        .child(mark(c, tab, geometry.mark, page))
-        .child(crate::omnibox::view::hero_bar(c, local, hero_covered))
+        .child(crate::omnibox::view::hero_bar(c, local, hero.is_some()))
         .child(extras::NtpExtrasLayer::new(
             c,
             page,
@@ -424,7 +522,7 @@ pub fn new_tab_page(c: &Chrome, page: Rect, tab: &Tab, hero_covered: bool) -> An
             if incognito {
                 div().into_any_element()
             } else {
-                personalize::PersonalizeCorner::new(c).into_any_element()
+                personalize::PersonalizeCorner::new(c, page.w).into_any_element()
             },
         ))
         .into_any_element()
@@ -459,10 +557,10 @@ mod tests {
         assert!(!opened_just_now(10_000, 9_000));
         let restored = TabId::new("ntp-restored-or-swiped-to");
         assert!(intro_seconds(&restored, false) >= f64::from(power_up::PAGE_SECONDS));
-        assert!(intro_seconds(&restored, true) >= INTRO_LENGTH);
+        assert!(intro_seconds(&restored, true) >= intro_length(INTRO_SPRING.snapshot()));
         let opened = TabId::new("ntp-opened-now");
-        assert!(intro_seconds(&opened, true) < INTRO_LENGTH);
-        assert!(intro_seconds(&opened, false) < INTRO_LENGTH);
+        assert!(intro_seconds(&opened, true) < intro_length(INTRO_SPRING.snapshot()));
+        assert!(intro_seconds(&opened, false) < intro_length(INTRO_SPRING.snapshot()));
     }
 
     #[test]
@@ -476,25 +574,61 @@ mod tests {
     fn every_profile_colour_has_all_three_mark_layers() {
         for color in ProfileColor::ALL {
             for layer in MarkLayer::PAINT_ORDER {
-                let bytes = mark_bytes(color, layer);
-                assert!(bytes.starts_with(b"\x89PNG"), "{color:?} {layer:?}");
+                let image = mark_layer(color, layer);
+                assert_eq!(image.format(), ImageFormat::Svg, "{color:?} {layer:?}");
+                assert!(image.bytes().starts_with(b"<svg "), "{color:?} {layer:?}");
             }
         }
+        let custom_light = themed_mark_layer(RgbaColor::hex(0x4E9F72), false, MarkLayer::Front);
+        let custom_dark = themed_mark_layer(RgbaColor::hex(0x4E9F72), true, MarkLayer::Front);
+        assert_ne!(custom_light.bytes(), custom_dark.bytes());
         assert!(!mark_image().bytes().is_empty());
     }
 
     #[test]
     fn the_mark_layers_rise_in_order_and_settle() {
-        let (_, sun_start) = intro_offsets(MarkLayer::Sun, 0.0);
-        assert_eq!(sun_start, 80.0);
-        let (drift, _) = intro_offsets(MarkLayer::Sun, 0.0);
-        assert_eq!(drift, SUN_DRIFT);
-        let (_, front) = intro_offsets(MarkLayer::Front, 0.2);
-        let (_, back) = intro_offsets(MarkLayer::Back, 0.2);
+        let spring = INTRO_SPRING.snapshot();
+        let (drift, sun_start) = intro_offsets(spring, MarkLayer::Sun, 0.0);
+        assert_eq!((drift, sun_start), (SUN_DRIFT, 80.0));
+        let (_, front) = intro_offsets(spring, MarkLayer::Front, 0.2);
+        let (_, back) = intro_offsets(spring, MarkLayer::Back, 0.2);
         assert!(front < 48.0 && back > front * 0.5);
         for layer in MarkLayer::PAINT_ORDER {
-            let (x, y) = intro_offsets(layer, INTRO_LENGTH);
+            let (x, y) = intro_offsets(spring, layer, intro_length(spring));
             assert!(x.abs() < 0.5 && y.abs() < 0.5, "{layer:?}");
+        }
+    }
+
+    #[test]
+    fn the_mark_stops_asking_for_frames_as_soon_as_it_is_at_rest_at_every_motion_scale() {
+        const INVISIBLE: f32 = 0.01;
+        for response in [0.5, 1.0, 1.5, 2.0] {
+            for damping in [0.75, 1.0, 1.25, 1.5] {
+                let spring = Spring::new(
+                    INTRO_SPRING.response * response,
+                    (INTRO_SPRING.damping_ratio * damping).max(INTRO_SPRING.damping_ratio),
+                )
+                .snapshot();
+                let farthest = |from: f64| {
+                    (0..4_000)
+                        .map(|step| from + f64::from(step) / 1_000.0)
+                        .flat_map(|seconds| {
+                            MarkLayer::PAINT_ORDER
+                                .map(|layer| intro_offsets(spring, layer, seconds))
+                        })
+                        .fold(0.0_f32, |far, (x, y)| far.max(x.abs()).max(y.abs()))
+                };
+                let length = intro_length(spring);
+                assert!(
+                    farthest(length) < INVISIBLE,
+                    "response x{response}, damping x{damping}: the mark still moves {} pt after its last frame at {length} s",
+                    farthest(length)
+                );
+                assert!(
+                    farthest(length * 0.7) > INVISIBLE,
+                    "response x{response}, damping x{damping}: the window redraws a mark at rest until {length} s"
+                );
+            }
         }
     }
 
@@ -512,5 +646,17 @@ mod tests {
             mark_color(ThemeFamily::Incognito, false),
             ProfileColor::Neutral
         );
+    }
+
+    #[test]
+    fn intro_starts_cache_is_bounded() {
+        INTRO_STARTS.with(|starts| starts.borrow_mut().clear());
+        for i in 0..(MAX_INTRO_STARTS + 64) {
+            let id = TabId::from(format!("ntp-tab-{i}"));
+            let _ = intro_seconds(&id, i % 2 == 0);
+        }
+        INTRO_STARTS.with(|starts| {
+            assert!(starts.borrow().len() <= MAX_INTRO_STARTS);
+        });
     }
 }

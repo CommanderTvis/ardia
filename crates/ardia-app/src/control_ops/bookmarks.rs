@@ -6,8 +6,9 @@ use ardia_state::bookmarks::{BookmarkNode, BookmarkTree, MAX_BOOKMARK_DEPTH};
 use ardia_state::{BookmarkId, BrowserState, ProfileId};
 use serde_json::{Value, json};
 
-use super::kit::{bad, didnt, expect, now, page, profile_arg, refused, shown};
-use super::table::{Run, SocketMethod, old_method};
+use super::kit::{act, bad, didnt, expect, failed, no_window, now, profile_arg, refused, shown};
+use super::schema;
+use super::table::{SocketMethod, method};
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
@@ -111,12 +112,7 @@ fn node_of(s: &BrowserState, value: Option<&Value>) -> Result<(Found, BookmarkNo
             let node = found.tree.get(id)?.clone();
             Some((found, node))
         })
-        .ok_or_else(|| {
-            ControlError::new(
-                "no_window",
-                format!("There's no bookmark {}.", shown(value)),
-            )
-        })
+        .ok_or_else(|| no_window(format!("There's no bookmark {}.", shown(value))))
 }
 
 fn folder_of(
@@ -132,10 +128,9 @@ fn folder_of(
 
 fn roots_of(s: &BrowserState, profile: &ProfileId) -> Result<Arc<BookmarkTree>, ControlError> {
     s.bookmarks_of(profile).cloned().ok_or_else(|| {
-        ControlError::new(
-            "failed",
-            format!("Profile {profile}'s bookmarks haven't loaded yet; open a window in it first."),
-        )
+        failed(format!(
+            "Profile {profile}'s bookmarks haven't loaded yet; open a window in it first."
+        ))
     })
 }
 
@@ -199,37 +194,43 @@ fn folder_path(tree: &BookmarkTree, node: &BookmarkNode) -> Vec<String> {
         let Some(folder) = tree.get(id.as_str()) else {
             break;
         };
-        path.insert(0, folder.title().to_owned());
+        path.push(folder.title().to_owned());
         at = folder.parent().cloned();
     }
+    path.reverse();
     path
 }
 
-fn matches_in<'a>(tree: &'a BookmarkTree, roots: &[BookmarkId], q: &str) -> Vec<&'a BookmarkNode> {
-    let mut hits = Vec::new();
+fn matches_in<'a>(
+    tree: &'a BookmarkTree,
+    roots: &[BookmarkId],
+    q: &'a str,
+) -> impl Iterator<Item = &'a BookmarkNode> + use<'a> {
     let mut seen = HashSet::new();
-    let children = |id: &str| -> Vec<&'a BookmarkNode> {
-        tree.children(id)
-            .iter()
-            .filter_map(|c| tree.get(c.as_str()))
-            .collect()
-    };
-    let mut stack: Vec<&BookmarkNode> = roots.iter().flat_map(|r| children(r.as_str())).collect();
-    while let Some(n) = stack.pop() {
-        if !seen.insert(n.id().clone()) {
-            continue;
+    let mut stack: Vec<_> = roots
+        .iter()
+        .flat_map(|r| tree.children(r.as_str()))
+        .collect();
+    std::iter::from_fn(move || {
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(n) = tree.get(id.as_str()) else {
+                continue;
+            };
+            if let BookmarkNode::Folder { children, .. } = n {
+                stack.extend(children);
+            }
+            if q.is_empty()
+                || n.title().to_lowercase().contains(q)
+                || matches!(n, BookmarkNode::Url { url, .. } if url.to_lowercase().contains(q))
+            {
+                return Some(n);
+            }
         }
-        let hit = q.is_empty()
-            || n.title().to_lowercase().contains(q)
-            || matches!(n, BookmarkNode::Url { url, .. } if url.to_lowercase().contains(q));
-        if hit {
-            hits.push(n);
-        }
-        if let BookmarkNode::Folder { id, .. } = n {
-            stack.extend(children(id.as_str()));
-        }
-    }
-    hits
+        None
+    })
 }
 
 fn added_at(node: &BookmarkNode) -> i64 {
@@ -266,17 +267,30 @@ fn search(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> 
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_lowercase();
-    let mut hits = matches_in(&tree, &roots, &q);
-    hits.sort_by_key(|n| std::cmp::Reverse(added_at(n)));
-    let rows = hits
+    Ok(search_page(&tree, &roots, &q, p))
+}
+
+fn search_page(tree: &BookmarkTree, roots: &[BookmarkId], q: &str, p: &Value) -> Value {
+    let offset = p.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+    let mut total = 0;
+    let hits = matches_in(tree, roots, q).inspect(|_| total += 1);
+    let newest =
+        ardia_state::omnibox::suggest::best_by_key(hits, offset.saturating_add(limit), |n| {
+            std::cmp::Reverse(added_at(n))
+        });
+    let rows = newest
         .into_iter()
+        .skip(offset)
         .map(|n| {
-            let mut out = row(&tree, n, 0, &mut Budget::unbounded());
-            out["folderPath"] = json!(folder_path(&tree, n));
+            let mut out = row(tree, n, 0, &mut Budget::unbounded());
+            out["folderPath"] = json!(folder_path(tree, n));
             out
         })
         .collect();
-    Ok(page(rows, p))
+    let shown = super::targets::within_budget(rows);
+    let next = offset + shown.len();
+    json!({ "items": shown, "total": total, "nextOffset": (next < total).then_some(next) })
 }
 
 fn get(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
@@ -320,74 +334,59 @@ fn link_title(value: Option<&Value>, url: &str) -> String {
         .map_or_else(|| url.to_owned(), |title| title.trim().to_owned())
 }
 
-fn ids_in(s: &BrowserState) -> HashSet<BookmarkId> {
-    s.bookmarks
-        .values()
-        .flat_map(|t| t.nodes().map(|n| n.id().clone()))
-        .collect()
-}
-
-fn added_row(
+fn add_row(
     c: &AppCoordinator,
-    before: &HashSet<BookmarkId>,
+    profile: &ProfileId,
+    action: Action,
     what: &str,
 ) -> Result<Value, ControlError> {
+    let outcome = c
+        .dispatch_action(action)
+        .map_err(|e| didnt(e.to_string()))?;
     let after = now(c);
-    let made = after.bookmarks.values().find_map(|t| {
-        t.nodes()
-            .find(|n| !before.contains(n.id()))
-            .map(|n| (t.clone(), n.clone()))
-    });
-    let Some((tree, node)) = made else {
-        return Err(didnt(format!("the {what} wasn't added.")));
-    };
-    Ok(row(&tree, &node, 0, &mut Budget::unbounded()))
+    let missing = || didnt(format!("the {what} wasn't added."));
+    let id = outcome.bookmark.ok_or_else(missing)?;
+    let tree = after.bookmarks_of(profile).ok_or_else(missing)?;
+    let node = tree.get(id.as_str()).ok_or_else(missing)?;
+    Ok(row(tree, node, 0, &mut Budget::unbounded()))
 }
 
 fn index_param(p: &Value) -> Option<usize> {
     p.get("index").and_then(Value::as_u64).map(|i| i as usize)
 }
 
-fn act(c: &AppCoordinator, action: Action) -> Result<(), ControlError> {
-    c.dispatch_action(action)
-        .map(|_| ())
-        .map_err(|e| didnt(e.to_string()))
-}
-
 fn add(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
-    let s = now(c);
-    let (profile, parent) = place_of(&s, p)?;
+    let (profile, parent) = place_of(&now(c), p)?;
     let url = link_url(p.get("url"))?;
     let title = link_title(p.get("title"), &url);
-    let before = ids_in(&s);
-    act(
+    add_row(
         c,
+        &profile,
         Action::AddBookmarkAt {
-            profile,
+            profile: profile.clone(),
             parent,
             index: index_param(p),
             title,
             url,
         },
-    )?;
-    added_row(c, &before, "bookmark")
+        "bookmark",
+    )
 }
 
 fn add_folder(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
-    let s = now(c);
-    let (profile, parent) = place_of(&s, p)?;
+    let (profile, parent) = place_of(&now(c), p)?;
     let title = folder_title(p.get("title"))?;
-    let before = ids_in(&s);
-    act(
+    add_row(
         c,
+        &profile,
         Action::AddBookmarkFolder {
-            profile,
+            profile: profile.clone(),
             parent,
             title,
             index: index_param(p),
         },
-    )?;
-    added_row(c, &before, "folder")
+        "folder",
+    )
 }
 
 fn update(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
@@ -528,20 +527,111 @@ fn remove(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> 
     )?;
     Ok(json!({ "removed": nodes.len() }))
 }
+
 pub const METHODS: &[SocketMethod] = &[
-    old_method!("bookmarks.tree", Run::Now(tree)),
-    old_method!("bookmarks.search", Run::Now(search)),
-    old_method!("bookmarks.get", Run::Now(get)),
-    old_method!("bookmarks.add", Run::Now(add)),
-    old_method!("bookmarks.addFolder", Run::Now(add_folder)),
-    old_method!("bookmarks.update", Run::Now(update)),
-    old_method!("bookmarks.move", Run::Now(move_)),
-    old_method!("bookmarks.remove", Run::Now(remove)),
+    method! {
+        "bookmarks.tree", false, Now(tree), "{bar, other, truncated} | {…folder, truncated}",
+        "A profile's Bookmarks Bar and Other Bookmarks, or one folder, as a tree",
+        schema::obj(json!({
+            "profile": schema::profile(),
+            "folder": schema::text("Only this folder"),
+            "depth": schema::int("How many folder levels to open (all when left out)", Some(0), Some(64))
+        }), &[])
+    },
+    method! {
+        "bookmarks.search", false, Now(search), "{items: [{id, kind, parent, title, url?, addedAt, folderPath}], total, nextOffset}",
+        "Bookmarks and folders whose title or URL contains the query, newest first, each with the titles of the folders it sits in",
+        schema::obj(json!({
+            "profile": schema::profile(),
+            "folder": schema::text("Only bookmarks inside this folder, at any depth"),
+            "query": schema::text("Text to look for; every bookmark when left out"),
+            "limit": schema::page_limit(),
+            "offset": schema::page_offset()
+        }), &[])
+    },
+    method! {
+        "bookmarks.get", false, Now(get), "bookmark",
+        "One bookmark or folder",
+        schema::obj(json!({ "id": schema::text("A bookmark id") }), &["id"])
+    },
+    method! {
+        "bookmarks.add", true, Now(add), "bookmark",
+        "Bookmark a page",
+        schema::obj(json!({
+            "url": schema::text("The page"),
+            "title": schema::text("Its title; the URL when left out"),
+            "profile": schema::profile(),
+            "parent": schema::text("A folder id; the profile's Bookmarks Bar when left out"),
+            "index": schema::int("Position in the folder; the end when left out", Some(0), None)
+        }), &["url"])
+    },
+    method! {
+        "bookmarks.addFolder", true, Now(add_folder), "folder",
+        "Make a bookmarks folder",
+        schema::obj(json!({
+            "title": schema::text("Its name"),
+            "profile": schema::profile(),
+            "parent": schema::text("A folder id; the profile's Bookmarks Bar when left out"),
+            "index": schema::int("Position in the folder; the end when left out", Some(0), None)
+        }), &["title"])
+    },
+    method! {
+        "bookmarks.update", true, Now(update), "bookmark",
+        "Rename a bookmark or folder, or change a bookmark's URL",
+        schema::obj(json!({
+            "id": schema::text("A bookmark id"),
+            "title": schema::text("New title"),
+            "url": schema::text("New URL")
+        }), &["id"])
+    },
+    method! {
+        "bookmarks.move", true, Now(move_), "folder",
+        "Move bookmarks and folders into a folder",
+        schema::obj(json!({
+            "ids": schema::ids("Bookmark ids, in the order they should land", 500),
+            "parent": schema::text("The folder"),
+            "index": schema::int("Position in the folder; the end when left out", Some(0), None)
+        }), &["ids", "parent"])
+    },
+    method! {
+        "bookmarks.remove", true, Now(remove), "{removed}",
+        "Delete bookmarks and folders (with what's in them)",
+        schema::obj(json!({ "ids": schema::ids("Bookmark ids", 500) }), &["ids"])
+    },
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newest_bookmarks_page_keeps_traversal_ties_paths_and_total() {
+        let ids = ardia_state::IdGen::with_launch("bookmark-page");
+        let mut tree = BookmarkTree::new("", 1);
+        let bar = tree.bar();
+        let folder = tree.add_folder(&ids, &bar, None, "Work", 1).unwrap();
+        for (title, at) in [("a", 2), ("b", 2), ("c", 5), ("d", 4)] {
+            tree.add_url(
+                &ids,
+                &folder,
+                None,
+                title,
+                &format!("https://example.org/{title}"),
+                at,
+            )
+            .unwrap();
+        }
+        let roots = [bar];
+        let page = search_page(&tree, &roots, "example", &json!({"offset": 1, "limit": 2}));
+        assert_eq!(page["total"], 4);
+        assert_eq!(page["nextOffset"], 3);
+        assert_eq!(page["items"][0]["title"], "d");
+        assert_eq!(page["items"][1]["title"], "b");
+        assert_eq!(page["items"][0]["folderPath"][1], "Work");
+        let last = search_page(&tree, &roots, "example", &json!({"offset": 3}));
+        assert_eq!(last["items"][0]["title"], "a");
+        assert!(last["nextOffset"].is_null());
+    }
 
     #[test]
     fn folders_need_a_name_and_links_may_go_untitled() {

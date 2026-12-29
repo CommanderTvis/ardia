@@ -1,5 +1,6 @@
 use ardia_state::BrowserState;
 use ardia_state::model::TabLayout;
+use ardia_state::omnibox::engines::SearchEngine;
 use ardia_state::settings::Settings;
 use serde_json::{Map, Value, json};
 
@@ -71,7 +72,6 @@ pub enum QuestionId {
     SiteColor,
     LookMore,
     Engine,
-    Crash,
     Pins,
     Default,
     Links,
@@ -83,30 +83,30 @@ pub enum QuestionId {
 pub struct Question {
     pub id: QuestionId,
     pub keys: &'static [&'static str],
-    pub asked_with_preset: bool,
+    pub in_quick_setup: bool,
 }
 
 const fn ask(id: QuestionId, keys: &'static [&'static str]) -> Question {
     Question {
         id,
         keys,
-        asked_with_preset: false,
+        in_quick_setup: false,
     }
 }
 
-const fn always(id: QuestionId, keys: &'static [&'static str]) -> Question {
+const fn quick(id: QuestionId, keys: &'static [&'static str]) -> Question {
     Question {
         id,
         keys,
-        asked_with_preset: true,
+        in_quick_setup: true,
     }
 }
 
-const SOURCE_QUESTIONS: &[Question] = &[ask(QuestionId::Source, &[])];
+const SOURCE_QUESTIONS: &[Question] = &[quick(QuestionId::Source, &[])];
 const LAYOUT_QUESTIONS: &[Question] = &[
     ask(QuestionId::Tabs, &["tabLayout"]),
-    ask(QuestionId::Color, &[]),
-    always(
+    quick(QuestionId::Color, &[]),
+    quick(
         QuestionId::Style,
         &["interfaceStyle", "glassTintWithTheme", "glassTintAmount"],
     ),
@@ -119,7 +119,7 @@ const TABS_QUESTIONS: &[Question] = &[
         QuestionId::NewTabPosition,
         &["newTabPosition", "newTabButtonPosition"],
     ),
-    always(
+    ask(
         QuestionId::CtrlTab,
         &["tabSwitcherOrder", "tabSwitcherView"],
     ),
@@ -138,24 +138,21 @@ const TABS_QUESTIONS: &[Question] = &[
 ];
 const LOOK_QUESTIONS: &[Question] = &[
     ask(QuestionId::Appearance, &["appearance"]),
-    always(QuestionId::Frame, &["pageFrame", "borderlessMode"]),
+    ask(QuestionId::Frame, &["pageFrame", "borderlessMode"]),
     ask(QuestionId::SiteColor, &["extendWebsiteColor"]),
     ask(
         QuestionId::LookMore,
         &["hideToolbarWhileScrolling", "bookmarksBar"],
     ),
 ];
-const SEARCH_QUESTIONS: &[Question] = &[
-    ask(QuestionId::Engine, &["searchEngine"]),
-    ask(QuestionId::Crash, &[]),
-];
-const PINS_QUESTIONS: &[Question] = &[ask(QuestionId::Pins, &[])];
+const SEARCH_QUESTIONS: &[Question] = &[ask(QuestionId::Engine, &["searchEngine"])];
+const PINS_QUESTIONS: &[Question] = &[quick(QuestionId::Pins, &[])];
 const HOME_QUESTIONS: &[Question] = &[
-    ask(QuestionId::Default, &[]),
+    quick(QuestionId::Default, &[]),
     ask(QuestionId::Links, &["openLinksInLittleArdia"]),
 ];
-const PLUGINS_QUESTIONS: &[Question] = &[ask(QuestionId::Plugins, &[])];
-const OUTRO_QUESTIONS: &[Question] = &[ask(QuestionId::Outro, &[])];
+const PLUGINS_QUESTIONS: &[Question] = &[quick(QuestionId::Plugins, &[])];
+const OUTRO_QUESTIONS: &[Question] = &[quick(QuestionId::Outro, &[])];
 
 pub fn all_questions(step: Step) -> &'static [Question] {
     match step {
@@ -171,33 +168,6 @@ pub fn all_questions(step: Step) -> &'static [Question] {
         Step::Outro => OUTRO_QUESTIONS,
     }
 }
-
-pub const QUESTION_ORDER: [QuestionId; 24] = [
-    QuestionId::Source,
-    QuestionId::Tabs,
-    QuestionId::Color,
-    QuestionId::Style,
-    QuestionId::Address,
-    QuestionId::Cmdl,
-    QuestionId::NewTab,
-    QuestionId::NewTabPosition,
-    QuestionId::CtrlTab,
-    QuestionId::Tidy,
-    QuestionId::Quit,
-    QuestionId::Windows,
-    QuestionId::TabsMore,
-    QuestionId::Appearance,
-    QuestionId::Frame,
-    QuestionId::SiteColor,
-    QuestionId::LookMore,
-    QuestionId::Engine,
-    QuestionId::Crash,
-    QuestionId::Pins,
-    QuestionId::Default,
-    QuestionId::Links,
-    QuestionId::Plugins,
-    QuestionId::Outro,
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -434,7 +404,6 @@ fn classic_tabs() -> Map<String, Value> {
 pub struct Extras {
     pub app_icon: Option<String>,
     pub color: Option<String>,
-    pub share: Option<bool>,
     pub pins: Option<Vec<String>>,
     pub set_default: Option<bool>,
     pub trial: Option<bool>,
@@ -456,7 +425,7 @@ pub struct Context {
     pub settings: Map<String, Value>,
     pub chosen: Vec<String>,
     pub inferred: Vec<String>,
-    pub window_layout: Option<TabLayout>,
+    pub engines: Vec<SearchEngine>,
     pub glass: bool,
     pub plugins_offered: bool,
 }
@@ -467,8 +436,7 @@ impl Context {
             Value::Object(map) => map,
             _ => Map::new(),
         };
-        let window_layout = window.map(|id| state.tab_layout(id));
-        if let Some(layout) = window_layout {
+        if let Some(layout) = window.map(|id| state.tab_layout(id)) {
             settings.insert(
                 "tabLayout".into(),
                 serde_json::to_value(layout).unwrap_or(Value::Null),
@@ -476,9 +444,9 @@ impl Context {
         }
         Context {
             settings,
+            engines: super::chosen_engine::engines_in(state, window),
             chosen: state.settings_meta.chosen.clone(),
             inferred: state.settings_meta.inferred.clone(),
-            window_layout,
             glass: true,
             plugins_offered: false,
         }
@@ -493,12 +461,21 @@ impl Context {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SetupMode {
+    #[default]
+    Quick,
+    Custom,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flow {
     pub step: Step,
     pub sub: usize,
     pub source: Option<Source>,
     pub preset: Source,
+    pub mode: SetupMode,
+    applied_source: Option<Source>,
     pub prefill_preset: bool,
     pub redo: bool,
     pub redo_source: Option<Source>,
@@ -523,6 +500,8 @@ impl Flow {
             sub: 0,
             source: None,
             preset: Source::Dia,
+            mode: SetupMode::Quick,
+            applied_source: None,
             prefill_preset: true,
             redo: false,
             redo_source: None,
@@ -577,7 +556,7 @@ impl Flow {
 
     pub fn resolve(&self, key: &str, cx: &Context) -> Value {
         if let Some(value) = self.draft.get(key) {
-            return value.clone();
+            return cx.offered(key, value);
         }
         if let Some(preset) = self.draft_preset()
             && !cx.chosen.iter().any(|k| k == key)
@@ -607,19 +586,9 @@ impl Flow {
         if step == Step::Intro || (step == Step::Plugins && !cx.plugins_offered) {
             return Vec::new();
         }
-        let preset = self.draft_preset();
-        let answered = |q: &Question| {
-            preset.is_some_and(|p| {
-                let values = p.preset();
-                !q.asked_with_preset
-                    && !q.keys.is_empty()
-                    && q.keys.iter().all(|k| values.contains_key(*k))
-            })
-        };
-        let filter_preset = preset.is_some() && Source::sets_up_like_browser(self.source);
         let list: Vec<Question> = all_questions(step)
             .iter()
-            .filter(|q| !(filter_preset && answered(q)))
+            .filter(|q| self.mode == SetupMode::Custom || q.in_quick_setup)
             .filter(|q| cx.glass || q.id != QuestionId::Style)
             .copied()
             .collect();
@@ -718,11 +687,27 @@ impl Flow {
         self.source = source;
     }
 
-    pub fn source_patch(&self, cx: &Context) -> Map<String, Value> {
-        if !self.prefill_preset || !Source::sets_up_like_browser(self.source) {
+    pub(super) fn adopt_setup_code(&mut self, preset: Option<Source>) {
+        if let Some(preset) = preset {
+            self.preset = preset;
+        }
+        self.source = None;
+        self.applied_source = None;
+        self.prefill_preset = false;
+    }
+
+    pub(super) fn source_values(&self) -> Map<String, Value> {
+        if !self.prefill_preset
+            || self.source == self.applied_source
+            || !Source::sets_up_like_browser(self.source)
+        {
             return Map::new();
         }
-        let mut values = self.source.map(Source::preset).unwrap_or_default();
+        self.source.map(Source::preset).unwrap_or_default()
+    }
+
+    pub fn source_patch(&self, cx: &Context) -> Map<String, Value> {
+        let mut values = self.source_values();
         if cx.inferred.iter().any(|k| k == "searchEngine")
             && values.remove("searchEngine").is_some()
         {
@@ -732,9 +717,7 @@ impl Flow {
     }
 
     pub fn change(&mut self, patch: Map<String, Value>) {
-        for (key, value) in patch {
-            self.draft.insert(key, value);
-        }
+        self.draft.extend(patch);
     }
 
     pub fn live(&mut self, patch: Map<String, Value>, cx: &Context) -> Vec<Effect> {
@@ -760,8 +743,10 @@ impl Flow {
         picked: Vec<String>,
         cx: &Context,
     ) -> Vec<Effect> {
-        for key in patch.keys() {
-            self.baseline.remove(key);
+        self.baseline.retain(|key, _| !patch.contains_key(key));
+        if question == QuestionId::Source {
+            self.applied_source = self.source;
+            self.draft.retain(|key, _| !patch.contains_key(key));
         }
         if question == QuestionId::Color {
             self.color_baseline = None;
@@ -815,18 +800,6 @@ impl Flow {
         let keys: Vec<String> = self.baseline.keys().cloned().collect();
         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         (self.revert(&keys), self.color_baseline.take())
-    }
-
-    pub fn picked_lines(&self) -> Vec<String> {
-        QUESTION_ORDER
-            .iter()
-            .flat_map(|q| {
-                self.picked
-                    .iter()
-                    .filter(move |(id, _)| id == q)
-                    .flat_map(|(_, lines)| lines.iter().cloned())
-            })
-            .collect()
     }
 }
 

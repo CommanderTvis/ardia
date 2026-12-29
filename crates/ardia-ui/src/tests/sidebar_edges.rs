@@ -6,11 +6,11 @@ use ardia_state::model::TabPin;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, GroupId, ProfileId, TabId};
 use gpui::{
-    Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, point, px,
+    Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, ScrollPhase,
+    TestAppContext, VisualTestContext, point, px,
 };
 
-use super::support::{Browser, SteppedClock, release, tab_row};
+use super::support::{Browser, SteppedClock, release, swipe_event, tab_row};
 use crate::UiHost;
 use crate::sidebar::drag::{self, DropSpot, Edge};
 use crate::sidebar::{group_list, motion_clock, pager};
@@ -48,10 +48,6 @@ impl Side {
         Self(Browser::open(cx))
     }
 
-    fn visual(&self, cx: &mut TestAppContext) -> VisualTestContext {
-        VisualTestContext::from_window(self.handle.into(), cx)
-    }
-
     fn tab(&self, cx: &mut TestAppContext, host: &str) -> TabId {
         self.new_tab(cx, &format!("https://{host}.test/"))
     }
@@ -73,10 +69,7 @@ impl Side {
         let mut delivered = 0;
         for _ in 0..for_ms.div_ceil(FRAME.as_millis() as u64) {
             tick(cx, FRAME);
-            delivered += self
-                .handle
-                .update(cx, |_, w, cx| w.simulate_next_frame(cx))
-                .expect("open");
+            delivered += self.next_frame(cx);
             self.visual(cx).run_until_parked();
         }
         delivered
@@ -110,13 +103,7 @@ impl Side {
 
     fn group(&self, cx: &mut TestAppContext, tabs: &[&TabId], name: &str) -> GroupId {
         let tabs_vec = tabs.iter().map(|t| (*t).clone()).collect();
-        self.act(
-            cx,
-            Action::CreateGroup {
-                tabs: tabs_vec,
-                name: name.into(),
-            },
-        );
+        self.create_group(cx, tabs_vec, name);
         self.redraw(cx);
         self.state()
             .group_of(tabs[0].as_str())
@@ -126,13 +113,7 @@ impl Side {
     }
 
     fn pin(&self, cx: &mut TestAppContext, tab: &TabId, pin: TabPin) {
-        self.act(
-            cx,
-            Action::SetPin {
-                tab: tab.clone(),
-                pin: Some(pin),
-            },
-        );
+        self.set_pin(cx, tab, Some(pin));
     }
 
     fn patch_group(&self, cx: &mut TestAppContext, group: &GroupId, patch: GroupPatch) {
@@ -176,14 +157,6 @@ impl Side {
             .unwrap_or_default()
     }
 
-    fn profile(&self) -> ProfileId {
-        self.state()
-            .window(self.window.as_str())
-            .expect("window")
-            .profile_id
-            .clone()
-    }
-
     fn work_profile(&self, cx: &mut TestAppContext) -> ProfileId {
         let color = Some(ardia_theme::ProfileColor::Green);
         self.act(
@@ -204,13 +177,7 @@ impl Side {
     }
 
     fn switch_to(&self, cx: &mut TestAppContext, profile: &ProfileId) {
-        self.act(
-            cx,
-            Action::SwitchProfile {
-                window: self.window.clone(),
-                profile: profile.clone(),
-            },
-        );
+        self.switch_profile(cx, profile);
     }
 
     fn page_to(&self, profile: &ProfileId) {
@@ -236,7 +203,7 @@ impl Side {
             assert!(left > 0, "pager never came to rest");
             left -= 1;
             tick(cx, FRAME);
-            self.handle.update(cx, |_, w, _| w.refresh()).expect("open");
+            self.update(cx, |_, w, _| w.refresh());
             self.visual(cx).run_until_parked();
         }
         self.next_frames(cx, 100);
@@ -282,8 +249,8 @@ impl Side {
         v
     }
 
-    fn drag_state(&self) -> drag::DragState {
-        drag::with_drag(self.window.as_str(), |s| s.clone())
+    fn drag_state(&self) -> drag::ActiveDrag {
+        drag::with_drag(self.window.as_str(), |s| Some(s.clone())).expect("active drag")
     }
 
     fn drag_and_drop_in_work(
@@ -299,7 +266,7 @@ impl Side {
         let at = target(self, cx);
         let mut v = self.visual(cx);
         drag_over(&mut v, at, 3);
-        let spot = self.drag_state().spot;
+        let spot = self.drag_state().aim.spot;
         release(&mut v, at);
         spot
     }
@@ -345,11 +312,11 @@ fn group_chevron_turns_all_the_way_on_plain_frames(cx: &mut TestAppContext) {
         if clicked {
             b.tab(cx, "outside");
         } else {
-            b.act(cx, Action::ActivateTab { tab: g1 });
+            b.activate_tab(cx, &g1);
         }
         b.settle(cx);
 
-        let at = b.bounds(cx, "group-header").expect("header").center();
+        let at = b.drawn(cx, "group-header").center();
         let mut v = b.visual(cx);
         v.simulate_mouse_move(at, None, Modifiers::none());
         v.run_until_parked();
@@ -390,7 +357,7 @@ fn split_rows_over_top_apps_full_split_limit_and_scrolled_selected_pill(cx: &mut
     let mut v = b.start_drag(cx, from, point(px(0.), px(-12.)));
     drag_over(&mut v, at, 3);
     let d = b.drag_state();
-    assert_eq!((d.spot, d.gap), (None, None));
+    assert_eq!((d.aim.spot, d.aim.gap), (None, None));
     release(&mut v, at);
     let s = b.state();
     assert!(s.tab(t1.as_str()).unwrap().pin.is_none() && s.tab(t2.as_str()).unwrap().pin.is_none());
@@ -413,12 +380,12 @@ fn split_rows_over_top_apps_full_split_limit_and_scrolled_selected_pill(cx: &mut
     let target = point(onto.origin.x + onto.size.width * 0.25, onto.center().y);
     let mut v = b.start_drag(cx, from, point(px(0.), px(12.)));
     drag_over(&mut v, target, 2);
-    let hold = Duration::from_millis(drag::SPLIT_HOLD_MS + 40);
+    let hold = Duration::from_millis(drag::SPLIT_HOLD_DEBOUNCE_MS + 40);
     motion_clock::advance(hold);
     v.executor().advance_clock(hold);
     drag_over(&mut v, target + point(px(1.), px(0.)), 1);
     let ds = b.drag_state();
-    assert!(matches!(ds.spot, Some(DropSpot::Split(..))) && ds.preview.is_none());
+    assert!(matches!(ds.aim.spot, Some(DropSpot::Split(..))) && ds.aim.preview.is_none());
     release(&mut v, target + point(px(1.), px(0.)));
     assert!(b.state().split_of(d.as_str()).is_none() && toasts(&b) == before + 1);
 
@@ -442,9 +409,9 @@ fn split_rows_over_top_apps_full_split_limit_and_scrolled_selected_pill(cx: &mut
     for t in [&t1, &t2] {
         b.pin(cx, t, TabPin::Row);
     }
-    b.act(cx, Action::ActivateTab { tab: c });
+    b.activate_tab(cx, &c);
     b.settle(cx);
-    let list = b.bounds(cx, "sidebar-list").expect("list");
+    let list = b.drawn(cx, "sidebar-list");
     b.scroll(cx, list.center(), -1500., 4);
     b.scroll(cx, list.center(), 1500., 2);
     b.next_frames(cx, crate::sidebar::selected_pill::SETTLE_MS + 350);
@@ -473,9 +440,9 @@ fn a_group_header_scrolled_far_out_of_the_list_lets_its_hover_go(cx: &mut TestAp
         .into_iter()
         .find(|t| *t != g1 && *t != g2)
         .expect("outside");
-    b.act(cx, Action::ActivateTab { tab: outside });
+    b.activate_tab(cx, &outside);
     b.settle(cx);
-    let header = b.bounds(cx, "group-header").expect("header");
+    let header = b.drawn(cx, "group-header");
     let key = group_list::header_hover_key(g.as_str());
     let hovered = |cx: &mut TestAppContext| {
         b.visual(cx)
@@ -507,12 +474,12 @@ fn sidebar_edge_arming_paging_and_top_apps_drop_across_profiles(cx: &mut TestApp
         });
         let resting = edge_pt(b.bounds_of(cx, "tile", home_tile.as_str()));
         let _v = b.drag_row_to(cx, &d, resting);
-        assert_eq!(b.drag_state().edge.edge(), None);
+        assert_eq!(b.drag_state().profiles.edge.edge(), None);
         b.page_to(&work);
         b.wait_paging(cx);
         let ds = b.drag_state();
         assert!(matches!(
-            (ds.spot, ds.over_tiles),
+            (ds.aim.spot, ds.aim.over_tiles),
             (Some(DropSpot::Tile(_)), true)
         ));
         release(&mut b.visual(cx), resting);
@@ -526,8 +493,8 @@ fn sidebar_edge_arming_paging_and_top_apps_drop_across_profiles(cx: &mut TestApp
         });
         let at_edge = edge_pt(b.row(cx, &e));
         let _v = b.drag_row_to(cx, &d, at_edge);
-        assert_eq!(b.drag_state().edge.edge(), Some(Edge::Right));
-        b.next_frames(cx, drag::EDGE_HOLD_MS + 200);
+        assert_eq!(b.drag_state().profiles.edge.edge(), Some(Edge::Right));
+        b.next_frames(cx, drag::EDGE_HOLD_DEBOUNCE_MS + 200);
         assert_eq!(b.profile(), work);
         release(&mut b.visual(cx), at_edge);
 
@@ -560,12 +527,15 @@ fn sidebar_edge_arming_paging_and_top_apps_drop_across_profiles(cx: &mut TestApp
         assert!(resting.y > home_grid.bottom() + px(40.));
         let _v = b.drag_row_to(cx, &d, resting);
         let ds = b.drag_state();
-        assert_eq!((ds.edge.edge(), ds.over_tiles), (Some(Edge::Right), false));
+        assert_eq!(
+            (ds.profiles.edge.edge(), ds.aim.over_tiles),
+            (Some(Edge::Right), false)
+        );
         b.page_to(&work);
         b.wait_paging(cx);
         let ds = b.drag_state();
-        assert_eq!((ds.edge.edge(), ds.over_tiles), (None, true));
-        b.next_frames(cx, drag::EDGE_HOLD_MS + 200);
+        assert_eq!((ds.profiles.edge.edge(), ds.aim.over_tiles), (None, true));
+        b.next_frames(cx, drag::EDGE_HOLD_DEBOUNCE_MS + 200);
         assert_eq!(b.profile(), work);
         release(&mut b.visual(cx), resting);
         b.assert_tile_in(&d, &work);
@@ -580,7 +550,7 @@ fn sidebar_edge_arming_paging_and_top_apps_drop_across_profiles(cx: &mut TestApp
     let mut v = b.start_drag(cx, from, point(px(0.), px(12.)));
     for (x, want) in [(-400., None), (-10., Some(Edge::Left)), (-400., None)] {
         drag_over(&mut v, point(px(x), from.y), 3);
-        assert_eq!(b.drag_state().edge.edge(), want, "x={x}");
+        assert_eq!(b.drag_state().profiles.edge.edge(), want, "x={x}");
     }
     release(&mut v, from);
 }
@@ -601,7 +571,7 @@ fn cross_profile_group_and_folded_group_drops(cx: &mut TestAppContext) {
                 b.tabs(cx, ["w1", "w2", "w3"]),
             )
         });
-        let header = b.bounds(cx, "group-header").expect("group").center();
+        let header = b.drawn(cx, "group-header").center();
         let target = if pinned { &p2 } else { &w3 };
         let aimed = b.drag_and_drop_in_work(cx, header, &work, |b, cx| {
             let row = b.row(cx, target);
@@ -642,7 +612,7 @@ fn cross_profile_group_and_folded_group_drops(cx: &mut TestAppContext) {
     });
     let from = b.row(cx, &d).center();
     b.drag_and_drop_in_work(cx, from, &work, |b, cx| {
-        b.bounds(cx, "group-header").expect("folded").center()
+        b.drawn(cx, "group-header").center()
     });
     let s = b.state();
     assert_eq!(s.tab(d.as_str()).map(|t| t.profile_id.clone()), Some(work));
@@ -698,7 +668,7 @@ fn a_cancelled_drag_over_the_bookmarks_bar_leaves_no_spot_for_the_next_page_drop
     b.settle(cx);
     assert!(b.bounds(cx, "bookmarks-bar").is_none());
     let r2 = b.row(cx, &t2).center();
-    let page = b.bounds(cx, "content-card").expect("page");
+    let page = b.drawn(cx, "content-card");
     let on_page = point(page.center().x, page.bottom() - px(80.));
     let mut v = b.start_drag(cx, r2, point(px(12.), px(0.)));
     drag_over(&mut v, on_page, 3);
@@ -708,7 +678,7 @@ fn a_cancelled_drag_over_the_bookmarks_bar_leaves_no_spot_for_the_next_page_drop
 
 #[gpui::test]
 fn the_outgoing_page_of_a_swipe_keeps_its_own_live_folders(cx: &mut TestAppContext) {
-    use crate::sidebar::live_folders::{LiveFeed, publish, rows};
+    use crate::sidebar::live_folders::rows;
     let _clock = SteppedClock::start();
     let b = Side::open(cx);
     b.set(cx, SettingsPatch::new().set("showClearButton", false));
@@ -730,9 +700,7 @@ fn the_outgoing_page_of_a_swipe_keeps_its_own_live_folders(cx: &mut TestAppConte
         status,
         ..Default::default()
     };
-    publish(LiveFeed {
-        folders: vec![(live, data)],
-    });
+    b.host.set_live_folder(live, data);
     b.redraw(cx);
     b.wait_paging(cx);
     let has = |cx: &mut TestAppContext| {
@@ -746,6 +714,80 @@ fn the_outgoing_page_of_a_swipe_keeps_its_own_live_folders(cx: &mut TestAppConte
     b.redraw(cx);
     let paging = pager::paging(b.window.as_str());
     let during = has(cx);
-    publish(LiveFeed::default());
     assert_eq!((before, paging, during), ((true, true), true, (true, true)));
+}
+
+fn with_open_live_item(cx: &mut TestAppContext) -> (Side, TabId, ProfileId) {
+    use crate::sidebar::live_folders::rows;
+    let b = Side::open(cx);
+    let item = b.tab(cx, "github");
+    b.tab(cx, "home");
+    let (home, work) = (b.profile(), b.work_profile(cx));
+    b.act(
+        cx,
+        Action::SetTabLiveItem {
+            tab: item.clone(),
+            live_item: Some(ardia_state::model::LiveItem {
+                folder_id: "lf".into(),
+                item_id: "gone".into(),
+                completed: false,
+            }),
+            home: None,
+        },
+    );
+    let mut live = rows::fixtures::folder(rows::FolderKind::PullRequests);
+    live.after = Some(None);
+    live.profile_id = home;
+    let data = rows::FolderData {
+        items: vec![rows::fixtures::pr("1", rows::Section::Authored, None)],
+        status: Some(rows::Status {
+            state: rows::FetchState::Idle,
+            last_fetch: Some(0),
+            error: None,
+        }),
+        ..Default::default()
+    };
+    b.host.set_live_folder(live, data);
+    b.settle(cx);
+    (b, item, work)
+}
+
+#[gpui::test]
+fn a_swipe_past_a_live_folder_rebuilds_no_rows(cx: &mut TestAppContext) {
+    use crate::sidebar::tab_row::rows_built;
+    let _clock = SteppedClock::start();
+    let (b, item, _) = with_open_live_item(cx);
+    let sidebar = b.drawn(cx, "sidebar");
+    let (at, width) = (sidebar.center(), f32::from(sidebar.size.width));
+    let mut v = b.visual(cx);
+    v.simulate_mouse_move(at, None, Modifiers::none());
+    v.simulate_event(swipe_event(at, 0.0, ScrollPhase::Began));
+    v.simulate_event(swipe_event(at, -width * 0.32, ScrollPhase::Changed));
+    for _ in 0..30 {
+        tick(cx, FRAME);
+        b.redraw(cx);
+    }
+    assert!(pager::paging(b.window.as_str()));
+    let mut left = b.row(cx, &item).left();
+    let built = rows_built();
+    for _ in 0..6 {
+        v.simulate_event(swipe_event(at, -5.0, ScrollPhase::Changed));
+        tick(cx, FRAME);
+        b.redraw(cx);
+        let moved = b.row(cx, &item).left();
+        assert!(moved < left, "the open item slides with its page");
+        left = moved;
+    }
+    assert_eq!(rows_built(), built);
+}
+
+#[gpui::test]
+fn the_outgoing_page_of_a_swipe_keeps_its_open_live_item(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let (b, item, work) = with_open_live_item(cx);
+    b.row(cx, &item);
+    b.page_to(&work);
+    b.redraw(cx);
+    assert!(pager::paging(b.window.as_str()));
+    b.row(cx, &item);
 }

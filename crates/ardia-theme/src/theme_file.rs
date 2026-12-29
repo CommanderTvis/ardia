@@ -6,6 +6,9 @@ use serde_json::Value;
 use crate::color::RgbaColor;
 use crate::tokens::{self, ColorRoles};
 
+mod schema;
+pub use schema::theme_schema;
+
 pub const THEME_KEYS: [&str; 6] = ["dark", "light", "type", "metrics", "layout", "icons"];
 pub const COLOR_RULE: &str = "a colour (#RGB, #RRGGBB, #RRGGBBAA, or rgb or rgba with r, g, b from 0 to 255 and a from 0 to 1)";
 
@@ -122,6 +125,7 @@ fn slot<'a>(roles: &'a mut ColorRoles, name: &str) -> Option<Slot<'a>> {
         "destructive" => Slot::Color(&mut roles.destructive),
         "warning" => Slot::Color(&mut roles.warning),
         "success" => Slot::Color(&mut roles.success),
+        "done" => Slot::Color(&mut roles.done),
         "searchFlash" => Slot::Color(&mut roles.search_flash),
         "badgeFill" => Slot::Color(&mut roles.badge_fill),
         "chipFill" => Slot::Color(&mut roles.chip_fill),
@@ -286,7 +290,17 @@ pub fn themed_roles(dark: bool, theme: &ThemeRoles) -> ColorRoles {
     layered(*tokens::roles(dark), dark, theme)
 }
 
-pub fn layered(mut roles: ColorRoles, dark: bool, theme: &ThemeRoles) -> ColorRoles {
+pub fn layered(roles: ColorRoles, dark: bool, theme: &ThemeRoles) -> ColorRoles {
+    layered_over(roles, dark, theme, false)
+}
+
+pub fn layered_over(
+    mut roles: ColorRoles,
+    dark: bool,
+    theme: &ThemeRoles,
+    bar_chosen_below: bool,
+) -> ColorRoles {
+    let below = roles;
     let given = if dark { &theme.dark } else { &theme.light };
     for (name, value) in given {
         match (slot(&mut roles, name), value) {
@@ -296,7 +310,20 @@ pub fn layered(mut roles: ColorRoles, dark: bool, theme: &ThemeRoles) -> ColorRo
             _ => {}
         }
     }
+    if !bar_chosen_below && !theme.chooses_bar(dark) && roles.panel != below.panel {
+        roles.ntp_bar_solid = roles.panel.over(tokens::roles(dark).ntp_bar_solid);
+    }
     roles
+}
+
+impl ThemeRoles {
+    pub fn chooses_bar(&self, dark: bool) -> bool {
+        let given = if dark { &self.dark } else { &self.light };
+        let stock = RoleValue::Color(tokens::roles(dark).ntp_bar_solid);
+        given
+            .iter()
+            .any(|(name, value)| name == "ntpBarSolid" && *value != stock)
+    }
 }
 
 struct Base {
@@ -337,6 +364,12 @@ pub fn set_base_theme(theme: Option<ThemeRoles>) -> bool {
 thread_local! {
     static BASE_HERE: std::cell::RefCell<Vec<Option<Arc<Base>>>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    static REVISION_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn bump_revision_here() {
+    let _ = REVISION_HERE.try_with(|here| here.set(here.get().wrapping_add(1)));
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -349,7 +382,7 @@ pub struct BaseThemeHere {
 impl Drop for BaseThemeHere {
     fn drop(&mut self) {
         let _ = BASE_HERE.try_with(|here| here.borrow_mut().truncate(self.depth));
-        REVISION.fetch_add(1, Ordering::SeqCst);
+        bump_revision_here();
     }
 }
 
@@ -361,7 +394,7 @@ pub fn base_theme_here(theme: Option<ThemeRoles>) -> BaseThemeHere {
         here.push(base);
         here.len() - 1
     });
-    REVISION.fetch_add(1, Ordering::SeqCst);
+    bump_revision_here();
     BaseThemeHere { depth }
 }
 
@@ -369,27 +402,45 @@ pub fn bump_revision() {
     REVISION.fetch_add(1, Ordering::SeqCst);
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+fn revision_here() -> u64 {
+    REVISION_HERE.try_with(std::cell::Cell::get).unwrap_or(0)
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+fn revision_here() -> u64 {
+    0
+}
+
 pub fn revision() -> u64 {
-    REVISION.load(Ordering::SeqCst)
+    REVISION
+        .load(Ordering::SeqCst)
+        .wrapping_add(revision_here())
 }
 
 pub fn base_roles(dark: bool) -> ColorRoles {
-    crate::plugin_overlay::over(dark, unlayered_roles(dark))
+    crate::dev_tokens::overlay_roles(crate::plugin_overlay::over(dark, unlayered_roles(dark)))
+}
+
+fn current_base() -> Option<Arc<Base>> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(here) = BASE_HERE.with(|here| here.borrow().last().cloned()) {
+        return here;
+    }
+    BASE.read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 fn unlayered_roles(dark: bool) -> ColorRoles {
-    #[cfg(any(test, feature = "test-hooks"))]
-    if let Some(here) = BASE_HERE.with(|here| here.borrow().last().cloned()) {
-        return match here {
-            Some(base) => base.palettes[usize::from(dark)],
-            None => *tokens::roles(dark),
-        };
-    }
-    let base = BASE.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match base.as_ref() {
+    match current_base() {
         Some(base) => base.palettes[usize::from(dark)],
         None => *tokens::roles(dark),
     }
+}
+
+pub fn base_chooses_bar(dark: bool) -> bool {
+    current_base().is_some_and(|base| base.theme.chooses_bar(dark))
 }
 
 pub const ROLE_NAMES: &[&str] = &[
@@ -475,6 +526,7 @@ pub const ROLE_NAMES: &[&str] = &[
     "destructive",
     "warning",
     "success",
+    "done",
     "searchFlash",
     "badgeFill",
     "chipFill",
@@ -482,7 +534,7 @@ pub const ROLE_NAMES: &[&str] = &[
     "toastFill",
 ];
 
-fn css_color(color: RgbaColor) -> String {
+pub(crate) fn css_color(color: RgbaColor) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let alpha = byte(color.a);
     let rgb = format!(
@@ -496,67 +548,6 @@ fn css_color(color: RgbaColor) -> String {
     } else {
         format!("{rgb}{alpha:02X}")
     }
-}
-
-fn css_name(role: &str) -> String {
-    let mut out = String::from("--ardia-");
-    for c in role.chars() {
-        if c.is_ascii_uppercase() {
-            out.push('-');
-            out.push(c.to_ascii_lowercase());
-        } else if c.is_ascii_alphanumeric() || c == '-' {
-            out.push(c);
-        }
-    }
-    out
-}
-
-pub fn css_roles(roles: &ColorRoles) -> Vec<(String, String)> {
-    let mut scratch = *roles;
-    let mut out: Vec<(String, String)> = Vec::new();
-    for name in ROLE_NAMES {
-        let value = match slot(&mut scratch, name) {
-            Some(Slot::Color(color)) => css_color(*color),
-            Some(Slot::Number(number, _, _)) if number.is_finite() => number.to_string(),
-            _ => continue,
-        };
-        out.push((css_name(name), value));
-    }
-    out.push((css_name("background"), css_color(roles.card)));
-    out.push((css_name("text"), css_color(roles.text_primary)));
-    out
-}
-
-pub fn plugin_page_css(roles: &ColorRoles) -> String {
-    let scheme = if roles.dark { "dark" } else { "light" };
-    let fallback = |role: &str, system: &str| format!("var({}, {system})", css_name(role));
-    let mut lines = vec![":root {".to_owned(), format!("  color-scheme: {scheme};")];
-    lines.extend(
-        css_roles(roles)
-            .into_iter()
-            .map(|(name, value)| format!("  {name}: {value};")),
-    );
-    lines.push("}".to_owned());
-    lines.push("*, *::before, *::after { box-sizing: border-box; }".to_owned());
-    lines.push(format!(
-        "html, body {{ margin: 0; padding: 0; background: {}; color: {}; }}",
-        fallback("background", "Canvas"),
-        fallback("text", "CanvasText")
-    ));
-    lines.push(
-        "body { font: 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }"
-            .to_owned(),
-    );
-    lines.push(format!(
-        "a {{ color: {}; }}",
-        fallback("accent", "LinkText")
-    ));
-    lines.push(format!(
-        "::selection {{ background: {}; }}",
-        fallback("selection", "Highlight")
-    ));
-    lines.push(String::new());
-    lines.join("\n")
 }
 
 #[cfg(test)]

@@ -40,143 +40,38 @@ impl VirtualItem {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Columns {
-    Fixed(usize),
-    Adaptive {
-        min_width: f32,
-        width: f32,
-        gap: f32,
-    },
-}
-
-impl Columns {
-    pub fn count(self) -> usize {
-        match self {
-            Columns::Fixed(n) => n.max(1),
-            Columns::Adaptive {
-                min_width,
-                width,
-                gap,
-            } => {
-                if min_width <= 0.0 {
-                    return 1;
-                }
-                (((width + gap) / (min_width + gap)).floor() as usize).max(1)
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Shape {
-    List {
-        gap: f32,
-    },
-    Grid {
-        columns: Columns,
-        row_height: f32,
-        column_gap: f32,
-        row_gap: f32,
-    },
-}
-
-impl Shape {
-    fn gap(self) -> f32 {
-        match self {
-            Shape::List { gap } => gap,
-            Shape::Grid { row_gap, .. } => row_gap,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Align {
-    Nearest,
-    Top,
-    Center,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    pub items: Range<usize>,
     pub top: f32,
     pub height: f32,
-    pub header: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub rows: Vec<Row>,
-    pub gap: f32,
     pub total: f32,
 }
 
 impl Plan {
-    pub fn build(items: &[VirtualItem], shape: Shape, height_of: impl Fn(usize) -> f32) -> Plan {
-        let gap = shape.gap();
-        let mut rows: Vec<Row> = Vec::new();
+    pub fn build(count: usize, gap: f32, height_of: impl Fn(usize) -> f32) -> Plan {
+        let mut rows: Vec<Row> = Vec::with_capacity(count);
         let mut top = 0.0;
-        let mut place = |rows: &mut Vec<Row>, items: Range<usize>, height: f32, header: bool| {
-            if !rows.is_empty() {
+        for ix in 0..count {
+            if ix > 0 {
                 top += gap;
             }
-            rows.push(Row {
-                items,
-                top,
-                height,
-                header,
-            });
+            let height = height_of(ix);
+            rows.push(Row { top, height });
             top += height;
-        };
-        match shape {
-            Shape::List { .. } => {
-                for (ix, item) in items.iter().enumerate() {
-                    place(&mut rows, ix..ix + 1, height_of(ix), item.header);
-                }
-            }
-            Shape::Grid {
-                columns,
-                row_height,
-                ..
-            } => {
-                let per_row = columns.count();
-                let mut start = None::<usize>;
-                for (ix, item) in items.iter().enumerate() {
-                    if item.header {
-                        if let Some(s) = start.take() {
-                            place(&mut rows, s..ix, row_height, false);
-                        }
-                        place(&mut rows, ix..ix + 1, height_of(ix), true);
-                        continue;
-                    }
-                    let s = *start.get_or_insert(ix);
-                    if ix + 1 - s == per_row {
-                        place(&mut rows, s..ix + 1, row_height, false);
-                        start = None;
-                    }
-                }
-                if let Some(s) = start {
-                    place(&mut rows, s..items.len(), row_height, false);
-                }
-            }
         }
         let total = rows.last().map_or(0.0, |r| r.top + r.height);
-        Plan { rows, gap, total }
+        Plan { rows, total }
     }
 
     pub fn rows_in(&self, top: f32, bottom: f32) -> Range<usize> {
         let first = self.rows.partition_point(|r| r.top + r.height < top);
         let end = self.rows.partition_point(|r| r.top <= bottom);
         first..end.max(first)
-    }
-
-    pub fn row_of(&self, item: usize) -> Option<usize> {
-        let ix = self.rows.partition_point(|r| r.items.end <= item);
-        self.rows
-            .get(ix)
-            .filter(|r| r.items.contains(&item))
-            .map(|_| ix)
     }
 
     pub fn segments(&self, shown: &[usize]) -> Vec<Segment> {
@@ -213,20 +108,13 @@ pub fn scroll_target(
     row_height: f32,
     view_top: f32,
     view_height: f32,
-    align: Align,
 ) -> Option<f32> {
-    match align {
-        Align::Top => Some(row_top),
-        Align::Center => Some(row_top + row_height / 2.0 - view_height / 2.0),
-        Align::Nearest => {
-            if row_top < view_top {
-                Some(row_top)
-            } else if row_top + row_height > view_top + view_height {
-                Some(row_top + row_height - view_height)
-            } else {
-                None
-            }
-        }
+    if row_top < view_top {
+        Some(row_top)
+    } else if row_top + row_height > view_top + view_height {
+        Some(row_top + row_height - view_height)
+    } else {
+        None
     }
 }
 
@@ -237,7 +125,7 @@ struct Memory {
     index: HashMap<SharedString, usize>,
     measured: Vec<Option<(f32, f32)>>,
     revision: Option<u64>,
-    shape: Option<Shape>,
+    gap: Option<f32>,
     plan_stale: bool,
     plan: Plan,
     scroll: Option<ScrollHandle>,
@@ -319,6 +207,7 @@ fn list_of(key: &str, window: &str) -> bool {
         "bookmark-folder:",
         "downloads-popover:",
         "downloads-page:",
+        "library-downloads:",
     ]
     .iter()
     .any(|prefix| crate::window::forget::owns_after(key, prefix, window))
@@ -333,6 +222,26 @@ fn owned_by(window: &str) -> HashSet<SharedString> {
             .map(|(key, _)| key.clone())
             .collect()
     })
+}
+
+const TAB_LISTS: [&str; 3] = ["history-page:", "bookmarks-tree:", "bookmarks-rows:"];
+
+fn listed_tab<'a>(key: &'a str, window: &str) -> Option<&'a str> {
+    TAB_LISTS
+        .iter()
+        .find_map(|prefix| key.strip_prefix(prefix))
+        .or_else(|| {
+            key.strip_prefix("downloads-page:")?
+                .strip_prefix(window)?
+                .strip_prefix(':')
+        })
+}
+
+pub(crate) fn forget_closed_tab_lists(window: &str, open: impl Fn(&str) -> bool) {
+    let closed = |key: &SharedString| listed_tab(key, window).is_some_and(|tab| !open(tab));
+    LISTS.with(|lists| lists.borrow_mut().retain(|key, _| !closed(key)));
+    HANDLES.with(|handles| handles.borrow_mut().retain(|key, _| !closed(key)));
+    OWNERS.with(|owners| owners.borrow_mut().retain(|key, _| !closed(key)));
 }
 
 pub(crate) fn forget_window(window: &str) {
@@ -449,8 +358,7 @@ pub fn visible_items(key: &str) -> Vec<SharedString> {
         lists.borrow().get(&key).map_or_else(Vec::new, |m| {
             m.shown
                 .iter()
-                .flat_map(|&row| m.plan.rows[row].items.clone())
-                .filter_map(|ix| m.items.get(ix).map(|i| i.key.clone()))
+                .filter_map(|&ix| m.items.get(ix).map(|i| i.key.clone()))
                 .collect()
         })
     })
@@ -462,8 +370,7 @@ pub fn item_top(key: &str, item: &str) -> Option<f32> {
         let lists = lists.borrow();
         let m = lists.get(&key)?;
         let ix = *m.index.get(item)?;
-        let row = m.plan.row_of(ix)?;
-        Some(m.plan.rows[row].top)
+        Some(m.plan.rows.get(ix)?.top)
     })
 }
 
@@ -477,7 +384,7 @@ pub fn band(key: &str, item: &str) -> Option<(f32, f32)> {
         }
         let handle = m.scroll.as_ref()?;
         let ix = *m.index.get(item)?;
-        let top = m.plan.rows[m.plan.row_of(ix)?].top;
+        let top = m.plan.rows.get(ix)?.top;
         let viewport = points(handle.bounds().size.height);
         let viewport = if viewport > 0.0 {
             viewport
@@ -539,7 +446,7 @@ pub fn step(key: &str, from: Option<&str>, delta: isize) -> Option<SharedString>
     })
 }
 
-pub fn scroll_to(key: &str, item: &str, align: Align) -> bool {
+pub fn scroll_to(key: &str, item: &str) -> bool {
     let key = SharedString::from(key.to_owned());
     LISTS.with(|lists| {
         let lists = lists.borrow();
@@ -552,14 +459,14 @@ pub fn scroll_to(key: &str, item: &str, align: Align) -> bool {
         let Some(&ix) = m.index.get(item) else {
             return false;
         };
-        let Some(row) = m.plan.row_of(ix).map(|r| &m.plan.rows[r]) else {
+        let Some(row) = m.plan.rows.get(ix) else {
             return false;
         };
         let content_top = m.content_top.unwrap_or(0.0);
         let offset = handle.offset();
         let view_height = points(handle.bounds().size.height);
         let view_top = -points(offset.y) - content_top;
-        let Some(target) = scroll_target(row.top, row.height, view_top, view_height, align) else {
+        let Some(target) = scroll_target(row.top, row.height, view_top, view_height) else {
             return true;
         };
         let max = points(handle.max_offset().y).max(0.0);
@@ -578,13 +485,14 @@ pub struct VirtualList<'a> {
     scroll: ScrollHandle,
     items: Option<Vec<VirtualItem>>,
     items_with: Option<(u64, usize, ItemsWith<'a>)>,
-    shape: Shape,
+    gap: f32,
     overscan: f32,
     keep: HashSet<SharedString>,
     render_all: bool,
     small_list_rows: usize,
     viewport_hint: Option<f32>,
     scope: Option<SharedString>,
+    notify_owner: bool,
     empty: Option<Empty<'a>>,
 }
 
@@ -594,13 +502,14 @@ pub fn virtual_list<'a>(key: impl Into<SharedString>, scroll: &ScrollHandle) -> 
         scroll: scroll.clone(),
         items: None,
         items_with: None,
-        shape: Shape::List { gap: 0.0 },
+        gap: 0.0,
         overscan: OVERSCAN,
         keep: HashSet::new(),
         render_all: false,
         small_list_rows: SMALL_LIST_ROWS,
         viewport_hint: None,
         scope: None,
+        notify_owner: false,
         empty: None,
     }
 }
@@ -622,23 +531,7 @@ impl<'a> VirtualList<'a> {
     }
 
     pub fn gap(mut self, gap: f32) -> Self {
-        self.shape = Shape::List { gap };
-        self
-    }
-
-    pub fn grid(
-        mut self,
-        columns: Columns,
-        row_height: f32,
-        column_gap: f32,
-        row_gap: f32,
-    ) -> Self {
-        self.shape = Shape::Grid {
-            columns,
-            row_height,
-            column_gap,
-            row_gap,
-        };
+        self.gap = gap;
         self
     }
 
@@ -672,6 +565,11 @@ impl<'a> VirtualList<'a> {
         self
     }
 
+    pub fn notify_owner(mut self) -> Self {
+        self.notify_owner = true;
+        self
+    }
+
     pub fn empty(mut self, empty: impl FnOnce() -> AnyElement + 'a) -> Self {
         self.empty = Some(Box::new(empty));
         self
@@ -683,17 +581,18 @@ impl<'a> VirtualList<'a> {
             scroll,
             items,
             items_with,
-            shape,
+            gap,
             overscan,
             keep,
             render_all,
             small_list_rows,
             viewport_hint,
             scope,
+            notify_owner,
             empty,
         } = self;
         let mut memory = LISTS.with(|lists| lists.borrow_mut().remove(&key).unwrap_or_default());
-        sync_items(&mut memory, items, items_with, shape);
+        sync_items(&mut memory, items, items_with, gap);
         let m = &mut memory;
         m.scroll = Some(scroll.clone());
         m.viewport_hint = viewport_hint;
@@ -733,10 +632,7 @@ impl<'a> VirtualList<'a> {
                 None => (0.0, 0.0),
             };
             let mut shown: Vec<usize> = range.collect();
-            let kept = keep
-                .iter()
-                .filter_map(|k| m.index.get(k))
-                .filter_map(|&ix| m.plan.row_of(ix));
+            let kept = keep.iter().filter_map(|k| m.index.get(k).copied());
             let before = shown.len();
             shown.extend(kept);
             if shown.len() > before {
@@ -748,48 +644,27 @@ impl<'a> VirtualList<'a> {
         let plan = &m.plan;
         let items = &m.items;
         let segments = plan.segments(&shown);
-        let column_gap = match shape {
-            Shape::Grid { column_gap, .. } => column_gap,
-            Shape::List { .. } => 0.0,
-        };
         let pieces: Vec<Piece> = segments
             .iter()
             .map(|segment| match *segment {
                 Segment::Gap(height) => Piece::Gap(height),
-                Segment::Row(row) => {
-                    let r = &plan.rows[row];
-                    let single = r.header || matches!(shape, Shape::List { .. });
-                    if single {
-                        let ix = r.items.start;
-                        Piece::Single(
-                            ix,
-                            items[ix].clone(),
-                            Probe {
-                                index: ix,
-                                key: items[ix].key.clone(),
-                                estimate: items[ix].height,
-                                used: r.height,
-                            },
-                        )
-                    } else {
-                        Piece::Grid(
-                            r.height,
-                            r.items.clone().map(|ix| (ix, items[ix].clone())).collect(),
-                        )
-                    }
-                }
+                Segment::Row(ix) => Piece::Item(
+                    ix,
+                    items[ix].clone(),
+                    Probe {
+                        index: ix,
+                        key: items[ix].key.clone(),
+                        estimate: items[ix].height,
+                        used: plan.rows[ix].height,
+                    },
+                ),
             })
             .collect();
-        let tops: HashMap<SharedString, f32> = shown
-            .iter()
-            .flat_map(|&row| {
-                let r = &plan.rows[row];
-                r.items.clone().map(move |ix| (ix, r.top))
-            })
-            .map(|(ix, top)| (items[ix].key.clone(), top))
-            .collect();
-        let gap = plan.gap;
-        m.previous_tops = std::mem::replace(&mut m.tops, tops);
+        std::mem::swap(&mut m.previous_tops, &mut m.tops);
+        m.tops.clear();
+        for &ix in &shown {
+            m.tops.insert(items[ix].key.clone(), plan.rows[ix].top);
+        }
         m.shown = shown;
         m.painted_all = everything;
         LISTS.with(|lists| lists.borrow_mut().insert(key.clone(), memory));
@@ -801,22 +676,9 @@ impl<'a> VirtualList<'a> {
                     children.push(div().flex_none().h(px(height)).into_any_element());
                     probes.push(None);
                 }
-                Piece::Single(ix, virtual_item, probe) => {
+                Piece::Item(ix, virtual_item, probe) => {
                     children.push(item(ix, &virtual_item));
                     probes.push(Some(probe));
-                }
-                Piece::Grid(height, cells) => {
-                    children.push(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_none()
-                            .h(px(height))
-                            .gap(px(column_gap))
-                            .children(cells.iter().map(|(ix, cell)| item(*ix, cell)))
-                            .into_any_element(),
-                    );
-                    probes.push(None);
                 }
             }
         }
@@ -829,6 +691,7 @@ impl<'a> VirtualList<'a> {
             .flex_none()
             .gap(px(gap))
             .children(children)
+            .prepaint_listener_ignores_scroll(everything)
             .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, window, _| {
                 let Some(first) = bounds.first() else {
                     return;
@@ -852,11 +715,14 @@ impl<'a> VirtualList<'a> {
                         }
                         if m.items.get(probe.index).is_some_and(|i| i.key == probe.key)
                             && let Some(slot) = m.measured.get_mut(probe.index)
+                            && slot.is_none_or(|(estimate, height)| {
+                                estimate != probe.estimate || (real - height).abs() > SETTLE_SLOP
+                            })
                         {
                             *slot = Some((probe.estimate, real));
                             m.plan_stale = true;
+                            settle = true;
                         }
-                        settle = true;
                     }
                     if !m.painted_all {
                         let viewport = points(view.size.height);
@@ -876,7 +742,12 @@ impl<'a> VirtualList<'a> {
                 });
                 if settle {
                     SETTLE_GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
-                    window.on_next_frame(move |window, cx| redraw.run(window, cx));
+                    if notify_owner {
+                        let owner = window.current_view();
+                        window.on_next_frame(move |_, cx| cx.notify(owner));
+                    } else {
+                        window.on_next_frame(move |window, cx| redraw.run(window, cx));
+                    }
                 }
             })
             .into_any_element()
@@ -887,7 +758,7 @@ fn sync_items(
     m: &mut Memory,
     items: Option<Vec<VirtualItem>>,
     items_with: Option<(u64, usize, ItemsWith<'_>)>,
-    shape: Shape,
+    gap: f32,
 ) {
     let fresh = match (items, items_with) {
         (Some(items), _) => {
@@ -933,14 +804,14 @@ fn sync_items(
         m.items = items;
         m.plan_stale = true;
     }
-    if m.shape != Some(shape) {
-        m.shape = Some(shape);
+    if m.gap != Some(gap) {
+        m.gap = Some(gap);
         m.plan_stale = true;
     }
     if m.plan_stale {
         let items = &m.items;
         let measured = &m.measured;
-        m.plan = Plan::build(items, shape, |ix| match measured[ix] {
+        m.plan = Plan::build(items.len(), gap, |ix| match measured[ix] {
             Some((estimate, real)) if (estimate - items[ix].height).abs() <= SETTLE_SLOP => real,
             _ => items[ix].height,
         });
@@ -950,8 +821,7 @@ fn sync_items(
 
 enum Piece {
     Gap(f32),
-    Single(usize, VirtualItem, Probe),
-    Grid(f32, Vec<(usize, VirtualItem)>),
+    Item(usize, VirtualItem, Probe),
 }
 
 struct Probe {
@@ -965,20 +835,47 @@ struct Probe {
 mod tests {
     use super::*;
 
+    #[test]
+    fn lists_of_closed_page_tabs_are_forgotten_and_open_ones_kept() {
+        let keys = [
+            "history-page:tab-closed",
+            "bookmarks-tree:tab-closed",
+            "bookmarks-rows:tab-closed",
+            "downloads-page:window-1:tab-closed",
+            "history-page:tab-open",
+            "downloads-page:window-1:tab-open",
+            "downloads-page:window-1:tab:open",
+            "history-page:tab:open",
+            "downloads-page:window-2:tab-elsewhere",
+            "sidebar-rows:window-1:p",
+        ];
+        for key in keys {
+            with_memory(&SharedString::from(key), |_| {});
+            owned_scroll_handle(key, "window-1");
+        }
+        forget_closed_tab_lists("window-1", |tab| tab == "tab-open" || tab == "tab:open");
+        for key in keys {
+            let kept = keeps_key(|k| k == key);
+            assert_eq!(kept, !key.ends_with("tab-closed"), "{key}");
+        }
+        forget_window("window-1");
+        forget_window("window-2");
+    }
+
     fn rows(n: usize, h: f32) -> Vec<VirtualItem> {
         (0..n)
             .map(|i| VirtualItem::new(format!("r{i}"), h))
             .collect()
     }
 
-    fn plan(items: &[VirtualItem], shape: Shape) -> Plan {
-        Plan::build(items, shape, |ix| items[ix].height)
+    fn plan(items: &[VirtualItem], gap: f32) -> Plan {
+        Plan::build(items.len(), gap, |ix| items[ix].height)
     }
 
     #[test]
     fn a_list_stacks_rows_with_gaps() {
         let items = rows(3, 30.0);
-        let p = plan(&items, Shape::List { gap: 2.0 });
+        let p = plan(&items, 2.0);
         let tops: Vec<f32> = p.rows.iter().map(|r| r.top).collect();
         assert_eq!(tops, vec![0.0, 32.0, 64.0]);
         assert_eq!(p.total, 94.0);
@@ -991,7 +888,7 @@ mod tests {
             VirtualItem::new("b", 100.0),
             VirtualItem::new("c", 30.0),
         ];
-        let p = plan(&items, Shape::List { gap: 0.0 });
+        let p = plan(&items, 0.0);
         assert_eq!(p.rows[2].top, 130.0);
         assert_eq!(p.total, 160.0);
     }
@@ -999,7 +896,7 @@ mod tests {
     #[test]
     fn only_rows_in_the_view_are_picked() {
         let items = rows(800, 30.0);
-        let p = plan(&items, Shape::List { gap: 2.0 });
+        let p = plan(&items, 2.0);
         let range = p.rows_in(3200.0, 3200.0 + 600.0);
         assert_eq!(range, 100..119);
         assert!(range.len() < 25);
@@ -1008,7 +905,7 @@ mod tests {
     #[test]
     fn segments_fill_skipped_rows_with_spacers_of_the_same_height() {
         let items = rows(10, 30.0);
-        let p = plan(&items, Shape::List { gap: 2.0 });
+        let p = plan(&items, 2.0);
         let segs = p.segments(&[3, 4, 8]);
         assert_eq!(
             segs,
@@ -1033,93 +930,15 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_grid_wraps_cells_into_rows() {
-        let items = rows(7, 0.0);
-        let p = plan(
-            &items,
-            Shape::Grid {
-                columns: Columns::Fixed(3),
-                row_height: 50.0,
-                column_gap: 4.0,
-                row_gap: 6.0,
-            },
-        );
-        let spans: Vec<Range<usize>> = p.rows.iter().map(|r| r.items.clone()).collect();
-        assert_eq!(spans, vec![0..3, 3..6, 6..7]);
-        assert_eq!(p.total, 162.0);
-        assert_eq!(p.row_of(4), Some(1));
-    }
-
-    #[test]
-    fn an_adaptive_grid_fits_columns_to_the_width() {
-        let columns = Columns::Adaptive {
-            min_width: 50.0,
-            width: 230.0,
-            gap: 8.0,
-        };
-        assert_eq!(columns.count(), 4);
-        assert_eq!(
-            Columns::Adaptive {
-                min_width: 50.0,
-                width: 20.0,
-                gap: 8.0
-            }
-            .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn section_headers_start_a_new_grid_row() {
-        let items = vec![
-            VirtualItem::header("h1", 20.0),
-            VirtualItem::new("a", 0.0),
-            VirtualItem::new("b", 0.0),
-            VirtualItem::header("h2", 20.0),
-            VirtualItem::new("c", 0.0),
-        ];
-        let p = plan(
-            &items,
-            Shape::Grid {
-                columns: Columns::Fixed(3),
-                row_height: 50.0,
-                column_gap: 0.0,
-                row_gap: 0.0,
-            },
-        );
-        let spans: Vec<(Range<usize>, bool)> =
-            p.rows.iter().map(|r| (r.items.clone(), r.header)).collect();
-        assert_eq!(
-            spans,
-            vec![(0..1, true), (1..3, false), (3..4, true), (4..5, false)]
-        );
-        assert_eq!(p.total, 140.0);
-    }
-
-    #[test]
     fn scrolling_to_an_item_moves_only_as_far_as_needed() {
-        assert_eq!(scroll_target(50.0, 30.0, 0.0, 400.0, Align::Nearest), None);
-        assert_eq!(
-            scroll_target(500.0, 30.0, 0.0, 400.0, Align::Nearest),
-            Some(130.0)
-        );
-        assert_eq!(
-            scroll_target(50.0, 30.0, 100.0, 400.0, Align::Nearest),
-            Some(50.0)
-        );
-        assert_eq!(
-            scroll_target(500.0, 30.0, 0.0, 400.0, Align::Top),
-            Some(500.0)
-        );
-        assert_eq!(
-            scroll_target(500.0, 30.0, 0.0, 400.0, Align::Center),
-            Some(315.0)
-        );
+        assert_eq!(scroll_target(50.0, 30.0, 0.0, 400.0), None);
+        assert_eq!(scroll_target(500.0, 30.0, 0.0, 400.0), Some(130.0));
+        assert_eq!(scroll_target(50.0, 30.0, 100.0, 400.0), Some(50.0));
     }
 
     #[test]
     fn an_empty_list_has_no_rows() {
-        let p = plan(&[], Shape::List { gap: 2.0 });
+        let p = plan(&[], 2.0);
         assert!(p.rows.is_empty());
         assert_eq!(p.total, 0.0);
         assert_eq!(p.segments(&[]), vec![]);
@@ -1134,13 +953,44 @@ mod tests {
         ];
         let key = SharedString::from("step-test");
         with_memory(&key, |m| {
-            sync_items(m, Some(items.clone()), None, Shape::List { gap: 0.0 });
+            sync_items(m, Some(items.clone()), None, 0.0);
         });
         assert_eq!(step("step-test", None, 1).as_deref(), Some("a"));
         assert_eq!(step("step-test", Some("a"), 1).as_deref(), Some("b"));
         assert_eq!(step("step-test", Some("b"), 1).as_deref(), Some("b"));
         assert_eq!(step("step-test", Some("a"), -1).as_deref(), Some("a"));
         forget("step-test");
+    }
+
+    struct MeasuredList(ScrollHandle);
+
+    impl gpui::Render for MeasuredList {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            virtual_list("measured-test", &self.0)
+                .notify_owner()
+                .items([VirtualItem::new("a", 24.), VirtualItem::new("b", 24.)])
+                .render(|_, _| div().flex_none().h(px(32.)).into_any_element())
+        }
+    }
+
+    #[gpui::test]
+    fn scoped_settle_reuses_unchanged_row_heights(cx: &mut gpui::TestAppContext) {
+        crate::scale::set(1.);
+        let (_, cx) = cx.add_window_view(|_, _| MeasuredList(ScrollHandle::new()));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(item_top("measured-test", "b"), Some(32.));
+        let settled = settle_generation();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(settle_generation(), settled);
+        forget("measured-test");
     }
 
     struct Long {
@@ -1208,7 +1058,7 @@ mod tests {
         assert!(later.contains(&375) && later.contains(&390), "{later:?}");
         assert!(!later.contains(&0));
         assert_eq!(visible_items("long-test").len(), later.len());
-        assert!(scroll_to("long-test", "r10", Align::Top));
+        assert!(scroll_to("long-test", "r10"));
         assert_eq!(f32::from(handle.offset().y), -(100.0 + 320.0));
         forget("long-test");
     }

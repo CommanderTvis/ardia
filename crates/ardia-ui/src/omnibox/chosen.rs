@@ -1,7 +1,44 @@
 use ardia_state::omnibox::suggest::{Suggestion, SuggestionVia};
+use ardia_state::windows::Toast;
 use serde_json::{Map, Value, json};
 
 pub const SUGGESTION_CHOSEN_EVENT: &str = "suggestion_chosen";
+
+pub(crate) struct CopyFailed;
+
+impl super::CommandPanel {
+    pub(crate) fn copy_highlighted_url(
+        &self,
+        cx: &mut gpui::App,
+    ) -> Option<Result<Toast, CopyFailed>> {
+        if !self.is_open() || self.typed.trim().is_empty() {
+            return None;
+        }
+        let (Suggestion::Page { url, .. } | Suggestion::Provider { url, .. }) = self.chosen()?
+        else {
+            return None;
+        };
+        if url.is_empty() || super::is_bookmarklet(url) {
+            return None;
+        }
+        let text = ardia_state::omnibox::url::clean_url(url);
+        let cleaned = text != *url;
+        if !cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)) {
+            return Some(Err(CopyFailed));
+        }
+        let message = if cleaned {
+            ardia_telemetry::counts::count("url_copies_cleaned");
+            crate::popovers::menu_items::copied_link_message(url)
+        } else {
+            crate::i18n::t("Copied URL")
+        };
+        ardia_telemetry::counts::count("url_copies");
+        Some(Ok(crate::popovers::toast::copied(
+            message,
+            crate::sidebar::motion_clock::now_ms(),
+        )))
+    }
+}
 
 pub fn suggestion_type(chosen: Option<&Suggestion>) -> &'static str {
     match chosen {

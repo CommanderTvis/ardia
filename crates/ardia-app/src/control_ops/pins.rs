@@ -6,8 +6,11 @@ use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, TabId, WindowId};
 use serde_json::{Value, json};
 
-use super::kit::{NORMAL, bad, didnt, expect, now, refused, tab_of, window_or_focused};
-use super::table::{Run, SocketMethod, old_method};
+use super::kit::{
+    NORMAL, act, bad, didnt, expect, no_window, now, refused, tab_of, window_or_focused,
+};
+use super::schema;
+use super::table::{SocketMethod, method};
 use crate::control_methods::eligible_kind;
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
@@ -111,10 +114,9 @@ fn located(
                 .get("window")
                 .map(|w| format!(" in window {}", super::kit::shown(Some(w))))
                 .unwrap_or_default();
-            Err(ControlError::new(
-                "no_window",
-                format!("There's no tile folder {folder}{within}."),
-            ))
+            Err(no_window(format!(
+                "There's no tile folder {folder}{within}."
+            )))
         }
     }
 }
@@ -193,12 +195,6 @@ fn into_folder_checks(c: &AppCoordinator, tabs: &[TabId]) -> Result<(), ControlE
         }
     }
     Ok(())
-}
-
-fn act(c: &AppCoordinator, action: Action) -> Result<(), ControlError> {
-    c.dispatch_action(action)
-        .map(|_| ())
-        .map_err(|e| didnt(e.to_string()))
 }
 
 fn create_folder(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
@@ -375,11 +371,56 @@ fn remove_from_folder(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, Co
     )?;
     Ok(json!({ "ok": true }))
 }
+
 pub const METHODS: &[SocketMethod] = &[
-    old_method!("pins.folders", Run::Now(folders)),
-    old_method!("pins.createFolder", Run::Now(create_folder)),
-    old_method!("pins.renameFolder", Run::Now(rename_folder)),
-    old_method!("pins.removeFolder", Run::Now(remove_folder)),
-    old_method!("pins.addToFolder", Run::Now(add_to_folder)),
-    old_method!("pins.removeFromFolder", Run::Now(remove_from_folder)),
+    method! {
+        "pins.folders", false, Now(folders), "[{id, window, profile, name, label, tabs}]",
+        "The tile folders among a window's Top Apps, with their tabs",
+        schema::obj(
+            json!({ "window": schema::id("A window id from windows; the focused one when left out") }),
+            &[],
+        )
+    },
+    method! {
+        "pins.createFolder", true, Now(create_folder), "{id, window, profile, name, label, tabs}",
+        "Make a tile folder of tabs in one window, pinning them as tiles",
+        schema::obj(json!({
+            "tabs": schema::ids("Tab ids from one window", 100),
+            "name": schema::text("The folder's name; none when left out")
+        }), &["tabs"])
+    },
+    method! {
+        "pins.renameFolder", true, Now(rename_folder), "{id, window, profile, name, label, tabs}",
+        "Rename a tile folder",
+        schema::obj(json!({
+            "folder": schema::id("A tile folder id from pins.folders"),
+            "window": schema::text("The window the folder is in; any window when left out"),
+            "name": schema::text("The new name; empty for none")
+        }), &["folder", "name"])
+    },
+    method! {
+        "pins.removeFolder", true, Now(remove_folder), "{ok, tabs}",
+        "Remove a tile folder; its tabs stay pinned as tiles",
+        schema::obj(json!({
+            "folder": schema::id("A tile folder id from pins.folders"),
+            "window": schema::text("The window the folder is in; any window when left out")
+        }), &["folder"])
+    },
+    method! {
+        "pins.addToFolder", true, Now(add_to_folder), "{id, window, profile, name, label, tabs}",
+        "Put tabs from the folder's window into a tile folder, pinning them",
+        schema::obj(json!({
+            "folder": schema::id("A tile folder id from pins.folders"),
+            "window": schema::text("The window the folder is in; any window when left out"),
+            "tabs": schema::ids("Tab ids", 100)
+        }), &["folder", "tabs"])
+    },
+    method! {
+        "pins.removeFromFolder", true, Now(remove_from_folder), "{ok}",
+        "Take tabs out of their tile folder; they stay pinned as tiles",
+        schema::obj(
+            json!({ "tabs": schema::ids("Tab ids in a tile folder", 100) }),
+            &["tabs"],
+        )
+    },
 ];

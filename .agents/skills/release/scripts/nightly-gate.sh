@@ -4,8 +4,9 @@
 #   .claude/skills/release/scripts/nightly-gate.sh <version> <dry-run id> [--host mini] [--previous <version>] [--fresh]
 #   .claude/skills/release/scripts/nightly-gate.sh <version> --dmg <Ardia-<version>.dmg> [--host mini] [--fresh]
 #
-# Downloads the dry run's release artifact and the control nightly's DMG here (gh), copies both and this checkout's
-# perf tooling to <host> (~/ardia-scratch/ng/<key>/<attempt>), so the bench Mac never needs to reach GitHub, runs
+# Fetches the dry run's DMG here (only its bytes out of the release artifact over parallel Range reads, falling back
+# to gh run download: scripts/release/candidate-dmg.sh) and the control nightly's DMG (gh), copies both and this
+# checkout's perf tooling to <host> (~/ardia-scratch/ng/<key>/<attempt>), so the bench Mac never needs to reach GitHub, runs
 # scripts/benchmarks/desktop/quick-gate.sh --control
 # there detached under the perflab lock, waits for it (NIGHTLY_GATE_DEADLINE seconds, default 2400), prints the verdict
 # table and exits with the gate's status: 0 pass, 1 a row fails (don't publish; report the rows), 2 invalid (rerun),
@@ -32,16 +33,12 @@ done
 local_dir="$root/dist/$version-gate"
 mkdir -p "$local_dir"
 if [ -z "$dmg" ]; then
-  gh run download "$run" -R ardia-browser/ardia -n release -D "$local_dir/artifact" || { echo "nightly-gate: couldn't download run $run's release artifact" >&2; exit 10; }
-  shopt -s nullglob
-  dmgs=("$local_dir"/artifact/Ardia-*.dmg)
-  shopt -u nullglob
-  dmg="${dmgs[0]:-}"
+  dmg="$("$root/scripts/release/candidate-dmg.sh" "$run" "$local_dir/artifact")" || { echo "nightly-gate: couldn't fetch run $run's candidate DMG" >&2; exit 10; }
 fi
 [ -s "$dmg" ] || { echo "nightly-gate: no DMG to gate" >&2; exit 10; }
 dmg_sha="$(shasum -a 256 "$dmg" | awk '{ print $1 }')"
 if [ -z "$previous" ]; then
-  previous="$(gh api --paginate "repos/ardia-browser/ardia/releases?per_page=100" --jq ".[] | select((.draft | not) and (.tag_name | test(\"-nightly\\\\.\")) and .tag_name != \"v$version\") | .tag_name" | awk 'NR == 1')" ||
+  previous="$(gh api --paginate "repos/ardia-browser/ardia/releases?per_page=100" --jq ".[] | select((.draft | not) and (.tag_name | test(\"^v[0-9.]+-nightly\\\\.[0-9]+$\")) and .tag_name != \"v$version\") | .published_at + \" \" + .tag_name" | sort | awk 'END { print $2 }')" ||
     { echo "nightly-gate: couldn't list the published nightlies" >&2; exit 10; }
   previous="${previous#v}"
   [ -n "$previous" ] || { echo "nightly-gate: no published nightly other than $version to compare with" >&2; exit 10; }

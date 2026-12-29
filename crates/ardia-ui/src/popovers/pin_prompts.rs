@@ -7,6 +7,7 @@ use gpui::{App, Window};
 
 use crate::host::{TextPrompt, UiHost};
 use crate::msg::{Emit, Msg};
+use crate::platform::PlatformCapabilities;
 
 pub fn edit_pinned_url_prompt(state: &BrowserState, tab: &TabId) -> Option<TextPrompt> {
     let t = state.tab(tab.as_str())?;
@@ -16,11 +17,7 @@ pub fn edit_pinned_url_prompt(state: &BrowserState, tab: &TabId) -> Option<TextP
     Some(TextPrompt {
         title: "Edit Pinned Page".into(),
         message: String::new(),
-        value: t
-            .pinned_url
-            .clone()
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| t.url.clone()),
+        value: t.pin_home().to_owned(),
         placeholder: "Enter Pinned URL".into(),
         confirm: "Save".into(),
     })
@@ -57,7 +54,7 @@ fn ask(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(reply) = host.prompt_in_window(window_id.clone(), prompt) else {
+    let Some(reply) = host.prompt_in_window(window_id.clone(), prompt, window, cx) else {
         return;
     };
     let emit = emit.clone();
@@ -190,9 +187,15 @@ pub fn rename_folder(
 }
 
 pub fn renames_group_in_sheet(state: &BrowserState, window_id: &WindowId) -> bool {
-    state.window(window_id.as_str()).is_none()
-        || state.tab_layout(window_id.as_str()) != TabLayout::Sidebar
-        || !state.sidebar_shown(window_id.as_str())
+    let id = window_id.as_str();
+    let Some(window) = state.window(id) else {
+        return true;
+    };
+    state.tab_layout(id) != TabLayout::Sidebar
+        || !window.kind.shows_sidebar()
+        || (state.auto_hides_tabs(id)
+            && PlatformCapabilities::for_os(crate::window::caption_buttons::platform())
+                .renames_hidden_groups_in_a_sheet())
 }
 
 pub fn rename_group_prompt(state: &BrowserState, group: &GroupId) -> Option<TextPrompt> {

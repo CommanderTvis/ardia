@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 
 const site = new URL("../../", import.meta.url);
 const root = new URL("../../../../", import.meta.url);
@@ -23,6 +24,74 @@ test("public /demo/ serves the GPUI WASM demo with Subresource Integrity and no 
   assert.match(html, /fetch\(WASM_PATH,\s*\{\s*integrity:\s*WASM_INTEGRITY\s*\}\)/);
   assert.ok(existsSync(new URL("public/demo/ardia_web_demo.js", site)));
   assert.equal(existsSync(new URL(`public/demo/${wasmName}`, site)), false);
+});
+
+async function compileApart(answer: (worker: { onmessage: (event: { data: unknown }) => void; onerror: (event: unknown) => void }) => void) {
+  const source = readDemoSpec().html.match(/async function compileApart\(\) \{.*?\n {6}\}/s)?.[0];
+  assert.ok(source, "index.html must compile the demo in a worker");
+  let ended = 0;
+  class FakeWorker {
+    onmessage = () => {};
+    onerror = () => {};
+    terminate() { ended++; }
+    postMessage() { queueMicrotask(() => answer(this)); }
+  }
+  const compile = runInNewContext(`(${source})`, {
+    Blob, Promise, Error, clearTimeout, WORKER_START_MS: 5, WASM_PATH: "./demo.wasm", WASM_INTEGRITY: "",
+    setTimeout, URL: Object.assign(function (path: string) { return { href: path }; }, { createObjectURL: () => "blob:", revokeObjectURL() {} }),
+    Worker: FakeWorker, location: { href: "https://ardia.dev/demo/" },
+  });
+  const module = await compile().catch(() => "falls back");
+  return { module, ended };
+}
+
+test("the demo compiles in a worker and gives up on one that breaks or never starts", async () => {
+  const compiled = await compileApart((worker) => {
+    worker.onmessage({ data: "started" });
+    setTimeout(() => worker.onmessage({ data: "module" }), 20);
+  });
+  assert.deepEqual([compiled.module, compiled.ended], ["module", 1]);
+  let prevented = false;
+  const broken = await compileApart((worker) => worker.onerror({ preventDefault: () => (prevented = true) }));
+  assert.deepEqual([broken.module, broken.ended, prevented], ["falls back", 1, true]);
+  const refused = await compileApart((worker) => worker.onmessage({ data: null }));
+  assert.deepEqual([refused.module, refused.ended], ["falls back", 1]);
+  const silent = await compileApart(() => {});
+  assert.deepEqual([silent.module, silent.ended], ["falls back", 1]);
+  assert.match(readDemoSpec().html, /compileApart\(\)\.catch\(\(\) => fetch\(WASM_PATH/);
+});
+
+test("a click waiting on the demo outlasts the demo's own time limit", () => {
+  const gaveUp = readDemoSpec().html.match(/Timed out initializing.*?\}, (\d+)\)/s)?.[1];
+  const script = readFileSync(new URL("src/scripts/demo.ts", site), "utf8");
+  const stillLimit = script.match(/STILL_LIMIT_MS = (\d+)/)?.[1];
+  assert.ok(Number(stillLimit) > Number(gaveUp));
+  assert.match(script, /addEventListener\("load", \(\) => \{\s*onLoad\(\);\s*setTimeout\([^;]*STILL_LIMIT_MS\);/);
+});
+
+function clickLight(light: string, { embedded = false, canGoBack = false, navigationApi = true } = {}) {
+  const handler = readDemoSpec().html.match(/lights\.addEventListener\("click", (event => \{.*?\n {6}\})\);/s)?.[1];
+  assert.ok(handler, "index.html must handle clicks on the traffic lights");
+  const calls: string[] = [];
+  const onClick = runInNewContext(`(${handler})`, {
+    embedded,
+    window: navigationApi ? { navigation: { canGoBack } } : {},
+    history: { back: () => calls.push("back") },
+    location: { assign: (url: string) => calls.push(new URL(url, "https://ardia.dev/demo/").href) },
+    document: { fullscreenElement: null },
+    frame: { requestFullscreen: async () => calls.push("fullscreen") },
+  });
+  onClick({ target: { closest: () => ({ dataset: { light } }) } });
+  return calls;
+}
+
+test("the full-page demo's red light returns to the site and the embedded one stays put", () => {
+  assert.deepEqual(clickLight("close", { canGoBack: true }), ["back"]);
+  assert.deepEqual(clickLight("close"), ["https://ardia.dev/"]);
+  assert.deepEqual(clickLight("close", { navigationApi: false }), ["https://ardia.dev/"]);
+  assert.deepEqual(clickLight("close", { embedded: true, canGoBack: true }), []);
+  assert.deepEqual(clickLight("minimize", { canGoBack: true }), []);
+  assert.deepEqual(clickLight("zoom", { canGoBack: true }), ["fullscreen"]);
 });
 
 test("nginx caches and throttles the exact GPUI demo WASM before contacting GitHub", () => {
@@ -55,4 +124,17 @@ test("nginx caches and throttles the exact GPUI demo WASM before contacting GitH
 
   const astroConfig = readFileSync(new URL("astro.config.mjs", site), "utf8");
   assert.match(astroConfig, /demoWasmProxy/);
+  assert.match(astroConfig, /path === "\/demo\/"/);
+});
+
+test("Showcase renders only the interactive demo with no walkthrough video toggle", () => {
+  const showcase = readFileSync(new URL("src/components/Showcase.astro", site), "utf8");
+  const script = readFileSync(new URL("src/scripts/demo.ts", site), "utf8");
+  const walkthrough = /Watch walkthrough|data-demo-video|data-demo-play|demo-video|demo-play|data-video|data-fallback|dataset\.(video|fallback)|FALLBACK_TIMEOUT|<video/i;
+  assert.doesNotMatch(showcase, walkthrough);
+  assert.doesNotMatch(script, walkthrough);
+  assert.match(showcase, /class="demo-frame"/);
+  const actions = showcase.match(/<div class="demo-actions">(.*?)<\/div>/s)?.[1] ?? "";
+  assert.equal(actions.match(/class="btn demo-action"/g)?.length, 1);
+  assert.match(actions, /href=\{`\$\{base\}\/demo\/`\}[^>]*>Open full screen<\/a>/);
 });

@@ -42,8 +42,14 @@ pub enum DevtoolsOp {
     },
 }
 
+const SETTING_SAVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub trait V3Env: Send + Sync {
     fn state(&self) -> Option<Arc<BrowserState>>;
+
+    fn shown_state(&self) -> Option<Arc<BrowserState>> {
+        self.state()
+    }
 
     fn watch(&self, changed: Watcher) -> Option<Guard>;
 
@@ -58,13 +64,39 @@ pub trait V3Env: Send + Sync {
 
     fn dispatch(&self, action: Action) -> Result<Option<TabId>, String>;
 
+    fn dispatch_outcome(&self, action: Action) -> Result<ardia_state::actions::Outcome, String> {
+        self.dispatch(action)
+            .map(|tab| ardia_state::actions::Outcome {
+                tab,
+                ..Default::default()
+            })
+    }
+
     fn control(&self, method: &str, params: Value, done: Done);
 
     fn devtools(&self, op: DevtoolsOp, done: Done);
 
     fn changed(&self);
 
+    fn restore_migrated_control(&self) -> Result<(), String> {
+        Err("Command Line control is unavailable".into())
+    }
+
+    fn restore_control_after_failure(&self, _updated: bool) {}
+
+    fn finish_control_restore(&self, _approved: bool) {}
+
+    fn turn_on_control(&self) -> Result<(), String> {
+        Err("Command Line control is unavailable".into())
+    }
+
+    fn turn_off_control(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     fn theme_stale(&self) {}
+
+    fn official_updated(&self, _name: &str) {}
 
     fn toast(&self, title: &str, message: &str);
 
@@ -217,6 +249,14 @@ fn control_failure(error: crate::ipc::ControlError) -> String {
 
 fn answer_control(c: &AppCoordinator, method: &str, params: Value, done: Done) {
     use crate::control_ops::table::{self, Run};
+    if method == crate::control_protocol::OPEN_WINDOW && (params.is_null() || params.is_object()) {
+        return match c.control_admits(0, method) {
+            Ok(()) => {
+                c.open_launch_window_then(&params, |answer| done(answer.map_err(control_failure)))
+            }
+            Err(problem) => done(Err(control_failure(problem))),
+        };
+    }
     let Some((entry, later)) = table::find(method).and_then(|entry| match &entry.run {
         Run::Later(later) => Some((entry, *later)),
         Run::Now(_) => None,
@@ -250,6 +290,10 @@ impl V3Env for CoordinatorV3Env {
         self.with(|c| c.store().snapshot())
     }
 
+    fn shown_state(&self) -> Option<Arc<BrowserState>> {
+        self.with(|c| c.shown_state())
+    }
+
     fn watch(&self, changed: Watcher) -> Option<Guard> {
         self.with(|c| {
             let subscription = c.store().subscribe(
@@ -262,24 +306,47 @@ impl V3Env for CoordinatorV3Env {
 
     fn watch_updates(&self, changed: UpdateWatcher) -> Option<Guard> {
         self.with(|c| {
-            let subscription = c.store().subscribe(
-                ardia_state::Interest::Topics(ardia_state::Topics::ALL),
-                move |update| {
-                    changed(StateUpdate {
-                        state: Arc::clone(&update.state),
-                        history_deleted_profiles: update.changes.history_deleted_profiles.clone(),
+            let topics = ardia_state::Topics::PROFILES
+                | ardia_state::Topics::WINDOWS
+                | ardia_state::Topics::TABS
+                | ardia_state::Topics::GROUPS
+                | ardia_state::Topics::SPLITS
+                | ardia_state::Topics::CLOSED
+                | ardia_state::Topics::SETTINGS
+                | ardia_state::Topics::FOCUS
+                | ardia_state::Topics::PINS
+                | ardia_state::Topics::DOWNLOADS
+                | ardia_state::Topics::HISTORY
+                | ardia_state::Topics::BOOKMARKS
+                | ardia_state::Topics::LIVE
+                | ardia_state::Topics::CHROME;
+            let subscription =
+                c.store()
+                    .subscribe(ardia_state::Interest::Topics(topics), move |update| {
+                        changed(StateUpdate {
+                            state: Arc::clone(&update.state),
+                            history_deleted_profiles: update
+                                .changes
+                                .history_deleted_profiles
+                                .clone(),
+                        });
                     });
-                },
-            );
             Box::new(subscription) as Guard
         })
     }
 
     fn dispatch(&self, action: Action) -> Result<Option<TabId>, String> {
         self.with(|c| {
-            c.store()
-                .dispatch(action)
+            c.dispatch_to_store(action)
                 .map(|outcome| outcome.tab)
+                .map_err(|error| error.to_string())
+        })
+        .unwrap_or_else(|| Err("Ardia is closing".into()))
+    }
+
+    fn dispatch_outcome(&self, action: Action) -> Result<ardia_state::actions::Outcome, String> {
+        self.with(|c| {
+            c.dispatch_to_store(action)
                 .map_err(|error| error.to_string())
         })
         .unwrap_or_else(|| Err("Ardia is closing".into()))
@@ -368,6 +435,56 @@ impl V3Env for CoordinatorV3Env {
         });
     }
 
+    fn restore_migrated_control(&self) -> Result<(), String> {
+        self.with(|c| c.restore_migrated_control())
+            .unwrap_or_else(|| Err("Ardia is closing".into()))
+    }
+
+    fn restore_control_after_failure(&self, updated: bool) {
+        self.with(|c| c.restore_control_after_failure(updated));
+    }
+
+    fn finish_control_restore(&self, approved: bool) {
+        self.with(|c| c.finish_control_restore(approved));
+    }
+
+    fn turn_on_control(&self) -> Result<(), String> {
+        self.with(|c| {
+            let on = ardia_state::settings::SettingsPatch::new()
+                .set(crate::program_control::CONTROL_KEY, true);
+            c.store()
+                .dispatch_if(
+                    Action::UpdateSettings {
+                        patch: on,
+                        from_sync: false,
+                    },
+                    |state| !state.settings.cli_control,
+                )
+                .map_err(|problem| problem.to_string())?;
+            c.restore_migrated_control()
+        })
+        .unwrap_or_else(|| Err("Ardia is closing".into()))
+    }
+
+    fn turn_off_control(&self) -> Result<(), String> {
+        self.with(|c| {
+            let off = ardia_state::settings::SettingsPatch::new()
+                .set(crate::program_control::CONTROL_KEY, false);
+            c.store()
+                .dispatch(Action::UpdateSettings {
+                    patch: off,
+                    from_sync: false,
+                })
+                .map_err(|problem| problem.to_string())?;
+            c.sync_control_server();
+            let saved = c.store().flush(SETTING_SAVE_DEADLINE);
+            saved
+                .then_some(())
+                .ok_or_else(|| "the setting wasn't saved".into())
+        })
+        .unwrap_or_else(|| Err("Ardia is closing".into()))
+    }
+
     fn changed(&self) {
         self.with(|c| {
             c.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
@@ -377,6 +494,18 @@ impl V3Env for CoordinatorV3Env {
 
     fn theme_stale(&self) {
         self.with(|c| c.theme_stale());
+    }
+
+    fn official_updated(&self, name: &str) {
+        if name == super::CONTROL_PLUGIN {
+            self.with(|c| {
+                c.post(|c| {
+                    if c.program_control_on() {
+                        c.sync_control_server();
+                    }
+                })
+            });
+        }
     }
 
     fn engine_call(&self, profile: &str, service: &str, args: Value, done: Done) {
@@ -423,6 +552,7 @@ impl V3Env for CoordinatorV3Env {
 
     fn theme_overlay(&self, overlay: Option<ardia_theme::plugin_overlay::Overlay>) {
         if ardia_theme::plugin_overlay::set_overlay(overlay) {
+            crate::config_theme::publish_font_and_symbols();
             self.with(|c| {
                 c.theme_stale();
                 c.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
@@ -432,29 +562,11 @@ impl V3Env for CoordinatorV3Env {
     }
 
     fn webkit_scripts(&self, owner: &str, plan: super::webkit_bridge::WebKitPlan) {
-        #[cfg(target_os = "macos")]
-        {
-            let owner = owner.to_owned();
-            self.with(|c| c.post(move |_| crate::webkit::plugin_scripts::set(&owner, plan)));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (owner, plan);
-        }
+        crate::webkit::post_plugin_scripts(&self.coordinator, owner, plan);
     }
 
     fn webkit_bridge(&self, owner: &str, frame: Value) {
-        #[cfg(target_os = "macos")]
-        {
-            let owner = owner.to_owned();
-            self.with(|c| {
-                c.post(move |_| crate::webkit::plugin_scripts::bridge_frame(&owner, &frame))
-            });
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (owner, frame);
-        }
+        crate::webkit::post_plugin_frame(&self.coordinator, owner, frame);
     }
 
     fn toast(&self, title: &str, message: &str) {

@@ -1,12 +1,16 @@
-use std::ffi::c_char;
+use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use serde_json::json;
 
-use super::{call_json, ffi, status_error};
+use super::{
+    HOST_INSTALLED, bridge_host, call_json, ensure_bridge_host, ffi, status_error, submit_async,
+};
 use crate::abi::c_string;
 use crate::error::{EngineError, EngineResult};
-use crate::types::NativeWindow;
+use crate::reply::{Completion, Reply};
+use crate::types::{EngineWindowId, NativeWindow};
 
 fn checked(status: ffi::Status) -> EngineResult<()> {
     if status == ffi::OK {
@@ -16,6 +20,24 @@ fn checked(status: ffi::Status) -> EngineResult<()> {
             EngineError::bad_argument("that object is gone")
         }))
     }
+}
+
+pub fn prepare_little_link_window(window: &NativeWindow) {
+    if let Some(object) = window.live_object() {
+        unsafe { ffi::ardia_bridge_prepare_little_link_window(object) };
+    }
+}
+
+pub fn bring_little_window_here(window: crate::types::NativeWindowHandle) {
+    unsafe { ffi::ardia_bridge_bring_little_window_here(window.0) };
+}
+
+pub fn show_in_front_with_keyboard(window: crate::types::NativeWindowHandle) {
+    unsafe { ffi::ardia_bridge_show_in_front_with_keyboard(window.0) };
+}
+
+pub fn give_keyboard(window: crate::types::NativeWindowHandle) {
+    unsafe { ffi::ardia_bridge_give_keyboard(window.0) };
 }
 
 pub fn close_foreign_window(window: crate::types::NativeWindowHandle) -> bool {
@@ -72,20 +94,38 @@ fn workspace(request: serde_json::Value) -> EngineResult<bool> {
     Ok(value.as_bool().unwrap_or(false))
 }
 
-pub fn open_external_url(url: &str) -> EngineResult<bool> {
+fn workspace_open(request: serde_json::Value) -> Reply<bool> {
+    if let Err(problem) = ensure_bridge_host() {
+        return Reply::err(problem);
+    }
+    submit_async(
+        |json, request| unsafe { ffi::ardia_bridge_workspace_open(json, request) },
+        &request,
+        |completion: Completion| {
+            Ok(completion
+                .into_json()?
+                .get("opened")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false))
+        },
+        || EngineError::NotStarted,
+    )
+}
+
+pub fn open_external_url(url: &str) -> Reply<bool> {
     if !external_url_allowed(url) {
-        return Err(EngineError::bad_argument(
+        return Reply::err(EngineError::bad_argument(
             "that link can't be handed to another app",
         ));
     }
-    workspace(json!({ "op": "openUrl", "url": url }))
+    workspace_open(json!({ "op": "openUrl", "url": url }))
 }
 
-pub fn open_path(path: &Path) -> EngineResult<bool> {
+pub fn open_path(path: &Path) -> Reply<bool> {
     if !path.is_absolute() {
-        return Err(EngineError::bad_argument("open needs an absolute path"));
+        return Reply::err(EngineError::bad_argument("open needs an absolute path"));
     }
-    workspace(json!({ "op": "openPath", "path": path }))
+    workspace_open(json!({ "op": "openPath", "path": path }))
 }
 
 pub fn reveal_in_finder(paths: &[PathBuf]) -> EngineResult<bool> {
@@ -98,6 +138,19 @@ pub fn reveal_in_finder(paths: &[PathBuf]) -> EngineResult<bool> {
 pub fn install_app_events(urls: bool, reopen: bool) -> EngineResult<()> {
     super::ensure_bridge_host()?;
     checked(unsafe { ffi::ardia_bridge_install_app_events(urls, reopen) })
+}
+
+#[doc(hidden)]
+pub fn install_bridge_host_for_test(
+    event: unsafe extern "C" fn(*mut c_void, *const c_char),
+) -> EngineResult<()> {
+    let host = ffi::BridgeHost {
+        event,
+        ..bridge_host()
+    };
+    checked(unsafe { ffi::ardia_bridge_install(&host) })?;
+    HOST_INSTALLED.store(true, Ordering::Release);
+    Ok(())
 }
 
 pub fn ask_before_terminating() -> EngineResult<()> {
@@ -119,6 +172,19 @@ fn live_window(window: &NativeWindow) -> EngineResult<*mut std::ffi::c_void> {
     })
 }
 
+pub(super) fn window_object(
+    window: EngineWindowId,
+    which: u32,
+) -> EngineResult<*mut std::ffi::c_void> {
+    let gone = || EngineError::UnknownWindow(window);
+    let mut object = std::ptr::null_mut();
+    let status = unsafe { ffi::ardia_bridge_window_object(window.get(), which, &mut object) };
+    if status != ffi::OK {
+        return Err(status_error(status, gone));
+    }
+    (!object.is_null()).then_some(object).ok_or_else(gone)
+}
+
 pub fn window_levels(window: &NativeWindow) -> EngineResult<(i64, i64)> {
     let window = live_window(window)?;
     let (mut asked, mut actual) = (0, 0);
@@ -126,27 +192,30 @@ pub fn window_levels(window: &NativeWindow) -> EngineResult<(i64, i64)> {
     Ok((asked, actual))
 }
 
-pub fn set_handoff(
-    window: &NativeWindow,
-    url: Option<&str>,
-    title: Option<&str>,
-) -> EngineResult<()> {
+pub fn set_handoff(window: &NativeWindow, page: Option<(&str, &str)>) -> EngineResult<()> {
     let window = live_window(window)?;
-    let url = url
-        .map(|url| c_string(url, "the handoff URL"))
+    let page = page
+        .map(|(url, title)| {
+            Ok((
+                c_string(url, "the handoff URL")?,
+                c_string(&title.replace('\0', " "), "the handoff title")?,
+            ))
+        })
         .transpose()?;
-    let title = title
-        .map(|title| c_string(title, "the handoff title"))
-        .transpose()?;
-    checked(unsafe {
-        ffi::ardia_bridge_set_handoff(
-            window,
-            url.as_ref().map_or(std::ptr::null(), |url| url.as_ptr()),
-            title
-                .as_ref()
-                .map_or(std::ptr::null(), |title| title.as_ptr()),
-        )
-    })
+    let (url, title) = page
+        .as_ref()
+        .map_or((std::ptr::null(), std::ptr::null()), |(url, title)| {
+            (url.as_ptr(), title.as_ptr())
+        });
+    checked(unsafe { ffi::ardia_bridge_set_handoff(window, url, title) })
+}
+
+impl crate::ClipboardText for super::MacEngine {
+    fn read_clipboard_text(&self, _only_private: bool) -> Reply<String> {
+        Reply::err(EngineError::Unsupported("read the clipboard"))
+    }
+
+    fn write_private_clipboard_text(&self, _text: &str) {}
 }
 
 #[cfg(test)]
@@ -176,13 +245,18 @@ mod tests {
         ] {
             assert!(!external_url_allowed(refused), "{refused}");
         }
-        assert!(open_external_url("javascript:alert(1)").is_err());
-        assert!(open_path(Path::new("relative")).is_err());
+        assert!(matches!(
+            open_external_url("javascript:alert(1)").try_take(),
+            Some(Err(EngineError::BadArgument(_)))
+        ));
+        assert!(matches!(
+            open_path(Path::new("relative")).try_take(),
+            Some(Err(EngineError::BadArgument(_)))
+        ));
         assert!(reveal_in_finder(&[]).is_err());
         assert!(
             set_handoff(
                 &NativeWindow::borrowed(crate::types::NativeWindowHandle::NULL),
-                None,
                 None
             )
             .is_err()
@@ -195,8 +269,12 @@ mod tests {
             return;
         }
         assert_eq!(
-            open_external_url("mailto:me@ardia.dev"),
-            Err(EngineError::WrongThread)
+            open_external_url("mailto:me@ardia.dev").try_take(),
+            Some(Err(EngineError::WrongThread))
+        );
+        assert_eq!(
+            open_path(Path::new("/tmp")).try_take(),
+            Some(Err(EngineError::WrongThread))
         );
         assert_eq!(
             install_app_events(true, false),

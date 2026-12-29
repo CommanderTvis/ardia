@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { canonical } from "./canon.ts";
 import { Clock } from "./hlc.ts";
 import { compact, restoreJournal, startRebase, syncScope } from "./scope.ts";
 import { emptyScope, type Adapter, type Listing, type LogFile, type ScopeOptions, type ScopeState, type Transport } from "./scopeState.ts";
@@ -23,9 +24,10 @@ class Folder {
       },
       read: async (scope, known): Promise<Listing> => {
         const listing: Listing = { files: [], pending: [], damaged: [], present: [] };
+        const knownSet = new Set(known);
         for (const [id, e] of this.scope(scope)) {
           listing.present.push(id);
-          if (known.includes(id)) continue;
+          if (knownSet.has(id)) continue;
           if (e.hiddenFrom.has(device)) listing.pending.push(id);
           else if (e.partialFor.has(device)) listing.damaged.push({ id, age: 0 });
           else listing.files.push({ id, payload: e.payload });
@@ -567,6 +569,23 @@ test("an apply held while quitting leaves what it pulled unapplied, and a joinin
 test("steady browsing doesn't rewrite a large snapshot every few minutes", async () => {
   const folder = new Folder();
   const a = new Device("devA", folder, { pruneGrace: 60 * 60_000 });
+  const cachedJson = new WeakMap<object, string>();
+  const baseAdapters = a.adapters();
+  a.adapters = () => [
+    {
+      ...baseAdapters[0]!,
+      extract: () => ({
+        values: a.store,
+        json: (_k, v) => {
+          if (v === null || typeof v !== "object") return undefined;
+          let hit = cachedJson.get(v);
+          if (hit === undefined) cachedJson.set(v, (hit = canonical(v)));
+          return hit;
+        },
+      }),
+    },
+    baseAdapters[1]!,
+  ];
   for (let i = 0; i < 3000; i++) a.store.set(`x:h${i}`, { t: `https://example.com/page/${i}`, n: 3, vt: Array.from({ length: 20 }, (_, j) => 1_790_000_000_000 + i * 1000 + j) });
   await a.sync();
   let snapshots = 0;
@@ -609,6 +628,34 @@ test("an idle Mac writes nothing and still clears the files its snapshot covers"
   }
   assert.equal(folder.counter, written);
   assert.equal(folder.fileCount(), 20);
+});
+
+test("a device without a snapshot of its own removes what another device's snapshots cover, and keeps one of each", async () => {
+  const folder = new Folder();
+  const hour = 60 * 60_000;
+  const quiet: ScopeOptions = { pruneGrace: hour, compactAfterFiles: 1000 };
+  const writer = new Device("writer", folder, quiet);
+  const other = new Device("other", folder, quiet);
+  const kinds = () => [...folder.scope("s").values()].map((e) => (JSON.parse(e.payload) as { kind: string }).kind);
+  const snapshotOf = (device: Device) => compact(device.state, folder.transport(device.id), "s", device.id, folder.now, { ...quiet, pruneGrace: Infinity }, true);
+  for (let i = 0; i < 6; i++) {
+    writer.store.set(`x:${i}`, i);
+    await writer.sync();
+    if (i % 3 === 2) await snapshotOf(writer);
+  }
+  await other.sync();
+  await snapshotOf(writer);
+  await other.sync();
+  assert.deepEqual(kinds().sort(), [...Array(6).fill("log"), ...Array(3).fill("snapshot")]);
+  folder.now += hour - 1;
+  await other.sync();
+  assert.equal(folder.fileCount(), 9);
+  folder.now += 1;
+  await other.sync();
+  assert.deepEqual(kinds(), ["snapshot", "snapshot"]);
+  const joining = new Device("joining", folder, quiet);
+  await joining.sync();
+  assert.deepEqual(snapshot(joining), snapshot(writer));
 });
 
 function barrier(count: number) {
@@ -665,7 +712,7 @@ test("Macs compacting and pruning at the same moment never empty the folder, wit
 
 test("a cycle whose apply is held keeps 200,000 pulled keys for later, where a call with one argument per key would overflow", async () => {
   const count = 200_000;
-  const ops = Array.from({ length: count }, (_, i) => ({ k: `h:${i}`, h: "000000000001000.0000.devB", v: i }));
+  const ops = Array.from({ length: count }, (_, i) => ({ k: `h:${i}`, h: "000001000.0000.devB", v: i }));
   const remote: LogFile = { v: 1, kind: "log", device: "devB", seq: 1, at: 1000, ops };
   const transport: Transport = {
     write: async () => "own",

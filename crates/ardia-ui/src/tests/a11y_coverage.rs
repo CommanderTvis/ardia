@@ -43,7 +43,6 @@ enum Scene {
     DeveloperBar,
     OnboardingIntro,
     OnboardingSetupCode,
-    OnboardingAnon,
     OnboardingChecks,
     OnboardingChoices,
     OnboardingButtons,
@@ -53,6 +52,8 @@ enum Scene {
     ShortcutsHovered,
     AutomationsFull,
     AppearanceFull,
+    ToolbarSettings,
+    SearchSettings,
     GeneralFull,
     PluginsFull,
     PluginDetail,
@@ -134,7 +135,7 @@ const OLD: &[Old] = &[
         "media/SharePicker.tsx",
         "{card.title}",
         S::SharePicker,
-        Role::Button,
+        Role::RadioButton,
         Exactly("Entire Screen"),
     ),
     old(
@@ -231,9 +232,9 @@ const OLD: &[Old] = &[
     old(
         "settings/Form.tsx",
         "{setting(anchor).title}",
-        S::Advanced,
+        S::ToolbarSettings,
         Role::Switch,
-        Exactly("Show full URL in the address bar"),
+        Exactly("Show full address"),
     ),
     old(
         "settings/PictureChoice.tsx",
@@ -247,7 +248,7 @@ const OLD: &[Old] = &[
         "{text ? `Shortcut ${text}` : \"No shortcut\"}",
         S::Shortcuts,
         Role::Button,
-        Exactly("Shortcut ⌘T"),
+        Exactly("New Tab, Shortcut ⌘T"),
     ),
     old(
         "settings/ThemeControls.tsx",
@@ -308,7 +309,7 @@ const OLD: &[Old] = &[
     old(
         "settings/panes/ProfileSearch.tsx",
         "{setting(\"profiles.searchEngine\").title}",
-        S::Profiles,
+        S::SearchSettings,
         Role::Button,
         Exactly("Search engine"),
     ),
@@ -359,7 +360,7 @@ const OLD: &[Old] = &[
         "\"Badges\"",
         S::Tabs,
         Role::Switch,
-        Exactly("Badges"),
+        Exactly("Unread badges"),
     ),
     old(
         "settings/panes/WebKitLimitsSheet.tsx",
@@ -456,7 +457,7 @@ const OLD: &[Old] = &[
         "sidebar/TileFace.tsx",
         "{title}",
         S::Sidebar,
-        Role::Button,
+        Role::Tab,
         Exactly("Tile Page"),
     ),
     old(
@@ -614,13 +615,6 @@ const OLD: &[Old] = &[
         Exactly("Open Chromium Settings"),
     ),
     old(
-        "onboarding/AnonCard.tsx",
-        "{`Anonymous ID card for ${me.name}`}",
-        S::OnboardingAnon,
-        Role::Group,
-        Starting("Anonymous ID card for "),
-    ),
-    old(
         "onboarding/Buttons.tsx",
         "{title}",
         S::OnboardingButtons,
@@ -730,14 +724,14 @@ const OLD: &[Old] = &[
         "{label}",
         S::AppearanceFull,
         Role::RadioButton,
-        Exactly("Midnight, flat"),
+        Exactly("Midnight, painted"),
     ),
     old(
         "settings/panes/Appearance.tsx",
         "{setting(\"appearance.commandBarOnClick\").title}",
-        S::AppearanceFull,
+        S::ToolbarSettings,
         Role::Switch,
-        Exactly("Clicking the address opens it in the center too"),
+        Exactly("Also center when clicking the address"),
     ),
     old(
         "settings/panes/CalendarSection.tsx",
@@ -786,14 +780,14 @@ const OLD: &[Old] = &[
         "{`Turn on ${m?.title ?? name}`}",
         S::PluginsFull,
         Role::Switch,
-        Exactly("Turn on Demo"),
+        Exactly("Demo"),
     ),
     old(
         "settings/panes/Plugins.tsx",
         "{`Turn on ${m?.title ?? name}`}",
         S::PluginDetail,
         Role::Switch,
-        Exactly("Turn on Demo"),
+        Exactly("Demo"),
     ),
     old(
         "settings/panes/Profiles.tsx",
@@ -834,7 +828,7 @@ const OLD: &[Old] = &[
         "ui/Segmented.tsx",
         "{option.title}",
         S::GeneralFull,
-        Role::Button,
+        Role::RadioButton,
         Exactly("Stable"),
     ),
     old(
@@ -857,6 +851,11 @@ const EXTRA: &[(Scene, Role, &str)] = &[
     (S::TelemetryAsk, Role::Link, "What's Sent"),
     (S::TelemetryAsk, Role::Button, "Dismiss"),
     (S::Appearance, Role::Switch, "Adaptive Dark Mode"),
+    (
+        S::SiteControls,
+        Role::Button,
+        "Customize address bar: Quick action: Copy Link",
+    ),
 ];
 
 fn render(scene: Scene, cx: &mut TestAppContext) -> Vec<Node> {
@@ -872,7 +871,19 @@ fn render(scene: Scene, cx: &mut TestAppContext) -> Vec<Node> {
         S::General => scenes::pane(cx, Pane::General, |_| {}),
         S::Tabs => scenes::pane(cx, Pane::Tabs, |_| {}),
         S::Appearance => scenes::pane(cx, Pane::Appearance, |_| {}),
-        S::Profiles => scenes::pane(cx, Pane::Profiles, |_| {}),
+        S::Profiles => {
+            let (_, handle) = scenes::settings_window(cx, |_| {});
+            let window = handle.into();
+            gpui::VisualTestContext::from_window(window, cx)
+                .simulate_resize(gpui::size(gpui::px(900.), gpui::px(1000.)));
+            scenes::click(cx, window, "settings-pane:Profiles");
+            let mut nodes = scenes::tree(cx, window);
+            let mut visual = gpui::VisualTestContext::from_window(window, cx);
+            super::settings_profiles::open_color_controls(&mut visual);
+            scenes::click(cx, window, "theme-finish");
+            nodes.extend(scenes::tree(cx, window));
+            nodes
+        }
         S::Shortcuts => scenes::pane(cx, Pane::Shortcuts, |_| {}),
         S::Advanced => scenes::pane(cx, Pane::Advanced, |_| {}),
         S::Sites => scenes::subpage(cx, "settings:sub:open:sites"),
@@ -895,7 +906,6 @@ fn render(scene: Scene, cx: &mut TestAppContext) -> Vec<Node> {
         S::DeveloperBar => scenes::developer_bar(cx),
         S::OnboardingIntro => onboarding::intro(cx),
         S::OnboardingSetupCode => onboarding::setup_code_entry(cx),
-        S::OnboardingAnon => onboarding::anon_card(cx),
         S::OnboardingChecks => onboarding::option_checks(cx),
         S::OnboardingChoices => onboarding::option_radios_and_segments(cx),
         S::OnboardingButtons => onboarding::primary_and_back(cx),
@@ -905,6 +915,8 @@ fn render(scene: Scene, cx: &mut TestAppContext) -> Vec<Node> {
         S::ShortcutsHovered => settings::shortcuts_hovered(cx),
         S::AutomationsFull => settings::automations_full(cx),
         S::AppearanceFull => settings::appearance_full(cx),
+        S::ToolbarSettings => settings::toolbar(cx),
+        S::SearchSettings => scenes::subpage(cx, "settings:reveal:general.searchEngine"),
         S::GeneralFull => settings::general_full(cx),
         S::PluginsFull => settings::plugins_full(cx),
         S::PluginDetail => settings::plugin_detail(cx),
@@ -920,8 +932,23 @@ fn names_mac_keys(said: &Said) -> bool {
     format!("{said:?}").contains(['⌘', '⌥', '⌃'])
 }
 
+const DISABLED: &[(Scene, &str)] = &[
+    (S::General, "Turn On"),
+    (S::General, "Ask where to save each file"),
+    (S::Ntp, "Go"),
+];
+
 fn check(scene: Scene, cx: &mut TestAppContext) {
     let nodes = render(scene, cx);
+    let stuck: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.role == Role::Slider && !node.disabled && !node.adjusts)
+        .map(|node| &node.label)
+        .collect();
+    assert!(
+        stuck.is_empty(),
+        "sliders in {scene:?} without a number that can be set and stepped: {stuck:?}"
+    );
     let gone: Vec<String> = OLD
         .iter()
         .filter(|row| row.scene == scene)
@@ -930,7 +957,10 @@ fn check(scene: Scene, cx: &mut TestAppContext) {
             !nodes.iter().any(|node| {
                 node.role == row.role
                     && row.said.matches(&node.label)
-                    && (node.presses || !crate::primitives::a11y::pressable(row.role))
+                    && (!crate::primitives::a11y::pressable(row.role) || {
+                        let off = DISABLED.contains(&(scene, node.label.as_str()));
+                        (node.disabled, node.presses) == (off, !off)
+                    })
             })
         })
         .map(|row| format!("{} {} -> {:?} {:?}", row.file, row.expr, row.role, row.said))
@@ -1011,7 +1041,6 @@ scene_tests! {
     old_labels_in_the_developer_bar => S::DeveloperBar,
     old_labels_in_the_onboarding_intro => S::OnboardingIntro,
     old_labels_in_the_setup_code_entry => S::OnboardingSetupCode,
-    old_labels_on_the_anonymous_card => S::OnboardingAnon,
     old_labels_in_onboarding_checkboxes => S::OnboardingChecks,
     old_labels_in_onboarding_choices => S::OnboardingChoices,
     old_labels_on_onboarding_buttons => S::OnboardingButtons,
@@ -1021,6 +1050,8 @@ scene_tests! {
     old_labels_on_a_hovered_shortcut => S::ShortcutsHovered,
     old_labels_in_automations => S::AutomationsFull,
     old_labels_with_app_icons => S::AppearanceFull,
+    old_labels_in_toolbar_settings => S::ToolbarSettings,
+    old_labels_in_search_settings => S::SearchSettings,
     old_labels_with_updates_and_login => S::GeneralFull,
     old_labels_in_the_plugins_pane => S::PluginsFull,
     old_labels_on_a_plugin_page => S::PluginDetail,

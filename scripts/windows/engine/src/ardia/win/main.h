@@ -15,9 +15,15 @@ void AfterChromeMain(int exit_code);
 
 void QuitApp();
 
+void QuitAppAfterItAsked();
+
 void QuitAppWithExitCode(int exit_code);
 
+bool IsQuitting();
+
 const char* TestGateDecision();
+
+bool KeepAliveActive();
 
 }
 

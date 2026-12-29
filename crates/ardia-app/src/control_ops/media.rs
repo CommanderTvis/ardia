@@ -2,7 +2,8 @@ use ardia_ui::media::session::{MediaCommand, Playback, Session};
 use serde_json::{Value, json};
 
 use super::kit::{bad, now, tab_of};
-use super::table::{Run, SocketMethod, old_method};
+use super::schema;
+use super::table::{SocketMethod, method};
 use crate::control_methods::eligible_tab;
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
@@ -88,7 +89,20 @@ fn control(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError>
     c.send_media_command(&t.id, command);
     Ok(json!({ "ok": true }))
 }
+
 pub const METHODS: &[SocketMethod] = &[
-    old_method!("media.list", Run::Now(list)),
-    old_method!("media.control", Run::Now(control)),
+    method! {
+        "media.list", false, Now(list), "[{tab, window, title, artist, state, position, duration, …}]",
+        "Tabs playing or paused media, with what's playing",
+        schema::empty()
+    },
+    method! {
+        "media.control", true, Now(control), "{ok}",
+        "Play, pause, skip or seek a tab's media",
+        schema::obj(json!({
+            "tab": schema::tab(),
+            "action": schema::one_of(&["play", "pause", "toggle", "next", "previous", "seekBy", "seekTo", "stop"], "What to do"),
+            "seconds": {"type": "number", "minimum": -86400, "maximum": 864000, "description": "For seekBy (may be negative) and seekTo"}
+        }), &["tab", "action"])
+    },
 ];

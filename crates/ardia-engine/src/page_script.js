@@ -58,12 +58,13 @@
         return apply(fn, this, arguments);
       } catch (e) {}
     };
+  const scheduleLater = setTimeout;
   const later = (fn, ms) => {
     let queued = false;
     return () => {
       if (queued) return;
       queued = true;
-      setTimeout(() => {
+      scheduleLater(() => {
         queued = false;
         guard(fn)();
       }, ms);
@@ -129,6 +130,10 @@
     const activationProto = activation && Object.getPrototypeOf(activation);
     const activationState = activationProto && Object.getOwnPropertyDescriptor(activationProto, "isActive");
     const isActive = activationState && activationState.get;
+    const stickyState = activationProto && Object.getOwnPropertyDescriptor(activationProto, "hasBeenActive");
+    const hasBeenActive = stickyState && stickyState.get;
+    const neverActivated = () =>
+      !!activation && !!isActive && !apply(isActive, activation, []) && !(hasBeenActive && apply(hasBeenActive, activation, []));
     const policy = document.featurePolicy;
     const allowsFeature = policy && policy.allowsFeature;
     installZoomLevels();
@@ -164,8 +169,8 @@
       }
       if (controller !== undefined) installZoomLevels();
       if (controller !== undefined && !isController(controller)) return badController();
-      if (activation && isActive && !apply(isActive, activation, []))
-        return Promise.reject(new DOMException("getDisplayMedia() requires transient activation (user gesture).", "InvalidStateError"));
+      if (neverActivated())
+        return Promise.reject(new DOMException("getDisplayMedia() requires a user gesture.", "InvalidStateError"));
       if (controller !== undefined && usedControllers.has(controller))
         return Promise.reject(new DOMException("A CaptureController object may only be used with a single getDisplayMedia() invocation.", "InvalidStateError"));
       if (controller !== undefined) usedControllers.add(controller);
@@ -174,7 +179,7 @@
         const options = constraints || {};
         displayRequests.set(id, { self, resolve, reject, constraints: options, controller });
         const windowAudio = options.windowAudio === "exclude" || options.windowAudio === "window" ? options.windowAudio : "system";
-        send("displayMedia", { id, audio: !!options.audio, systemAudio: options.systemAudio !== "exclude", windowAudio, controller: controller !== undefined });
+        send("displayMedia", { id, audio: !!options.audio, systemAudio: options.systemAudio !== "exclude", windowAudio, controller: controller !== undefined, clicked: !!activation && !!isActive && apply(isActive, activation, []) === true });
       });
     });
     proto.getDisplayMedia = displayMediaShim;
@@ -257,6 +262,7 @@
     return (
       all.find((m) => heard.has(m) && isPlaying(m)) ||
       (current && heard.has(current) ? current : null) ||
+      (heardBefore && heardBefore === reportedMedia && heardBefore.paused && !heardBefore.ended && !all.some(playingUnmuted) ? heardBefore : null) ||
       all.find(isPlaying) ||
       heardBefore ||
       current
@@ -348,6 +354,7 @@
         playbackState: sessionState !== "none" ? sessionState : el ? (el.paused || el.ended ? "paused" : "playing") : "none",
         position: onTimeline ? onTimeline.position : (el?.currentTime ?? 0),
         duration: Number.isFinite(duration) ? duration : null,
+        endless: (timeline || el)?.duration === Infinity,
         playbackRate: onTimeline ? onTimeline.playbackRate : (el?.playbackRate ?? 1),
         hasVideo: !!el && el.tagName === "VIDEO" && el.videoWidth > 0,
         actions: [...actions.keys()],
@@ -388,14 +395,16 @@
     };
     const poll = () => {
       observe();
-      if (!cleared) schedule(poll, INHERITED_ACTIVATION_POLL_MS);
+      if (!cleared) {
+        const age = now() - embedStartedAt;
+        schedule(poll, Math.max(INHERITED_ACTIVATION_POLL_MS, Math.min(INHERITED_ACTIVATION_WINDOW_MS, INHERITED_ACTIVATION_WINDOW_MS - age)));
+      }
     };
     poll();
     return () => observe() && (cleared || inputInEmbed());
   };
   let noteEmbedInputAge = () => {};
   const frameActivated = (() => {
-    if (isTop) return () => false;
     const nativeDateNow = Date.now;
     const nativeSetTimeout = window.setTimeout;
     const listenOn = EventTarget.prototype.addEventListener;
@@ -409,6 +418,62 @@
       const activation = apply(userActivationGet, navigator, []);
       return !!activation && !!apply(isActiveGet, activation, []);
     };
+    if (isTop) {
+      const eventTargetGet = Object.getOwnPropertyDescriptor(Event.prototype, "target")?.get;
+      const pressingDeviceGet = window.UIEvent && Object.getOwnPropertyDescriptor(UIEvent.prototype, "sourceCapabilities")?.get;
+      const mediaPausedGet = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "paused")?.get;
+      const focusedElementGet = Object.getOwnPropertyDescriptor(Document.prototype, "activeElement")?.get;
+      const mediaTarget = (e) => {
+        const target = apply(eventTargetGet, e, []);
+        apply(mediaPausedGet, target, []);
+        return target;
+      };
+      let mediaPressedAt = -Infinity;
+      let focusMoves = 0;
+      const noteFocus = guard((e) => {
+        focusMoves++;
+        if (e.type !== "focusin" || !e.isTrusted || !pressingDeviceGet || !apply(pressingDeviceGet, e, [])) return;
+        mediaTarget(e);
+        mediaPressedAt = now();
+      });
+      apply(listenOn, window, ["focusin", noteFocus, true]);
+      apply(listenOn, window, ["focusout", noteFocus, true]);
+      let hoveredMedia = null;
+      let probedTarget = null;
+      let quietOverFocusMoves = -1;
+      const notePointer = guard((e) => {
+        if (!e.isTrusted) return;
+        const target = apply(eventTargetGet, e, []);
+        if (e.type === "pointerout") {
+          if (target !== hoveredMedia) return;
+          hoveredMedia = null;
+          probedTarget = null;
+          quietOverFocusMoves = -1;
+          return;
+        }
+        if (e.type === "pointerover" || (!hoveredMedia && target !== probedTarget)) {
+          hoveredMedia = null;
+          probedTarget = target;
+          quietOverFocusMoves = -1;
+          hoveredMedia = mediaTarget(e);
+        } else if (target !== hoveredMedia) return;
+        if (hoveredMedia && !isActive() && now() - startedAt >= INHERITED_ACTIVATION_WINDOW_MS) quietOverFocusMoves = focusMoves;
+      });
+      let watchingPointer = false;
+      const watchPointer = () => {
+        if (watchingPointer) return;
+        watchingPointer = true;
+        for (const type of ["pointerover", "pointermove", "pointerout"]) apply(listenOn, window, [type, notePointer, true]);
+      };
+      const pressedFocusedMedia = () =>
+        !!hoveredMedia && quietOverFocusMoves === focusMoves && !!focusedElementGet && apply(focusedElementGet, document, []) === hoveredMedia;
+      return () => {
+        watchPointer();
+        if (!isActive() || (now() - mediaPressedAt >= TRUSTED_INPUT_LIFESPAN_MS && !pressedFocusedMedia())) return false;
+        usedHere = true;
+        return true;
+      };
+    }
     const chain = [window];
     try {
       while (chain[chain.length - 1] !== window.top && chain[chain.length - 1].parent.document) chain.push(chain[chain.length - 1].parent);
@@ -490,12 +555,14 @@
   const watchRemoval = (m) => {
     if (watched.has(m)) return;
     watched.add(m);
-    m.addEventListener("pause", () => {
+    const onRemoved = (e) => {
       if (m.isConnected || tracked.has(m)) return;
-      reportNowPlaying();
-    });
+      onMediaEvent(e);
+    };
+    m.addEventListener("pause", onRemoved);
+    m.addEventListener("emptied", onRemoved);
   };
-  const mediaEvents = ["play", "playing", "pause", "ended", "volumechange", "emptied", "seeked", "ratechange", "loadedmetadata"];
+  const mediaEvents = ["play", "playing", "pause", "ended", "volumechange", "emptied", "seeked", "ratechange", "loadedmetadata", "durationchange"];
   for (const e of mediaEvents) document.addEventListener(e, onMediaEvent, true);
   const detachedMediaWatchers = [];
   const play = HTMLMediaElement.prototype.play;
@@ -569,9 +636,9 @@
     while (el?.shadowRoot?.pictureInPictureElement) el = el.shadowRoot.pictureInPictureElement;
     return el;
   };
-  const mediaCommandTarget = (action, inPictureInPicture, pick) => {
+  const mediaCommandTarget = (action, inPictureInPicture, pick, timeline) => {
     if (action !== "seekPictureInPictureBy") return { action, el: pick() };
-    if (!inPictureInPicture) return null;
+    if (!inPictureInPicture || (timeline || inPictureInPicture).duration === Infinity) return null;
     return { action: "seekBy", el: typeof inPictureInPicture.currentTime === "number" ? inPictureInPicture : null };
   };
   const reachableMedia = () => [...new Set([...document.querySelectorAll("video,audio"), active, pictureInPictureMedia(document)])].filter((m) => typeof m?.currentTime === "number");
@@ -603,6 +670,7 @@
     timeline.clock = { position, at: performance.now(), advancing: session.playbackState !== "paused" };
   };
   const seekByCall = (seconds, el, registered, timeline) => {
+    if ((timeline || el)?.duration === Infinity) return null;
     if (registered(seconds >= 0 ? "seekforward" : "seekbackward")) return seconds >= 0 ? ["seekforward", { seekOffset: seconds }] : ["seekbackward", { seekOffset: -seconds }];
     const within = (position, duration) => ({ seekTime: Math.max(0, Math.min(duration || Infinity, position + seconds)) });
     if (registered("seekto")) {
@@ -615,9 +683,97 @@
     lastNowPlaying = null;
     reportNowPlaying();
   };
-  handlers.media = ({ action: asked, seconds }) => {
+  let captionWatch;
+  const watchPictureInPictureCaptions = (session) => {
+    if (typeof session !== "string" || !session) return;
+    captionWatch?.stop();
+    let video, observer, player, previous;
+    const tracks = new Set();
+    const events = ["addtrack", "removetrack", "change"];
+    const detach = () => {
+      if (!video) return;
+      video.removeEventListener("leavepictureinpicture", detach);
+      for (const event of events) video.textTracks.removeEventListener(event, sync);
+      for (const track of tracks) track.removeEventListener("cuechange", update);
+      tracks.clear();
+      observer?.disconnect();
+      video = observer = player = null;
+      if (captionWatch === watch && previous) send("pipCaptions", { session, text: "" });
+      previous = "";
+    };
+    const stop = () => {
+      document.removeEventListener("enterpictureinpicture", attach, true);
+      window.removeEventListener("pagehide", stop, true);
+      captionWatch = null;
+      detach();
+    };
+    const watch = { session, stop };
+    const update = guard(() => {
+      if (captionWatch !== watch || !video) return;
+      if (pictureInPictureMedia(document) !== video) return attach();
+      let text = "";
+      const append = (line, separator = "\n") => {
+        line = line?.trim();
+        if (line) text = (text ? text + separator : "") + line.slice(0, 1024);
+      };
+      for (const track of tracks) {
+        for (const cue of track.activeCues || []) {
+          append(cue.getCueAsHTML?.().textContent ?? cue.text);
+          if (text.length >= 1024) break;
+        }
+        if (text.length >= 1024) break;
+      }
+      if (!text && player && !player.querySelector('.ytp-subtitles-button[aria-pressed="false"]')) {
+        for (const line of player.querySelectorAll("#ytp-caption-window-container .caption-visual-line")) {
+          append(line.textContent, " ");
+          if (text.length >= 1024) break;
+        }
+      }
+      text = text.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, "");
+      if (text === previous) return;
+      previous = text;
+      send("pipCaptions", { session, text });
+    });
+    const sync = guard(() => {
+      for (const track of tracks) track.removeEventListener("cuechange", update);
+      tracks.clear();
+      for (const track of video.textTracks) {
+        if (track.mode !== "showing" || !["captions", "subtitles"].includes(track.kind)) continue;
+        tracks.add(track);
+        track.addEventListener("cuechange", update);
+      }
+      update();
+    });
+    const attach = guard(() => {
+      const target = pictureInPictureMedia(document);
+      if (target === video) return;
+      detach();
+      if (target?.tagName !== "VIDEO") return;
+      video = target;
+      video.addEventListener("leavepictureinpicture", detach);
+      for (const event of events) video.textTracks.addEventListener(event, sync);
+      if (/(^|\.)youtube(-nocookie)?\.com$/i.test(location.hostname)) {
+        player = video.closest("#movie_player, #shorts-player, .html5-video-player");
+        if (player) {
+          observer = new nativeMutationObserver(update);
+          observer.observe(player, { subtree: true, childList: true, characterData: true, attributeFilter: ["aria-pressed"] });
+        }
+      }
+      sync();
+    });
+    captionWatch = watch;
+    window.addEventListener("pagehide", stop, true);
+    document.addEventListener("enterpictureinpicture", attach, true);
+    attach();
+  };
+  handlers.media = ({ action: asked, seconds, session: captionSession }) => {
+    if (asked === "watchPictureInPictureCaptions") return watchPictureInPictureCaptions(captionSession);
+    if (asked === "stopPictureInPictureCaptions") {
+      if (captionWatch?.session === captionSession) captionWatch?.stop();
+      return;
+    }
     if (asked === "report") return refreshNowPlaying();
-    const target = mediaCommandTarget(asked, pictureInPictureMedia(document), () => pickMedia() || playableMedia([...document.querySelectorAll("video,audio")]));
+    const target = mediaCommandTarget(asked, pictureInPictureMedia(document), () => pickMedia() || playableMedia([...document.querySelectorAll("video,audio")]), timeline);
     if (!target) return;
     const { action, el } = target;
     const call = (name, details) => {
@@ -680,7 +836,7 @@
 
   const fieldProviderKit = (env) => {
     const { document, send, guard, later, onReady, revealed, addListener, apply, FrameMutationObserver, setTimeout, addEventListener, requestAnimationFrame, isTop } = env;
-    const { charCodeAt, promiseThen, imul, Detector, detect, toRGBA } = env.intrinsics;
+    const { charCodeAt, promiseThen, imul, Detector, detect, toRGBA, Set, WeakSet, WeakMap } = env.intrinsics;
     const USERNAME_TOKEN = /(^|\s)(username|email|webauthn)(\s|$)/i;
     const ONE_TIME_CODE = /(^|\s)one-time-code(\s|$)/i;
     const USERNAME_HINT = /user|e-?mail|login|account/i;
@@ -991,18 +1147,20 @@
       const field = wants(kind) ? kind : null;
       if (field !== reportedFocus) sendFocus(field);
     });
-    const reportFocusSoon = () => setTimeout(reportFocus, 0);
+    const reportFocusSoon = later(reportFocus, 0);
     const focusQuery = guard((query) => {
       if (!isTop || !config || typeof query !== "string" || !query || query.length > 64) return;
       const kind = loginFieldKind(deepActive(document, 0), revealed());
       sendFocus(wants(kind) ? kind : null, query);
     });
     const focusGained = () => {
+      if (!config) return;
       reportFocus();
       reportFocusSoon();
     };
     const focusLost = guard(() => {
-      if (isTop && config && reportedFocus !== null) sendFocus(null);
+      if (!config) return;
+      if (reportedFocus !== null) sendFocus(null);
       reportFocusSoon();
     });
     const codeKey = (url) => {
@@ -1084,22 +1242,24 @@
     const listen = () => {
       if (listening) return;
       listening = true;
-      watchDocument(document);
+      if (isTop) {
+        watchDocument(document);
+        addEventListener("focus", focusGained, true);
+        addEventListener("blur", focusLost, true);
+        document.addEventListener("focusin", () => findsCodes() && scanSoon(), true);
+        document.addEventListener("load", (e) => findsCodes() && e.target && e.target.localName === "img" && scanSoon(), true);
+        document.addEventListener("visibilitychange", () => findsCodes() && scanSoon());
+        addEventListener("pageshow", (e) => e.isTrusted && e.persisted && forgetFound());
+      }
       document.addEventListener("focusin", updateKey, true);
-      document.addEventListener("focusin", () => findsCodes() && scanSoon(), true);
       document.addEventListener(
         "focusout",
         guard((e) => {
-          setTimeout(() => document.activeElement !== e.target && updateKey(), 0);
+          if (config) setTimeout(() => document.activeElement !== e.target && updateKey(), 0);
         }),
         true,
       );
       document.addEventListener("input", noteInput, true);
-      document.addEventListener("load", (e) => findsCodes() && e.target && e.target.localName === "img" && scanSoon(), true);
-      document.addEventListener("visibilitychange", () => findsCodes() && scanSoon());
-      addEventListener("pageshow", (e) => e.isTrusted && e.persisted && forgetFound());
-      addEventListener("focus", focusGained, true);
-      addEventListener("blur", focusLost, true);
       addEventListener("scroll", () => keyField && requestAnimationFrame(() => (placeKey(), placeHint())), { passive: true, capture: true });
       addEventListener("resize", () => keyField && requestAnimationFrame(() => (placeKey(), placeHint())));
       addEventListener("pagehide", hideHint);
@@ -1175,6 +1335,9 @@
     const Detector = typeof scope.BarcodeDetector === "function" ? scope.BarcodeDetector : null;
     const detect = Detector && Detector.prototype ? Detector.prototype.detect : null;
     return {
+      Set,
+      WeakSet,
+      WeakMap,
       charCodeAt: String.prototype.charCodeAt,
       promiseThen: Promise.prototype.then,
       imul: Math.imul,
@@ -1186,7 +1349,7 @@
   const nativeMutationObserver = window.MutationObserver;
   const nativeAddListener = EventTarget.prototype.addEventListener;
   const fieldIntrinsics = fieldProviderIntrinsics(window);
-  const fieldProviders = fieldProviderKit({
+  const fieldEnvironment = {
     document,
     send,
     guard,
@@ -1201,10 +1364,14 @@
     requestAnimationFrame,
     isTop,
     intrinsics: fieldIntrinsics,
-  });
-  handlers.fieldProvider = fieldProviders.configure;
-  handlers.fieldFocusQuery = (message) => fieldProviders.focusQuery(message && message.query);
-  handlers.fieldProviderHint = fieldProviders.hint;
+  };
+  let fieldProviders;
+  const getFieldProviders = () => (fieldProviders ??= fieldProviderKit(fieldEnvironment));
+  handlers.fieldProvider = (state) => {
+    if (state || fieldProviders) getFieldProviders().configure(state);
+  };
+  handlers.fieldFocusQuery = (message) => fieldProviders?.focusQuery(message && message.query);
+  handlers.fieldProviderHint = (state) => fieldProviders?.hint(state);
   const { addEventListener: listen, removeEventListener: unlisten } = EventTarget.prototype;
   const typedByUser = new WeakSet();
   let revealedField = null;
@@ -1216,7 +1383,6 @@
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2.1"/></svg>';
   const EYE_SLASH =
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 3.8A6.6 6.6 0 0 1 8 3.5c4.1 0 6.5 4.5 6.5 4.5a11 11 0 0 1-1.7 2.2M4.3 4.9C2.5 6.1 1.5 8 1.5 8s2.4 4.5 6.5 4.5c1.2 0 2.3-.4 3.2-.9"/><path d="M6.6 6.6a2.1 2.1 0 0 0 2.8 2.8"/><path d="M2 2l12 12"/></svg>';
-  const { hasOwnToggle } = fieldProviders;
   const placeEye = () => {
     if (!eyeHost || !eyeField) return;
     const r = eyeField.getBoundingClientRect();
@@ -1240,6 +1406,7 @@
     revealedField = null;
     if (el.type === "text") el.type = "password";
     if (eyeButton) eyeButton.innerHTML = EYE;
+    syncEyeInput();
   };
   const ensureEye = () => {
     if (eyeHost && eyeHost.isConnected) return;
@@ -1282,7 +1449,7 @@
       if (!(el instanceof HTMLInputElement && isPassword(el)) && !revealedField) setEyeListeners(false);
       return;
     }
-    if (eyeField !== el && hasOwnToggle(el)) return hideEye();
+    if (eyeField !== el && getFieldProviders().hasOwnToggle(el)) return hideEye();
     setEyeListeners(true);
     ensureEye();
     eyeField = el;
@@ -1290,9 +1457,26 @@
     placeEye();
   });
   let eyeListening = false;
+  let eyeInputListening = false;
+  const setEyeInputListener = (on) => {
+    if (on === eyeInputListening) return;
+    eyeInputListening = on;
+    apply(on ? listen : unlisten, window, ["input", onEyeInput, true]);
+  };
+  const syncEyeInput = () => {
+    if (revealedField && revealedField.isConnected === false) conceal();
+    if (eyeField && eyeField.isConnected === false) hideEye();
+    const active = document.activeElement;
+    const focused = active instanceof HTMLInputElement;
+    if (!eyeField && !revealedField && !(focused && isPassword(active))) setEyeListeners(false);
+    setEyeInputListener(focused || !!eyeField || !!revealedField);
+  };
   const onEyeInput = guard((e) => {
     const el = e.target;
-    if (!(el instanceof HTMLInputElement) || !isPassword(el)) return;
+    if (!(el instanceof HTMLInputElement) || !isPassword(el)) {
+      if (!(el instanceof HTMLInputElement) || el !== document.activeElement) syncEyeInput();
+      return;
+    }
     setEyeListeners(true);
     if (!el.value) typedByUser.delete(el);
     else if (e.isTrusted) typedByUser.add(el);
@@ -1307,6 +1491,7 @@
       if (document.activeElement === e.target) return;
       if (revealedField === e.target) conceal();
       updateEye();
+      syncEyeInput();
     }, 0);
   });
   const onEyeKeyDown = (e) => revealedField && e.key === "Enter" && conceal();
@@ -1321,25 +1506,27 @@
     if (on === eyeListening) return;
     eyeListening = on;
     const method = on ? listen : unlisten;
-    apply(method, document, ["focusout", onEyeFocusOut, true]);
     apply(method, document, ["keydown", onEyeKeyDown, true]);
     apply(method, document, ["click", onEyeClick, true]);
     apply(method, window, ["scroll", onEyeScroll, { passive: true, capture: true }]);
     apply(method, window, ["resize", onEyeResize]);
   };
-  document.addEventListener("input", onEyeInput, true);
+  if (typeof HTMLInputElement === "function") syncEyeInput();
   addEventListener("submit", conceal, true);
   addEventListener("pagehide", conceal, true);
-  document.addEventListener(
+  addEventListener(
     "focusin",
+    guard(() => {
+      syncEyeInput();
+      if (eyeListening || (eyeInputListening && isPassword(document.activeElement))) updateEye();
+    }),
+    true,
+  );
+  addEventListener(
+    "focusout",
     guard((e) => {
-      const el = e.target instanceof HTMLInputElement ? e.target : document.activeElement;
-      if (el instanceof HTMLInputElement && isPassword(el)) {
-        setEyeListeners(true);
-        updateEye();
-      } else if (eyeListening) {
-        updateEye();
-      }
+      if (eyeListening) onEyeFocusOut(e);
+      if (eyeInputListening) syncEyeInput();
     }),
     true,
   );
@@ -1640,6 +1827,8 @@
     const MAX_SITE_PEEK_URL = 8192;
     const namespace = getter(Element.prototype, "namespaceURI");
     const timeStamp = getter(Event.prototype, "timeStamp");
+    const clickCountGet = window.UIEvent && Object.getOwnPropertyDescriptor(UIEvent.prototype, "detail")?.get;
+    const clickCount = (e) => (clickCountGet ? apply(clickCountGet, e, []) : 0);
     const persisted = getter(PageTransitionEvent.prototype, "persisted");
     const pageOrigin = location.origin;
     const pageHost = location.hostname;
@@ -1652,11 +1841,12 @@
     const selectionOf = Document.prototype.getSelection;
     const collapsed = getter(Selection.prototype, "isCollapsed");
     const now = () => apply(dateNow, Date, []);
+    const svgHref = (el) => apply(getAttribute, el, ["href"]) ?? apply(getAttributeNS, el, ["http://www.w3.org/1999/xlink", "href"]);
     const linkUrl = (el) => {
       const name = localName(el);
       if (name !== "a" && name !== "area") return null;
       if (namespace(el) === SVG) {
-        const raw = apply(getAttribute, el, ["href"]) ?? apply(getAttributeNS, el, ["http://www.w3.org/1999/xlink", "href"]);
+        const raw = svgHref(el);
         return raw === null ? "" : urlHref(new URLCtor(raw, baseURI(el)));
       }
       if (!apply(hasAttribute, el, ["href"])) return "";
@@ -1685,6 +1875,25 @@
       }
       return false;
     };
+    let linkFocused = false;
+    const reportLinkFocus = guard((event) => {
+      if (!event.isTrusted) return;
+      let focused = false;
+      if (event.type === "focusin") {
+        const target = apply(composedPath, event, [])[0];
+        if (target && nodeType(target) === 1 && (localName(target) === "a" || localName(target) === "area")) {
+          const hasHref = namespace(target) === SVG ? svgHref(target) !== null : apply(hasAttribute, target, ["href"]);
+          focused = hasHref && !(namespace(target) === XHTML && isContentEditable(target))
+            && !apply(test, /^(textbox|searchbox)$/i, [apply(getAttribute, target, ["role"])]);
+        }
+      }
+      if (linkFocused === focused) return;
+      linkFocused = focused;
+      send("linkFocus", focused);
+    });
+    addEventListener("focusin", reportLinkFocus, true);
+    addEventListener("focusout", reportLinkFocus, true);
+    addEventListener("pagehide", reportLinkFocus, true);
     const peekable = (hit) =>
       !!hit && !!hit.url && !apply(hasAttribute, hit.link, ["download"]) && apply(test, /^https?:/i, [hit.url]) && !inEditable(hit.path);
     const keys = (e) => ({ alt: altKey(e), shift: shiftKey(e), meta: metaKey(e), ctrl: ctrlKey(e) });
@@ -1789,17 +1998,14 @@
       }),
       true,
     );
-    addEventListener(
-      "click",
-      guard((e) => {
-        const shown = peeked;
-        if (!shown || !e.isTrusted || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return;
-        peeked = null;
-        apply(preventDefault, e, []);
-        apply(stopImmediatePropagation, e, []);
-      }),
-      true,
-    );
+    const consumePeekClick = guard((e) => {
+      const shown = peeked;
+      if (!shown || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return false;
+      peeked = null;
+      apply(preventDefault, e, []);
+      apply(stopImmediatePropagation, e, []);
+      return true;
+    });
     const defaultPrevented = getter(Event.prototype, "defaultPrevented");
     const scheduleTimeout = window.setTimeout;
     const carriesUrl = (url) => apply(test, /[?&][^=&#]*=(https?(:|%3A)(\/\/|%2F%2F))/i, [url]);
@@ -1819,9 +2025,9 @@
     const eventPhaseOf = getter(Event.prototype, "eventPhase");
     const weakHas = WeakSet.prototype.has;
     const weakAdd = WeakSet.prototype.add;
-    const noteOpening = (url, blankWindow) => {
+    const noteOpening = (url, blankWindow, mouse) => {
       openingsNoted++;
-      send("newTabLink", blankWindow ? { url, blankWindow: true } : { url });
+      send("newTabLink", blankWindow ? { url, blankWindow: true } : mouse ? { url, mouse: true } : { url });
     };
     const leftEmpty = (opened) => {
       if (!opened) return false;
@@ -1854,43 +2060,53 @@
       const cancelled = defaultPrevented(e);
       if (cancelled && !(leftEmpty(click.openedWindow) && openingsNoted === click.notedBefore)) return;
       const url = linkUrl(link);
-      if (url && apply(test, /^https?:/i, [url])) noteOpening(url, cancelled);
+      if (url && apply(test, /^https?:/i, [url])) {
+        const mouse = !cancelled && clickCount(e) > 0 && matches(/^_blank$/i, targetOf(link));
+        noteOpening(url, cancelled, mouse);
+      }
     };
-    addEventListener(
-      "click",
-      guard((e) => {
-        const site = siteClick;
-        siteClick = null;
-        if (!e.isTrusted || button(e) !== 0 || altKey(e) || shiftKey(e) || metaKey(e) || ctrlKey(e)) return;
-        const hit = linkAt(e);
-        noteAppLinkTab(e, hit);
-        if (!peekable(hit)) return;
-        const path = apply(composedPath, e, []);
-        const forSite = !!site && timeStamp(e) === site.stamp && apply(includes, path, [site.link]);
-        const link = forSite ? site.link : hit.link;
-        const click = { event: e, notedBefore: openingsNoted, openedWindow: null };
-        clickInFlight = click;
-        let decided = false;
-        const decide = guard((ev) => {
-          if (ev !== e || decided) return;
+    const noteLinkClick = guard((e) => {
+      const site = siteClick;
+      siteClick = null;
+      if (button(e) !== 0 || altKey(e) || shiftKey(e) || metaKey(e) || ctrlKey(e)) return;
+      const hit = linkAt(e);
+      noteAppLinkTab(e, hit);
+      if (!peekable(hit)) return;
+      const path = hit.path;
+      const forSite = !!site && timeStamp(e) === site.stamp && apply(includes, path, [site.link]);
+      const link = forSite ? site.link : hit.link;
+      const click = { event: e, notedBefore: openingsNoted, openedWindow: null };
+      clickInFlight = click;
+      let decided = false;
+      const decide = guard((ev) => {
+        if (ev !== e || decided) return;
+        decided = true;
+        if (clickInFlight === click) clickInFlight = null;
+        if (forSite && replacesPage(link)) return peekSiteLink(e, link);
+        noteNewTabLink(e, link, click);
+      });
+      apply(listen, window, ["click", decide]);
+      apply(scheduleTimeout, window, [
+        guard(() => {
+          apply(unlisten, window, ["click", decide]);
+          if (decided) return;
           decided = true;
           if (clickInFlight === click) clickInFlight = null;
-          if (forSite && replacesPage(link)) return peekSiteLink(e, link);
+          if (forSite && replacesPage(link)) return trace("the click never reached the window", {});
           noteNewTabLink(e, link, click);
-        });
-        apply(listen, window, ["click", decide]);
-        apply(scheduleTimeout, window, [
-          guard(() => {
-            apply(unlisten, window, ["click", decide]);
-            if (decided) return;
-            decided = true;
-            if (clickInFlight === click) clickInFlight = null;
-            if (forSite && replacesPage(link)) return trace("the click never reached the window", {});
-            noteNewTabLink(e, link, click);
-          }),
-          0,
-        ]);
-      }),
+        }),
+        0,
+      ]);
+    });
+    addEventListener(
+      "click",
+      (e) => {
+        if (!e.isTrusted) {
+          siteClick = null;
+          return;
+        }
+        if (!consumePeekClick(e)) noteLinkClick(e);
+      },
       true,
     );
     const userActivationOf = window.Navigator && Object.getOwnPropertyDescriptor(Navigator.prototype, "userActivation");
@@ -1916,7 +2132,16 @@
           if (peekable({ link, url, path: [link] })) noteOpening(url);
         });
       });
+      const isLink = (el) => {
+        try {
+          const name = localName(el);
+          return name === "a" || name === "area";
+        } catch {
+          return false;
+        }
+      };
       const click = asNative(clickDescriptor.value, (target, self, args) => {
+        if (!isLink(self)) return apply(target, self, args);
         const settle = watchScriptedLinkClick(self);
         try {
           return apply(target, self, args);
@@ -1969,7 +2194,6 @@
       Object.defineProperty(window, "open", { ...openDescriptor, value: open });
     }
     addEventListener("pageshow", guard((e) => e.isTrusted && persisted(e) && send("peekHello", {})));
-    addEventListener("pagehide", guard((e) => e.isTrusted && send("peekGone", {})));
   } catch (e) {}
 
   try {
@@ -1979,6 +2203,7 @@
       const protectedSystem = /^com\.(widevine\.alpha|microsoft\.playready|apple\.fps)/;
       const test = matchesPattern;
       const then = Promise.prototype.then;
+      const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf } = Object;
       const GRACE_MS = 5000;
       const KEYS_GRACE_MS = 2000;
       const MEDIA_ERR_DECODE = 3;
@@ -2011,7 +2236,12 @@
         return found;
       };
       const shadowMedia = () => shadowMediaIn(document, 0, []);
-      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()].some(progressed);
+      const pageMedia = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()];
+      const anyProgressed = () => pageMedia().some(progressed);
+      const NETWORK_LOADING = 2;
+      const loadingFile = (m) => m.networkState === NETWORK_LOADING && !!m.currentSrc && !m.currentSrc.startsWith("blob:");
+      const frameShown = () => innerWidth > 1 && innerHeight > 1;
+      const keysHoldItBack = (stage) => stage !== "createMediaKeys" || (frameShown() && !pageMedia().some(loadingFile));
       const after = (ms, fn) => setTimeout(guard(fn), ms);
       let pendingOffer = 0;
       let pendingOfferAddress = "";
@@ -2036,7 +2266,7 @@
         pendingOfferAddress = location.href;
         pendingOffer = after(GRACE_MS, () => {
           pendingOffer = 0;
-          if (location.href === pendingOfferAddress && !anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
+          if (location.href === pendingOfferAddress && !anyProgressed() && keysHoldItBack(refusedStage || stage)) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
         });
       };
       const watchedShadowMedia = new WeakSet();
@@ -2056,13 +2286,13 @@
       };
       const isVideo = (m) => m.localName === "video";
       const showsPlayer = guard(() => {
-        if (!(innerWidth > 1 && innerHeight > 1)) return false;
+        if (!frameShown()) return false;
         return [...document.querySelectorAll("video"), ...shadowMedia().filter(isVideo)].some(shownVideo);
       });
       const stalled = (m) => !m.paused && !m.ended && !progressed(m);
       const judgeAttempt = (m) =>
         after(GRACE_MS, () => {
-          if (refused && stalled(m)) needsProtectedPlayback(refused, refusedStage);
+          if (refused && stalled(m) && keysHoldItBack(refusedStage)) needsProtectedPlayback(refused, refusedStage);
         });
       const onAttempt = (m) => {
         if (attempted.size >= 16) attempted.delete(attempted.values().next().value);
@@ -2108,14 +2338,17 @@
           refusedAddress = location.href;
         }
         for (const m of attempted) if (stalled(m)) judgeAttempt(m);
-        if (activated || (stage === "createMediaKeys" && isTop && showsPlayer())) armOffer(keySystem, stage);
+        if (stage === "createMediaKeys" ? (isTop || activated) && showsPlayer() : activated) armOffer(keySystem, stage);
       };
       const wrapped = asNative(requestAccess, (target, self, args) => {
         const result = apply(target, self, args);
         const keySystem = args[0];
         if (!drmSent && typeof keySystem === "string" && apply(test, protectedSystem, [keySystem])) {
           const activated = !!(navigator.userActivation && navigator.userActivation.isActive);
-          const remember = guard((access) => activated && access && typeof access === "object" && grantedOnActivation.add(access));
+          const remember = guard((access) => {
+            watchKeys(access);
+            if (activated) grantedOnActivation.add(access);
+          });
           apply(then, result, [remember, () => onRefused(keySystem, activated, "access")]);
         }
         return result;
@@ -2124,10 +2357,13 @@
         ...Object.getOwnPropertyDescriptor(NavigatorType.prototype, "requestMediaKeySystemAccess"),
         value: wrapped,
       });
-      const AccessType = window.MediaKeySystemAccess;
-      const createKeys = AccessType && AccessType.prototype.createMediaKeys;
-      const keySystemOf = AccessType && Object.getOwnPropertyDescriptor(AccessType.prototype, "keySystem");
-      if (typeof createKeys === "function" && keySystemOf && typeof keySystemOf.get === "function") {
+      let watchingKeys = false;
+      const watchKeys = guard((access) => {
+        if (watchingKeys) return;
+        watchingKeys = true;
+        const accessProto = getPrototypeOf(access);
+        const createKeys = accessProto.createMediaKeys;
+        const keySystemOf = getOwnPropertyDescriptor(accessProto, "keySystem");
         const keySystemFrom = guard((access) => apply(keySystemOf.get, access, []));
         const wrappedCreate = asNative(createKeys, (target, self, args) => {
           const result = apply(target, self, args);
@@ -2141,15 +2377,15 @@
           }
           return result;
         });
-        Object.defineProperty(AccessType.prototype, "createMediaKeys", {
-          ...Object.getOwnPropertyDescriptor(AccessType.prototype, "createMediaKeys"),
+        defineProperty(accessProto, "createMediaKeys", {
+          ...getOwnPropertyDescriptor(accessProto, "createMediaKeys"),
           value: wrappedCreate,
         });
         const KeysType = window.MediaKeys;
         const SessionType = window.MediaKeySession;
         const createSession = KeysType && KeysType.prototype.createSession;
         const updateSession = SessionType && SessionType.prototype.update;
-        const keyStatusesOf = SessionType && Object.getOwnPropertyDescriptor(SessionType.prototype, "keyStatuses");
+        const keyStatusesOf = SessionType && getOwnPropertyDescriptor(SessionType.prototype, "keyStatuses");
         const StatusMap = window.MediaKeyStatusMap;
         const eachStatus = StatusMap && StatusMap.prototype.forEach;
         const listenOn = window.EventTarget && window.EventTarget.prototype.addEventListener;
@@ -2181,16 +2417,16 @@
             if (!drmSent && protectedSessions.has(self)) apply(then, result, [null, guard(() => onSessionFailed(self, "licence"))]);
             return result;
           });
-          Object.defineProperty(KeysType.prototype, "createSession", {
-            ...Object.getOwnPropertyDescriptor(KeysType.prototype, "createSession"),
+          defineProperty(KeysType.prototype, "createSession", {
+            ...getOwnPropertyDescriptor(KeysType.prototype, "createSession"),
             value: wrappedSession,
           });
-          Object.defineProperty(SessionType.prototype, "update", {
-            ...Object.getOwnPropertyDescriptor(SessionType.prototype, "update"),
+          defineProperty(SessionType.prototype, "update", {
+            ...getOwnPropertyDescriptor(SessionType.prototype, "update"),
             value: wrappedUpdate,
           });
         }
-      }
+      });
     }
   } catch (e) {}
 
@@ -2200,6 +2436,7 @@
       return (o) => apply(get, o, []);
     };
     const withCommand = getterOf(MouseEvent.prototype, "metaKey");
+    const withControl = getterOf(MouseEvent.prototype, "ctrlKey");
     const cancelable = getterOf(Event.prototype, "cancelable");
     const prevented = getterOf(Event.prototype, "defaultPrevented");
     const deltaY = getterOf(WheelEvent.prototype, "deltaY");
@@ -2208,6 +2445,8 @@
     const unlisten = EventTarget.prototype.removeEventListener;
     const blocking = { passive: false };
     let armed = false;
+    let controlHeld = false;
+    const isPinch = (e) => withControl(e) && !controlHeld;
     const disarm = () => {
       if (!armed) return;
       armed = false;
@@ -2215,6 +2454,7 @@
     };
     const onCommandWheel = guard((e) => {
       if (!withCommand(e)) return disarm();
+      if (isPinch(e)) return;
       const dy = deltaY(e);
       if (!dy) return;
       const handled = prevented(e) || !cancelable(e);
@@ -2223,6 +2463,7 @@
     });
     handlers.commandWheel = (message) => {
       if (!(message && message.armed)) return disarm();
+      controlHeld = !!message.control;
       if (armed) return;
       armed = true;
       apply(listen, window, ["wheel", onCommandWheel, blocking]);
@@ -2252,11 +2493,15 @@
   const pointerLockGetter = documentGetter("pointerLockElement");
   const fullscreenGetter = documentGetter("fullscreenElement");
   const holds = (get) => !!(get && apply(get, document, []));
+  let hadExclusive = false;
   const tellExclusive = guard((e) => {
     if (!e.isTrusted) return;
     const pointerLock = holds(pointerLockGetter);
-    send("exclusive", { held: pointerLock || holds(fullscreenGetter), pointerLock });
+    const held = pointerLock || holds(fullscreenGetter);
+    hadExclusive ||= held;
+    send("exclusive", { held, pointerLock });
   });
+  addEventListener("pagehide", guard((e) => e.isTrusted && hadExclusive && send("peekGone", {})));
   document.addEventListener("pointerlockchange", tellExclusive);
   document.addEventListener("fullscreenchange", tellExclusive);
   const documentHasFocus = Document.prototype.hasFocus;
@@ -2371,6 +2616,9 @@
   const BAND_MIN_DEVICE_HEIGHT = 11;
   const BAND_EDGE_SLOP = 1;
   const BAND_SAMPLE_GAP_MS = 100;
+  const BAND_TRANSITION_MISS_GAP_MS = 250;
+  const NON_BAND_SCROLLER_TTL_MS = 5000;
+  const OFF_BAND_RESAMPLE_GAP_MS = 1000;
   const PICTURE_ELEMENTS = new Set(["img", "video", "picture"]);
   const BAND_TRANSITION_PROPERTIES = new Set([
     "background-color",
@@ -2380,6 +2628,12 @@
     "translate",
     "top",
     "height",
+    "width",
+    "background-position",
+    "background-position-x",
+    "background-position-y",
+    "background-size",
+    "object-position",
   ]);
   const bandWidth = () => (document.documentElement && document.documentElement.clientWidth) || innerWidth;
   const isBand = (el, width) => {
@@ -2403,12 +2657,30 @@
     }
     return false;
   };
+  let nonBandScrollers = new WeakMap();
+  let bandScrollers = new WeakSet();
   let sampledBandElements = new Set();
+  const boxOf = (el) => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    return [left, top, width, height].map((n) => Math.round(n)).join(" ");
+  };
   const bandAt = (x, width, page, pinnedOnly, sampled) => {
     const layers = [];
     let translucentPinned = false;
+    let underPicture = "";
     for (const el of document.elementsFromPoint(x, BAND_PROBE_Y)) {
-      if (el === document.body || el === document.documentElement) break;
+      if (el === document.body || el === document.documentElement) {
+        for (const root of layers.length ? [] : [document.body, document.documentElement]) {
+          const rs = getComputedStyle(root);
+          const rc = parse(rs.backgroundColor);
+          if (rc && rc.a > 0) break;
+          if (rs.backgroundImage && rs.backgroundImage !== "none") {
+            underPicture = [rs.backgroundImage, rs.backgroundPosition, rs.backgroundSize, boxOf(root), innerHeight].join("|");
+            break;
+          }
+        }
+        break;
+      }
       if (!isBand(el, width)) continue;
       const cs = getComputedStyle(el);
       const opacity = +cs.opacity;
@@ -2418,7 +2690,14 @@
       const painted = !!c && c.a > 0;
       const picture = !painted && (replaced || (!!cs.backgroundImage && cs.backgroundImage !== "none"));
       if (!painted && !picture) continue;
-      if (picture) break;
+      if (picture) {
+        if (!layers.length) {
+          const source = (replaced && (el.currentSrc || el.src)) || (cs.backgroundImage !== "none" && cs.backgroundImage) || el.localName;
+          underPicture = [source, cs.backgroundPosition, cs.backgroundSize, cs.objectPosition, cs.objectFit, boxOf(el), String(cs.backgroundAttachment).includes("fixed") ? `${innerWidth} ${innerHeight}` : ""].join("|");
+        }
+        sampled.add(el);
+        break;
+      }
       const a = c.a * (opacity >= 0 && opacity < 1 ? opacity : 1);
       const pinned = !layers.length && (pinnedOnly || a < 1) && isPinned(el);
       if (pinnedOnly && !layers.length && !pinned) break;
@@ -2429,7 +2708,7 @@
     }
     let color = page;
     for (let i = layers.length - 1; i >= 0; i--) color = blend(layers[i], color);
-    return { color, translucentPinned };
+    return { color, translucentPinned, picture: underPicture };
   };
   const bandColor = () => {
     const width = bandWidth();
@@ -2441,9 +2720,11 @@
     let winner = null;
     let most = 0;
     let translucentPinned = false;
+    const pictures = [];
     for (const x of xs) {
       const sample = bandAt(x, width, page, scrolled, sampled);
       if (sample.translucentPinned) translucentPinned = true;
+      if (sample.picture) pictures.push(sample.picture);
       const key = hex(sample.color);
       const count = (votes.get(key) || 0) + 1;
       votes.set(key, count);
@@ -2453,22 +2734,29 @@
       }
     }
     sampledBandElements = sampled;
+    for (const el of sampled) {
+      for (let p = el; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+        nonBandScrollers.delete(p);
+      }
+    }
     const root = hex(page);
-    return { color: (votes.get(root) || 0) >= most ? root : winner, root, translucentPinned };
+    const color = (votes.get(root) || 0) >= most ? root : winner;
+    const picture = !scrolled && color === root && pictures.length * 2 > xs.length ? [...new Set(pictures)].join(" ") : "";
+    return { color, root, translucentPinned, picture };
   };
   let lastTheme;
   let hasTranslucentPinned = false;
   let scrolledPastTop = false;
-  const reportTheme = guard(() => {
+  const reportTheme = guard((refreshPicture = false) => {
     if (!document.documentElement || !document.body) return;
     scrolledPastTop = window.scrollY > 0;
-    const { color, root, translucentPinned } = bandColor();
+    const { color, root, translucentPinned, picture } = bandColor();
     hasTranslucentPinned = translucentPinned;
     const source = color === root ? "background" : "header";
-    const key = color + source;
-    if (key === lastTheme) return;
+    const key = color + source + picture;
+    if (key === lastTheme && !(picture && refreshPicture)) return;
     lastTheme = key;
-    send("theme", { color, source });
+    send("theme", picture ? { color, source, picture: true } : { color, source });
   });
   let themeQueued = false;
   let pageThemeQueued = false;
@@ -2499,31 +2787,171 @@
   const themeChanged = (records) => {
     if (themeTouched(records)) queuePageTheme();
   };
+  const STYLE_THEME_GAP_MS = 250;
+  let styleThemeQueued = false;
+  const queueStyleTheme = () => {
+    if (styleThemeQueued) return;
+    styleThemeQueued = true;
+    after(
+      () =>
+        whenIdle(() => {
+          styleThemeQueued = false;
+          queueTheme();
+        }),
+      STYLE_THEME_GAP_MS,
+    );
+  };
+  const holdsStyles = (node) => !!node && (node.localName === "style" || node.localName === "link");
+  const themeMeta = (node, oldName) =>
+    node.localName === "meta" && (/^theme-color$/i.test(node.getAttribute("name")) || /^theme-color$/i.test(oldName));
+  let styleObserver = null;
+  const styleLoaded = (e) => e.isTrusted && queueStyleTheme();
+  const watchLoad = (node) => apply(nativeAddListener, node, ["load", styleLoaded]);
+  const watchStyles = (node) => {
+    for (const part of node.localName === "head" ? node.querySelectorAll("style, link") : [node]) watchLoad(part);
+    styleObserver.observe(node, { childList: true, characterData: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["media", "href", "rel", "disabled", "name", "content"] });
+  };
+  const watchParent = (parent) => {
+    styleObserver.observe(parent, { childList: true });
+    for (const node of parent.children) if (holdsStyles(node)) watchStyles(node);
+  };
+  let pageObserver = null;
+  const watchPage = (el) => pageObserver.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
+  const pagePart = (r, node) => r.target === document.documentElement && (node.localName === "head" || node.localName === "body");
+  const stylesChanged = guard((records) => {
+    let touched = false;
+    for (const r of records) {
+      const inPage = r.target === document.documentElement || r.target === document.body;
+      if (r.type === "attributes" && themeMeta(r.target, r.attributeName === "name" && r.oldValue)) queuePageTheme();
+      if (holdsStyles(r.target) || (r.type === "characterData" && holdsStyles(r.target.parentNode))) touched = true;
+      for (const node of r.addedNodes || []) {
+        if (themeMeta(node)) queuePageTheme();
+        if (!holdsStyles(node) && !pagePart(r, node)) continue;
+        touched = true;
+        if (node.localName === "body") {
+          watchPage(node);
+          watchParent(node);
+        } else if (inPage) watchStyles(node);
+        else watchLoad(node);
+      }
+      for (const node of r.removedNodes || []) {
+        if (themeMeta(node)) queuePageTheme();
+        if (holdsStyles(node) || pagePart(r, node)) touched = true;
+      }
+    }
+    if (touched) queueStyleTheme();
+  });
+  const startStyleTheme = () => {
+    addEventListener("focus", (e) => e.isTrusted && queueStyleTheme());
+    document.addEventListener("visibilitychange", (e) => e.isTrusted && !document.hidden && queueStyleTheme());
+    styleObserver = new NativeMutationObserver(stylesChanged);
+    if (document.head) watchStyles(document.head);
+    for (const parent of [document.documentElement, document.body]) if (parent) watchParent(parent);
+  };
   const startTheme = () => {
     reportTheme();
-    const observer = new NativeMutationObserver(themeChanged);
-    for (const el of [document.documentElement, document.body])
-      if (el) observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
+    pageObserver = new NativeMutationObserver(themeChanged);
+    guard(startStyleTheme)();
+    for (const el of [document.documentElement, document.body]) if (el) watchPage(el);
     for (const ms of [300, 1000, 3000]) after(() => whenIdle(scheduleTheme), ms);
   };
-  onReady(startTheme);
+  const THEME_FIRST_PAINT_WAIT_MS = 100;
+  const startThemeAfterFirstPaint = () => {
+    if (document.hidden) return startTheme();
+    let started = false;
+    const startOnce = () => {
+      if (started) return;
+      started = true;
+      startTheme();
+    };
+    nextFrame(() => after(startOnce, 0));
+    after(startOnce, THEME_FIRST_PAINT_WAIT_MS);
+  };
+  onReady(startThemeAfterFirstPaint);
+  const resetScrollBandCaches = () => {
+    nonBandScrollers = new WeakMap();
+    bandScrollers = new WeakSet();
+  };
   const resendTheme = () => {
+    resetScrollBandCaches();
     lastTheme = undefined;
     reportTheme();
   };
   addEventListener("pageshow", (e) => e.persisted && resendTheme());
   document.addEventListener("prerenderingchange", resendTheme);
   addEventListener("load", scheduleTheme);
+  const startedVideos = new WeakSet();
+  const inTopBand = (target) => sampledBandElements.has(target) && window.scrollY === 0;
+  const PICTURE_REFRESH_GAP_MS = 250;
+  let nextPictureRefresh = 0;
+  let pictureRefreshQueued = false;
+  const refreshPictureAfterPaint = () => {
+    if (pictureRefreshQueued) return;
+    pictureRefreshQueued = true;
+    const run = () => nextFrame(() => nextFrame(() => {
+      pictureRefreshQueued = false;
+      nextPictureRefresh = bandNow() + PICTURE_REFRESH_GAP_MS;
+      reportTheme(true);
+    }));
+    const wait = nextPictureRefresh - bandNow();
+    if (wait > 0) after(run, Math.ceil(wait));
+    else run();
+  };
+  const pictureReady = guard((event) => {
+    const target = event.target;
+    if (!event.isTrusted) return;
+    if (event.type === "loadeddata") startedVideos.delete(target);
+    if (!inTopBand(target)) return;
+    if (event.type === "load") {
+      if (target.localName === "img") refreshPictureAfterPaint();
+      return;
+    }
+    if (target.localName !== "video" || startedVideos.has(target)) return;
+    refreshPictureAfterPaint();
+    if (event.type !== "playing") return;
+    startedVideos.add(target);
+    target.requestVideoFrameCallback?.(() => {
+      if (inTopBand(target)) refreshPictureAfterPaint();
+    });
+  });
+  for (const type of ["load", "loadeddata", "playing"]) document.addEventListener(type, pictureReady, true);
   const bandClockNow = clock && clock.now;
   const bandNow = () => (bandClockNow ? apply(bandClockNow, clock, []) : 0);
   let bandSampleQueued = false;
   let bandSampleDelay = 0;
   let lastBandSample = -Infinity;
   let scrollSettle = 0;
+  let bandScrollPending = false;
+  let pageScrollPending = false;
+  let pendingUnclassifiedScrollers = new Map();
+  let offBandSampleDelay = 0;
+  const isPriorityTransitionTarget = (el) => {
+    if (!el || el === document.documentElement || el === document.body) return true;
+    for (const sampled of sampledBandElements) {
+      if (sampled === el || (typeof el.contains === "function" && el.contains(sampled))) return true;
+    }
+    return false;
+  };
+  const elementTouchesBand = (el, width) => {
+    const box = el.getBoundingClientRect();
+    if (box.width === 0 && box.height === 0) return null;
+    if (box.top > BAND_PROBE_Y || box.bottom < 0) return false;
+    const xs = [0, width / 4, width / 2, (3 * width) / 4];
+    for (const x of xs) {
+      if (box.left <= x + BAND_EDGE_SLOP && box.right >= x - BAND_EDGE_SLOP) return true;
+    }
+    return false;
+  };
   const sampleBand = () => {
     bandSampleQueued = false;
     bandSampleDelay = 0;
+    bandScrollPending = false;
+    pageScrollPending = false;
+    pendingUnclassifiedScrollers = new Map();
     apply(clearTimer, window, [scrollSettle]);
+    scrollSettle = 0;
+    apply(clearTimer, window, [offBandSampleDelay]);
+    offBandSampleDelay = 0;
     lastBandSample = bandNow();
     reportTheme();
   };
@@ -2543,23 +2971,106 @@
     if (wait > 0) bandSampleDelay = after(run, wait);
     else run();
   };
+  const queueOffBandSample = () => {
+    if (offBandSampleDelay || bandSampleQueued) return;
+    const wait = Math.max(150, lastBandSample + OFF_BAND_RESAMPLE_GAP_MS - bandNow());
+    offBandSampleDelay = after(() => {
+      offBandSampleDelay = 0;
+      queueBandSample(false);
+    }, wait);
+  };
+  const settleScrollBand = guard(() => {
+    scrollSettle = 0;
+    const hadPageScroll = pageScrollPending;
+    const hadKnownBandScroll = bandScrollPending;
+    let needsSample = hadKnownBandScroll || hadPageScroll;
+    bandScrollPending = false;
+    pageScrollPending = false;
+    const unclassified = pendingUnclassifiedScrollers;
+    pendingUnclassifiedScrollers = new Map();
+    let newestClassifiedBandAt = -Infinity;
+    if (unclassified.size > 0) {
+      const width = document.documentElement ? bandWidth() : 0;
+      const now = bandNow();
+      for (const [target, scrolledAt] of unclassified) {
+        if (!target || typeof target !== "object") {
+          needsSample = true;
+          continue;
+        }
+        if (target === document.body || bandScrollers.has(target) || isPriorityTransitionTarget(target)) {
+          if (scrolledAt > newestClassifiedBandAt) newestClassifiedBandAt = scrolledAt;
+          needsSample = true;
+          continue;
+        }
+        if (typeof target.getBoundingClientRect === "function" && document.documentElement) {
+          const touches = elementTouchesBand(target, width);
+          if (touches === true) {
+            bandScrollers.add(target);
+            if (scrolledAt > newestClassifiedBandAt) newestClassifiedBandAt = scrolledAt;
+            needsSample = true;
+          } else {
+            if (touches === false) nonBandScrollers.set(target, now);
+            queueOffBandSample();
+          }
+        } else {
+          bandScrollers.add(target);
+          if (scrolledAt > newestClassifiedBandAt) newestClassifiedBandAt = scrolledAt;
+          needsSample = true;
+        }
+      }
+    }
+    if (!needsSample) return;
+    if (!hadPageScroll && !hadKnownBandScroll && newestClassifiedBandAt > -Infinity) {
+      const since = bandNow() - newestClassifiedBandAt;
+      if (since >= 0 && since < 150) {
+        bandScrollPending = true;
+        scrollSettle = after(settleScrollBand, Math.max(1, 150 - since));
+        return;
+      }
+    }
+    queueBandSample(false);
+  });
   const scrollTheme = (e) => {
-    apply(clearTimer, window, [scrollSettle]);
-    scrollSettle = after(() => queueBandSample(false), 150);
     const target = e && e.target;
     const pageScrolled = target === document || target === document.documentElement || target === document.scrollingElement;
-    if (!pageScrolled) return;
+    if (!pageScrolled) {
+      const now = bandNow();
+      const isObj = typeof target === "object" && target !== null;
+      if (isObj && now - nonBandScrollers.get(target) < NON_BAND_SCROLLER_TTL_MS) {
+        queueOffBandSample();
+        return;
+      }
+      if (isObj && (target === document.body || bandScrollers.has(target))) {
+        bandScrollPending = true;
+        apply(clearTimer, window, [scrollSettle]);
+        scrollSettle = after(settleScrollBand, 150);
+        return;
+      }
+      if (isObj) {
+        pendingUnclassifiedScrollers.set(target, now);
+      } else {
+        bandScrollPending = true;
+      }
+      if (!scrollSettle) scrollSettle = after(settleScrollBand, 150);
+      return;
+    }
+    pageScrollPending = true;
+    apply(clearTimer, window, [scrollSettle]);
+    scrollSettle = after(settleScrollBand, 150);
     const past = window.scrollY > 0;
     if (past !== scrolledPastTop) queueBandSample(false);
     else if (hasTranslucentPinned) queueBandSample(true);
   };
   let transitionTargets = new Set();
   let transitionSampleQueued = false;
+  let transitionSampleDelay = 0;
+  let transitionPriority = false;
+  let lastTransitionCheck = -Infinity;
+  let lastTransitionHit = true;
   const transitionTouchesBand = (el, width) => {
-    if (!el || el === document.documentElement || el === document.body) return true;
-    for (const sampled of sampledBandElements) {
-      if (sampled === el || (typeof el.contains === "function" && el.contains(sampled))) return true;
-    }
+    if (!el) return false;
+    if (isPriorityTransitionTarget(el)) return true;
+    if (el.isConnected === false) return false;
     if (typeof el.getBoundingClientRect !== "function") return false;
     const box = el.getBoundingClientRect();
     const wideEnough = box.width >= width / 3 && (box.left <= BAND_EDGE_SLOP || box.right >= width - BAND_EDGE_SLOP);
@@ -2567,33 +3078,61 @@
   };
   const flushTransitionSample = guard(() => {
     transitionSampleQueued = false;
+    transitionSampleDelay = 0;
+    transitionPriority = false;
+    const now = bandNow();
+    lastTransitionCheck = now;
     const targets = transitionTargets;
     transitionTargets = new Set();
     if (!document.documentElement || !document.body) return;
     const width = bandWidth();
     for (const target of targets) {
       if (transitionTouchesBand(target, width)) {
-        lastBandSample = bandNow();
+        lastTransitionHit = true;
+        lastBandSample = now;
         reportTheme();
         return;
       }
     }
+    lastTransitionHit = false;
   });
+  const scheduleTransitionCheck = (priority) => {
+    const gap = priority || lastTransitionHit ? BAND_SAMPLE_GAP_MS : BAND_TRANSITION_MISS_GAP_MS;
+    const anchor = Math.max(lastBandSample, lastTransitionCheck);
+    const wait = Math.max(0, anchor + gap - bandNow());
+    const run = () => {
+      transitionSampleDelay = 0;
+      nextFrame(() => after(flushTransitionSample, 0));
+    };
+    if (wait > 0) transitionSampleDelay = after(run, wait);
+    else run();
+  };
   const transitionTheme = (e) => {
     if (!e || !BAND_TRANSITION_PROPERTIES.has(e.propertyName)) return;
     const target = e.target;
     if (!target || target === window) return;
+    const priority = isPriorityTransitionTarget(target);
+    if (!priority && target.isConnected === false) return;
     transitionTargets.add(target);
-    if (transitionSampleQueued) return;
+    if (transitionSampleQueued) {
+      if (priority && !transitionPriority && transitionSampleDelay) {
+        transitionPriority = true;
+        apply(clearTimer, window, [transitionSampleDelay]);
+        transitionSampleDelay = 0;
+        scheduleTransitionCheck(true);
+      }
+      return;
+    }
     transitionSampleQueued = true;
-    const wait = Math.max(0, lastBandSample + BAND_SAMPLE_GAP_MS - bandNow());
-    const run = () => nextFrame(() => after(flushTransitionSample, 0));
-    if (wait > 0) after(run, wait);
-    else run();
+    transitionPriority = priority;
+    scheduleTransitionCheck(priority);
   };
   addEventListener("scroll", scrollTheme, { passive: true, capture: true });
   addEventListener("transitionend", transitionTheme, { passive: true, capture: true });
-  addEventListener("resize", scheduleTheme);
+  addEventListener("resize", () => {
+    resetScrollBandCaches();
+    scheduleTheme();
+  });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", scheduleTheme);
 
   if (window.visualViewport) {
@@ -2780,11 +3319,24 @@
   let scroller = null;
   let scrollTarget = null;
   let inputAt = -1e9;
+  const SMALL_SCROLLER_TTL_MS = 5000;
+  const WHEEL_GESTURE_GAP_MS = 300;
+  let smallScrollers = new WeakMap();
+  let lastWheelAt = -1e9;
+  const noteWheel = (e) => {
+    if (!e.isTrusted) return;
+    const now = performance.now();
+    if (now - lastWheelAt > WHEEL_GESTURE_GAP_MS) smallScrollers = new WeakMap();
+    lastWheelAt = now;
+    direction.wheeled(e.deltaX, e.deltaY, e.ctrlKey);
+    noteInput();
+  };
   const noteInput = () => {
     inputAt = performance.now();
     if (!scroller && document.scrollingElement) direction.rebase((scroller = document.scrollingElement).scrollTop);
   };
   const noteUndirectedInput = () => {
+    smallScrollers = new WeakMap();
     direction.undirected();
     noteInput();
   };
@@ -2794,7 +3346,11 @@
     scrollTarget = null;
     const doc = document.scrollingElement || document.documentElement;
     const el = target === document || target === doc ? doc : target;
-    if (!el || !doc || (el !== doc && (el.clientHeight < innerHeight * 0.5 || el.clientWidth < innerWidth * 0.5))) return;
+    if (!el || !doc) return;
+    if (el !== doc && (el.clientHeight < innerHeight * 0.5 || el.clientWidth < innerWidth * 0.5)) {
+      if (el.clientHeight > 0 && el.clientWidth > 0) smallScrollers.set(el, performance.now());
+      return;
+    }
     if (el !== scroller) direction.rebase((scroller = el).scrollTop);
     const now = performance.now();
     const style = getComputedStyle(el === doc ? document.documentElement : el);
@@ -2803,7 +3359,7 @@
   });
   const quiet = { passive: true, capture: true };
   const directionListeners = [
-    ["wheel", (e) => (direction.wheeled(e.deltaX, e.deltaY, e.ctrlKey), noteInput()), quiet],
+    ["wheel", noteWheel, quiet],
     ["keydown", noteTrustedUndirectedInput, quiet],
     ["mousedown", noteTrustedUndirectedInput, quiet],
     ["touchstart", noteTrustedUndirectedInput, quiet],
@@ -2811,26 +3367,135 @@
     [
       "scroll",
       (e) => {
+        const target = e.target;
+        const isObj = typeof target === "object" && target !== null;
+        if (isObj && performance.now() - smallScrollers.get(target) < SMALL_SCROLLER_TTL_MS) return;
+        const doc = document.scrollingElement || document.documentElement;
+        if (scrollTarget === document || scrollTarget === doc) {
+          if (target !== document && target !== doc) return;
+        }
         if (!scrollTarget) requestAnimationFrame(measureScroll);
-        scrollTarget = e.target;
+        scrollTarget = target;
       },
       quiet,
     ],
-    ["resize", () => direction.resized(innerHeight, performance.now()), false],
+    [
+      "resize",
+      () => {
+        smallScrollers = new WeakMap();
+        direction.resized(innerHeight, performance.now());
+      },
+      false,
+    ],
   ];
   let directionListening = false;
+  let startTold = false;
+  let backFromCache = false;
+  const scrolledDown = () => {
+    const down = (el) => el.scrollTop > 2 && el.clientHeight >= innerHeight * 0.5 && el.clientWidth >= innerWidth * 0.5;
+    const doc = document.scrollingElement || document.documentElement;
+    if (doc?.scrollTop > 2 || (scroller && down(scroller))) return true;
+    let el = document.elementFromPoint?.(innerWidth / 2, innerHeight / 2);
+    while (el && !down(el)) el = el.parentElement;
+    return !!el;
+  };
+  const tellTop = (onlyAtTop) => {
+    if (directionListening && !(onlyAtTop && scrolledDown())) send("scroll", { state: "top" });
+  };
+  const tellStart = () => {
+    if (startTold || !directionListening) return;
+    const opened = performance.getEntriesByType?.("navigation")[0]?.type;
+    if (!opened) return;
+    startTold = true;
+    const keepsPlace = backFromCache || opened === "reload" || opened === "back_forward";
+    if (!keepsPlace || document.readyState === "complete") tellTop(keepsPlace);
+    else addEventListener("load", (e) => e.isTrusted && requestAnimationFrame(() => tellTop(true)));
+  };
   handlers.scrollDirection = (on) => {
     if (!on === !directionListening) return;
     directionListening = !!on;
     direction = scrollDirection();
     scroller = null;
     scrollTarget = null;
+    smallScrollers = new WeakMap();
     for (const [type, listener, options] of directionListeners)
       on ? addEventListener(type, listener, options) : removeEventListener(type, listener, options);
+    tellStart();
   };
   const askScrollDirection = () => send("scrollDirectionAsk", {});
-  addEventListener("pageshow", (e) => e.isTrusted && e.persisted && askScrollDirection());
+  addEventListener("pageshow", (e) => {
+    if (!e.isTrusted || !e.persisted) return;
+    askScrollDirection();
+    startTold = false;
+    backFromCache = true;
+    tellStart();
+  });
   document.addEventListener("prerenderingchange", (e) => e.isTrusted && askScrollDirection());
+
+  if (web && isTop && typeof ToggleEvent === "function" && typeof CSSStyleDeclaration === "function") {
+    const toggleNewState = Object.getOwnPropertyDescriptor(ToggleEvent.prototype, "newState")?.get;
+    const toggleTarget = Object.getOwnPropertyDescriptor(Event.prototype, "target")?.get;
+    const popoverNodeType = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")?.get;
+    const popoverLocalName = Object.getOwnPropertyDescriptor(Element.prototype, "localName")?.get;
+    const popoverNamespace = Object.getOwnPropertyDescriptor(Element.prototype, "namespaceURI")?.get;
+    const popoverAttr = Element.prototype.getAttribute;
+    const popoverShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot")?.get;
+    const popoverFirstChild = Object.getOwnPropertyDescriptor(Node.prototype, "firstChild")?.get;
+    const popoverNextSibling = Object.getOwnPropertyDescriptor(Node.prototype, "nextSibling")?.get;
+    const popoverStyle = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "style")?.get;
+    const setPopoverStyle = CSSStyleDeclaration.prototype.setProperty;
+    const icloudCompletionFrame =
+      /^chrome-extension:\/\/(?:pejdijmoenmkgeppbflobdenhhabjlaj|mfbcdcnpokpoajjciilocoachedjkima)\/completion_list\.html(?:[?#]|$)/;
+    const manualPopover = /^manual$/i;
+    const xhtmlNamespace = "http://www.w3.org/1999/xhtml";
+    if (
+      toggleNewState &&
+      toggleTarget &&
+      popoverNodeType &&
+      popoverLocalName &&
+      popoverNamespace &&
+      popoverAttr &&
+      popoverShadowRoot &&
+      popoverFirstChild &&
+      popoverNextSibling &&
+      popoverStyle &&
+      setPopoverStyle
+    ) {
+      addEventListener(
+        "beforetoggle",
+        guard((e) => {
+          if (e.isTrusted !== true || apply(toggleNewState, e, []) !== "open") return;
+          const target = apply(toggleTarget, e, []);
+          if (!target || apply(popoverNodeType, target, []) !== 1) return;
+          if (apply(popoverLocalName, target, []) !== "div" || apply(popoverNamespace, target, []) !== xhtmlNamespace) return;
+          const popover = apply(popoverAttr, target, ["popover"]);
+          if (typeof popover !== "string" || !apply(matchesPattern, manualPopover, [popover])) return;
+          const shadow = apply(popoverShadowRoot, target, []);
+          if (!shadow) return;
+          let isICloudList = false;
+          for (
+            let child = apply(popoverFirstChild, shadow, []), seen = 0;
+            child && seen < 8;
+            child = apply(popoverNextSibling, child, []), seen++
+          ) {
+            if (apply(popoverNodeType, child, []) !== 1) continue;
+            if (apply(popoverLocalName, child, []) !== "iframe" || apply(popoverNamespace, child, []) !== xhtmlNamespace) continue;
+            const src = apply(popoverAttr, child, ["src"]);
+            if (typeof src === "string" && apply(matchesPattern, icloudCompletionFrame, [src])) {
+              isICloudList = true;
+              break;
+            }
+          }
+          if (!isICloudList) return;
+          const style = apply(popoverStyle, target, []);
+          if (!style) return;
+          apply(setPopoverStyle, style, ["transition", "none", "important"]);
+          apply(setPopoverStyle, style, ["animation", "none", "important"]);
+        }),
+        { capture: true, passive: true },
+      );
+    }
+  }
 
   return receive;
 })

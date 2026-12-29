@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -9,19 +9,32 @@ use ardia_ui::chrome_slots::SlotId;
 use ardia_ui::plugins::disclosure::{AccessDisclosure, AccessToggle, ToggleState};
 use serde_json::json;
 
+use crate::quit_stops::{Ends, Stops};
+
 use super::super::discovery;
 use super::super::grants;
 use super::super::host::{self, PluginCtx, ThemeInfo};
-use super::super::manifest::{MANIFEST_FILE, valid_id};
+use super::super::manifest::valid_id;
 use super::super::pillars::Pillars;
 use super::super::ui::{DockMount, ShortcutBind, SlotMount, UiOp, ViewMount};
 use super::{
     Manager, PushedPalette, Running, SHUTDOWN_BUDGET, STALE_REVIEW, STOP_TIMEOUT, WorkGuard,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Closed {
+    pub plugins: usize,
+    pub ended: bool,
+}
+
+struct UnderWay {
+    updates: Option<Ends>,
+    scans: Option<Ends>,
+}
+
 impl Manager {
     pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {
-        self.grant(id, toggle, on, None)
+        self.grant(id, toggle, on, None).0
     }
 
     pub(super) fn grant(
@@ -30,31 +43,32 @@ impl Manager {
         toggle: AccessToggle,
         on: bool,
         reviewed: Option<&str>,
-    ) -> Result<bool, String> {
-        let mut book = self.book.lock();
-        let manifest = self.manifest(id);
-        if on && let Some(reviewed) = reviewed {
-            let matches = |manifest: &super::super::manifest::ManifestV3| {
-                manifest.capability_hash() == reviewed
-            };
-            let on_disk = self
-                .folder(id)
-                .and_then(|dir| discovery::load(&dir, id))
-                .and_then(Result::ok);
-            if !manifest.as_ref().is_some_and(matches) || !on_disk.as_ref().is_some_and(matches) {
-                return Err(super::STALE_REVIEW.to_owned());
+    ) -> (Result<bool, String>, u64) {
+        let (changed, landed) = self.write_book_at(|book| {
+            let manifest = self.manifest(id);
+            if on && let Some(reviewed) = reviewed {
+                let matches = |manifest: &super::super::manifest::ManifestV3| {
+                    manifest.capability_hash() == reviewed
+                };
+                let on_disk = self
+                    .folder(id)
+                    .and_then(|dir| discovery::load(&dir, id))
+                    .and_then(Result::ok);
+                if !manifest.as_ref().is_some_and(matches) || !on_disk.as_ref().is_some_and(matches)
+                {
+                    return Err(super::STALE_REVIEW.to_owned());
+                }
             }
-        }
-        let changed = match manifest {
-            Some(manifest) => book.set(&manifest, toggle, on),
-            None if toggle == AccessToggle::Enabled && !on => book.turn_off(id),
-            None => Ok(false),
-        };
-        drop(book);
+            match manifest {
+                Some(manifest) => book.set(&manifest, toggle, on),
+                None if toggle == AccessToggle::Enabled && !on => book.turn_off(id),
+                None => Ok(false),
+            }
+        });
         if changed == Ok(true) {
             telemetry::note(Event::GrantChanged);
         }
-        changed
+        (changed, landed)
     }
 
     pub(super) fn watched_paths(&self) -> Vec<String> {
@@ -97,6 +111,7 @@ impl Manager {
                 {
                     telemetry.run(|| {
                         manager.rediscover();
+                        manager.recheck_officials();
                         manager.env.changed();
                         let current = manager.folder_watch.lock().clone();
                         if let Some(watcher) = current {
@@ -122,7 +137,9 @@ impl Manager {
     }
 
     pub fn rediscover(self: &Arc<Self>) {
-        let _serial = self.lifecycle.lock();
+        let Some(_serial) = self.turn_unless_closing() else {
+            return;
+        };
         let broken: Vec<String> = self
             .plugins
             .lock()
@@ -147,28 +164,6 @@ impl Manager {
         self.refresh_hot();
     }
 
-    pub fn install_from(self: &Arc<Self>, source: &Path) -> Result<String, String> {
-        let text = discovery::read_manifest_text(source)
-            .ok_or_else(|| format!("{} has no readable {MANIFEST_FILE}", source.display()))?;
-        let mut manifest =
-            super::super::manifest::parse(&text).map_err(|problems| problems.join("; "))?;
-        super::super::extension_access::load(source, &mut manifest)?;
-        let target = self.roots()[0].0.join(&manifest.id);
-        let _serial = self.lifecycle.lock();
-        self.stop_locked(&manifest.id, false);
-        let staged = target.with_extension("installing");
-        let _ = std::fs::remove_dir_all(&staged);
-        super::super::staging::copy_tree(source, &staged).inspect_err(|_| {
-            let _ = std::fs::remove_dir_all(&staged);
-        })?;
-        let _ = std::fs::remove_dir_all(&target);
-        std::fs::rename(&staged, &target).map_err(|error| error.to_string())?;
-        self.discover_locked();
-        self.retire_leftovers(&manifest.id);
-        self.env.changed();
-        Ok(manifest.id)
-    }
-
     pub fn uninstall(&self, id: &str) -> Result<(), String> {
         let _serial = self.lifecycle.lock();
         self.uninstall_locked(id)
@@ -184,7 +179,7 @@ impl Manager {
         if installed.is_dir() {
             std::fs::remove_dir_all(&installed).map_err(|error| error.to_string())?;
         }
-        let forgotten = self.book.lock().forget(id);
+        let forgotten = self.write_book(|book| book.forget(id));
         self.plugins.lock().remove(id);
         self.discover_locked();
         self.env.changed();
@@ -192,30 +187,33 @@ impl Manager {
     }
 
     pub fn shutdown(&self) -> usize {
+        let (closed, _) = self.close_by(Instant::now() + SHUTDOWN_BUDGET);
+        closed.plugins
+    }
+
+    pub fn shutdown_by(&self, deadline: Instant) -> Closed {
+        let (mut closed, under_way) = self.close_by(deadline);
+        if let Some(updates) = under_way.updates {
+            closed.ended &= updates.by(deadline) && self.journal.finish_by(deadline);
+        }
+        closed.ended &= under_way.scans.is_none_or(|scans| scans.by(deadline));
+        closed
+    }
+
+    fn close_by(&self, deadline: Instant) -> (Closed, UnderWay) {
         self.stopped.store(true, Ordering::Release);
-        let deadline = Instant::now() + SHUTDOWN_BUDGET;
-        self.stop_hot_reload();
-        let _ = self.journal_watch.lock().take();
-        self.journal.flush_until(deadline);
-        super::super::crash_guard::mark_healthy(
-            &super::super::crash_guard::path(&self.config.data_dir),
-            ardia_shell::diagnostics::now_ms(),
-        );
+        let mut stops = Stops::new();
+        let scans = self.stop_hot_reload(&mut stops);
+        let watch = self.journal_watch.lock().take();
+        let updates = watch.map(|(_, updates)| updates);
+        let mut saved = self.journal.finish_by(deadline);
+        saved &= self.clear_launches_by(deadline);
         let watcher = self.folder_watch.lock().take();
-        let (stopped, waiting) = std::sync::mpsc::channel();
-        let mut stopping = 0;
         if let Some(watcher) = watcher {
-            let stopped = stopped.clone();
-            let started = crate::counted::thread_under(
-                "ardia-plugins-v3-unwatch",
-                crate::counted::token(),
-                move || {
-                    watcher.stop();
-                    drop(watcher);
-                    let _ = stopped.send(());
-                },
-            );
-            stopping += usize::from(started.is_ok());
+            let watcher = ManuallyDrop::new(watcher);
+            stops.stop_on_a_thread("ardia-plugins-v3-unwatch", move || {
+                ManuallyDrop::into_inner(watcher).stop()
+            });
         }
         let serial = self.lifecycle.try_lock_until(deadline);
         if serial.is_none() {
@@ -230,33 +228,31 @@ impl Manager {
         let count = all.len();
         for Running { ctx, runtime, .. } in all {
             let ui = Arc::clone(&self.ui);
-            let stopped = stopped.clone();
-            let started = crate::counted::thread_under(
-                "ardia-plugins-v3-stop",
-                crate::counted::token(),
-                move || {
-                    ctx.teardown.close();
-                    ui.send(UiOp::Release { owner: ctx.owner() });
-                    ctx.detach();
-                    runtime.shutdown(STOP_TIMEOUT);
-                    let _ = stopped.send(());
-                },
-            );
-            stopping += usize::from(started.is_ok());
+            stops.stop_on_a_thread("ardia-plugins-v3-stop", move || {
+                ctx.teardown.close();
+                ui.send(UiOp::Release { owner: ctx.owner() });
+                ctx.detach();
+                runtime.shutdown(STOP_TIMEOUT)
+            });
         }
-        drop(stopped);
-        for _ in 0..stopping {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if waiting.recv_timeout(left).is_err() {
-                break;
-            }
+        let stopped = stops.ended_by(deadline);
+        if !stopped {
+            log::warn!(target: "ardia_app::plugins::v3", "a plugin was still stopping when Ardia closed");
+            #[cfg(test)]
+            self.work.gave_up_waiting.store(true, Ordering::Release);
         }
+        let nothing_starts = serial.is_some();
         drop(serial);
-        self.pillar_shared.stop();
+        let copied = self.pillar_shared.stop();
+        let ended = saved && stopped && nothing_starts && copied;
         if count > 0 {
             telemetry::note_many(Event::ShutDown, count as u64);
         }
-        count
+        let closed = Closed {
+            plugins: count,
+            ended,
+        };
+        (closed, UnderWay { updates, scans })
     }
 
     pub fn route_cdp(&self, payload: &serde_json::Value) -> bool {
@@ -267,19 +263,57 @@ impl Manager {
         let Some(ctx) = host::id_of_owner(owner).and_then(|id| self.running(id)) else {
             return false;
         };
+        self.deliver(&ctx, command)
+    }
+
+    pub fn deliver(&self, ctx: &PluginCtx, command: &str) -> bool {
+        if self.commands_paused() {
+            return false;
+        }
         let payload = json!({ "command": command });
         let shortcut = ctx.emit(host::shortcuts::MODULE, host::shortcuts::FIRED, &payload);
         let chrome = ctx.emit(host::chrome::MODULE, host::chrome::COMMAND, &payload);
         shortcut || chrome
     }
 
+    pub fn declared_commands(&self) -> Vec<super::super::commands::Declared> {
+        self.plugins
+            .lock()
+            .values()
+            .filter_map(|entry| entry.running.as_ref())
+            .flat_map(|running| super::super::commands::listed(&running.ctx.manifest))
+            .collect()
+    }
+
+    pub fn resolve_declared(&self, target: &str) -> super::super::commands::Resolved {
+        super::super::commands::resolve(&self.declared_commands(), target)
+    }
+
+    pub fn run_declared(
+        &self,
+        ctx: &PluginCtx,
+        found: &super::super::commands::Declared,
+    ) -> Result<(), String> {
+        if self.deliver(ctx, &found.command) {
+            ardia_telemetry::counts::count("plugin_commands_run_from_control");
+            Ok(())
+        } else {
+            Err(format!("{} didn't take {}.", found.plugin, found.command))
+        }
+    }
+
     pub fn set_theme(&self, palette: ThemePalette, dark: bool) -> bool {
+        let glass = self.theme.read().glass;
+        self.set_theme_with_glass(palette, dark, glass)
+    }
+
+    pub fn set_theme_with_glass(&self, palette: ThemePalette, dark: bool, glass: bool) -> bool {
         let mut pushed = self.palette.write();
         self.pillar_shared.themes.set_dark(dark);
         let info = {
             let mut theme = self.theme.write();
-            let info = theme_info(&palette, dark, theme.revision + 1);
-            if theme.dark == info.dark && theme.tokens == info.tokens {
+            let info = theme_info(&palette, dark, glass, theme.revision + 1);
+            if theme.dark == info.dark && theme.glass == info.glass && theme.tokens == info.tokens {
                 return false;
             }
             *theme = info.clone();
@@ -329,9 +363,8 @@ impl Manager {
                         items: grants::access_items(manifest),
                         toggles: grants::toggles(manifest, book.get(&manifest.id)),
                         running: entry.running.is_some(),
-                        needs_review: (entry.announced && book.get(&manifest.id).is_none())
-                            || grants::needs_review(manifest, book.get(&manifest.id)),
-                        problems: entry.problems.clone(),
+                        needs_review: entry.announced && book.get(&manifest.id).is_none(),
+                        problems: entry.problems(),
                         capability_hash: manifest.capability_hash(),
                     },
                     Err(problems) => AccessDisclosure {
@@ -382,6 +415,7 @@ impl Manager {
             }
             self.ui.send(UiOp::Slot(
                 Box::new(SlotMount {
+                    key: slot.key.clone(),
                     view: view(&slot.view, &slot.export),
                     slot: slot.slot,
                     mode: slot.mode,
@@ -390,6 +424,17 @@ impl Manager {
                 }),
                 None,
             ));
+        }
+        let commands = super::super::commands::listed(manifest);
+        if !commands.is_empty() {
+            self.ui.send(UiOp::Commands {
+                owner: owner.clone(),
+                commands: commands
+                    .into_iter()
+                    .map(|declared| (declared.command, declared.title))
+                    .collect(),
+                live: live.clone(),
+            });
         }
         for shortcut in &manifest.shortcuts {
             self.ui.send(UiOp::Bind(
@@ -412,7 +457,7 @@ impl Manager {
         on: bool,
         reviewed: &str,
     ) -> bool {
-        let saved = self.grant(id, toggle, on, Some(reviewed));
+        let (saved, landed) = self.grant(id, toggle, on, Some(reviewed));
         match &saved {
             Err(problem) if problem == STALE_REVIEW => {
                 self.env.toast("Plugin access wasn't saved", STALE_REVIEW);
@@ -420,7 +465,7 @@ impl Manager {
                 self.refresh_in_background();
                 return false;
             }
-            Err(problem) => self.report(id, problem),
+            Err(problem) => self.report(id, problem, landed),
             Ok(_) => {}
         }
         let stops_a_running_one = toggle == AccessToggle::Enabled && !on && self.is_running(id);
@@ -433,24 +478,28 @@ impl Manager {
 
     pub fn turn_on_with_access(self: &Arc<Self>, id: &str, reviewed: Option<&str>) -> bool {
         let Some(manifest) = self.manifest(id) else {
+            log::warn!(target: "ardia_app::plugins::v3", "{id} didn't turn on: check plugin.json in Settings › Plugins");
             return false;
         };
         let hash = manifest.capability_hash();
-        let on_disk = self
-            .folder(id)
-            .and_then(|dir| discovery::load(&dir, id))
-            .and_then(Result::ok);
-        let current = reviewed.is_none_or(|seen| seen == hash)
-            && on_disk.is_some_and(|found| found.capability_hash() == hash);
-        if !current {
+        let folder = self.folder(id);
+        let (saved, landed) = self.write_book_at(|book| {
+            let on_disk = folder
+                .and_then(|dir| discovery::load(&dir, id))
+                .and_then(Result::ok);
+            let current = reviewed.is_none_or(|seen| seen == hash)
+                && on_disk.is_some_and(|found| found.capability_hash() == hash);
+            current.then(|| book.turn_on_with_access(&manifest))
+        });
+        let Some(saved) = saved else {
+            log::warn!(target: "ardia_app::plugins::v3", "{id} didn't turn on: {STALE_REVIEW}");
             self.env.toast("Plugin access wasn't saved", STALE_REVIEW);
             self.env.changed();
             self.refresh_in_background();
             return false;
-        }
-        let saved = self.book.lock().turn_on_with_access(&manifest);
+        };
         match &saved {
-            Err(problem) => self.report(id, problem),
+            Err(problem) => self.report(id, problem, landed),
             Ok(true) => telemetry::note(Event::GrantChanged),
             Ok(false) => {}
         }
@@ -492,12 +541,16 @@ impl Manager {
         }
     }
 
-    pub(super) fn report(&self, id: &str, problem: &str) {
-        if let Some(entry) = self.plugins.lock().get_mut(id)
-            && !entry.problems.iter().any(|known| known == problem)
+    pub(in super::super) fn report(&self, id: &str, problem: &str, failed_at: u64) {
+        log::warn!(target: "ardia_app::plugins::v3", "{id}: couldn't save access: {problem}");
+        let book = self.book.lock();
+        if book.landed() == failed_at
+            && let Some(entry) = self.plugins.lock().get_mut(id)
+            && !entry.unsaved.iter().any(|known| known == problem)
         {
-            entry.problems.push(problem.to_owned());
+            entry.unsaved.push(problem.to_owned());
         }
+        drop(book);
         self.env.toast("Plugin access wasn't saved", problem);
         self.env.changed();
     }
@@ -548,7 +601,11 @@ fn hex(color: gpui::Hsla) -> String {
     )
 }
 
-pub fn theme_info(palette: &ThemePalette, dark: bool, revision: u64) -> ThemeInfo {
+pub(super) fn default_theme() -> ThemeInfo {
+    theme_info(&ThemePalette::default(), true, false, 0)
+}
+
+pub fn theme_info(palette: &ThemePalette, dark: bool, glass: bool, revision: u64) -> ThemeInfo {
     let mut tokens: Vec<(String, String)> = palette
         .names()
         .filter_map(|name| palette.get(name).map(|color| (name.to_owned(), hex(color))))
@@ -556,6 +613,7 @@ pub fn theme_info(palette: &ThemePalette, dark: bool, revision: u64) -> ThemeInf
     tokens.sort();
     ThemeInfo {
         dark,
+        glass,
         tokens,
         revision,
     }

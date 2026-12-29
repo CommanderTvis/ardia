@@ -64,7 +64,31 @@ slots! {
     MenusGroup = "menus.group",
     MenusPage = "menus.page",
     MenusToolbar = "menus.toolbar",
+    PageRoot = "page.root",
+    BookmarksRoot = "bookmarks.root",
+    DownloadsRoot = "downloads.root",
+    HistoryRoot = "history.root",
+    SettingsRoot = "settings.root",
+    SettingsSection = "settings.section",
+    OnboardingRoot = "onboarding.root",
+    TabSwitcherRoot = "tabSwitcher.root",
+    TabHoverCard = "tab.hoverCard",
+    BookmarksBar = "bookmarks.bar",
+    DownloadsPopover = "downloads.popover",
+    ProfileSwitcher = "profile.switcher",
+    ToastRoot = "toast.root",
+    FindBar = "find.bar",
+    PeekRoot = "peek.root",
+    MenusApp = "menus.app",
+    SidebarLayout = "sidebar.layout",
+    ComponentButton = "component.button",
 }
+
+#[path = "chrome_slot_inspection.rs"]
+pub mod inspection;
+
+#[path = "chrome_slot_layout.rs"]
+mod layout;
 
 const SLOT_COUNT: usize = SlotId::ALL.len();
 
@@ -78,26 +102,6 @@ impl SlotId {
 
     pub const fn index(self) -> usize {
         self as usize
-    }
-
-    pub const fn horizontal(self) -> bool {
-        matches!(
-            self,
-            SlotId::TabStripRoot
-                | SlotId::TabStripLeading
-                | SlotId::TabStripTrailing
-                | SlotId::ToolbarRoot
-                | SlotId::ToolbarLeading
-                | SlotId::ToolbarOmnibox
-                | SlotId::ToolbarTrailing
-                | SlotId::ToolbarExtensions
-                | SlotId::DockTop
-                | SlotId::DockBottom
-        )
-    }
-
-    pub const fn layered(self) -> bool {
-        matches!(self, SlotId::WindowRoot | SlotId::ContentOverlay)
     }
 
     pub const fn dock(edge: DockEdge) -> SlotId {
@@ -156,6 +160,7 @@ pub struct Contribution {
     pub mode: Composition,
     pub priority: i32,
     pub render: SlotRender,
+    key: Option<SharedString>,
 }
 
 impl Contribution {
@@ -171,7 +176,17 @@ impl Contribution {
             mode,
             priority: 0,
             render: Rc::new(render),
+            key: None,
         }
+    }
+
+    pub fn for_key(mut self, key: impl Into<SharedString>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    fn matches(&self, key: Option<&str>) -> bool {
+        self.key.as_deref().is_none_or(|target| Some(target) == key)
     }
 
     pub fn priority(mut self, priority: i32) -> Self {
@@ -678,7 +693,7 @@ pub fn recover(cx: &mut App) -> bool {
     let busy = cx
         .try_global::<Registry>()
         .is_some_and(|registry| SlotId::ALL.iter().any(|slot| registry.table.active(*slot)));
-    if !busy {
+    if !busy && !crate::plugins::hooks::active(cx) {
         return false;
     }
     latch(cx);
@@ -710,8 +725,9 @@ fn tell_safe_mode(on: bool, cx: &mut App) {
 }
 
 fn latch(cx: &mut App) {
+    inspection::reset(cx);
     edit(cx, SlotTable::latch);
-    crate::keybindings::plugins::cancel_pending(cx);
+    crate::keybindings::plugins::cancel_pending(None, cx);
 }
 
 fn unlatch(cx: &mut App) -> bool {
@@ -890,49 +906,9 @@ fn info(entry: &Entry, shadowed: bool, silenced: bool) -> ContributionInfo {
     }
 }
 
-pub fn contributions(slot: SlotId, cx: &App) -> Vec<ContributionInfo> {
-    let Some(registry) = cx.try_global::<Registry>() else {
-        return Vec::new();
-    };
-    let table = &registry.table;
-    let winner = table.replacer(slot).map(|entry| entry.id);
-    table.entries[slot.index()]
-        .iter()
-        .map(|entry| {
-            let silenced = !table.heard(entry.id);
-            let shadowed = entry.contribution.mode == Composition::Replace
-                && winner.is_some_and(|winner| winner != entry.id);
-            info(
-                entry,
-                shadowed || silenced || table.muted[slot.index()],
-                silenced,
-            )
-        })
-        .collect()
-}
-
-pub fn conflicts(cx: &App) -> Vec<SlotConflict> {
-    let Some(registry) = cx.try_global::<Registry>() else {
-        return Vec::new();
-    };
-    let table = &registry.table;
-    SlotId::ALL
-        .iter()
-        .filter_map(|slot| {
-            let mut replacers = table.entries[slot.index()].iter().filter(|entry| {
-                entry.contribution.mode == Composition::Replace && table.heard(entry.id)
-            });
-            let winner = replacers.next()?;
-            let shadowed: Vec<ContributionInfo> =
-                replacers.map(|entry| info(entry, true, false)).collect();
-            (!shadowed.is_empty()).then(|| SlotConflict {
-                slot: *slot,
-                winner: info(winner, false, false),
-                shadowed,
-            })
-        })
-        .collect()
-}
+#[path = "chrome_slot_conflicts.rs"]
+mod resolution;
+pub use resolution::{conflicts, contributions, inline_count};
 
 pub fn sync_thread(cx: &App) {
     let current = cx
@@ -955,11 +931,12 @@ fn with_table<R>(read: impl FnOnce(&SlotTable) -> R) -> Option<R> {
 }
 
 pub fn any() -> bool {
-    with_table(|table| {
-        table.entries.iter().any(|entries| !entries.is_empty())
-            || table.panels.iter().any(|panels| !panels.is_empty())
-    })
-    .unwrap_or(false)
+    inspection::is_open()
+        || with_table(|table| {
+            table.entries.iter().any(|entries| !entries.is_empty())
+                || table.panels.iter().any(|panels| !panels.is_empty())
+        })
+        .unwrap_or(false)
 }
 
 pub fn active(slot: SlotId) -> bool {
@@ -976,11 +953,20 @@ pub fn contributed_in(slot: SlotId, private: bool) -> bool {
 }
 
 pub fn shown_in(slot: SlotId, window: &str) -> bool {
+    visible(slot, window, |_| true)
+}
+
+pub fn shown_for(slot: SlotId, window: &str, key: Option<&str>) -> bool {
+    visible(slot, window, |entry| entry.contribution.matches(key))
+}
+
+fn visible(slot: SlotId, window: &str, matches: impl Fn(&Entry) -> bool) -> bool {
     let private = private_window(window);
     with_table(|table| {
         table.active(slot)
             && table.entries[slot.index()].iter().any(|entry| {
                 table.heard(entry.id)
+                    && matches(entry)
                     && (!private || table.allows_private(&entry.contribution.owner))
             })
     })
@@ -1050,7 +1036,9 @@ pub fn shown_dock_handles_in(
     .unwrap_or_default()
 }
 
-pub const HIGHLIGHT_OUTLINE: u32 = 0x3a86ff;
+pub fn highlight_outline() -> gpui::Hsla {
+    crate::primitives::theme_bridge::hsla(ardia_theme::tokens::DARK.form_accent)
+}
 
 pub(crate) fn outlined(id: u64, fills: bool, element: AnyElement) -> AnyElement {
     let selector = format!("slot-highlight:{id}");
@@ -1065,7 +1053,7 @@ pub(crate) fn outlined(id: u64, fills: bool, element: AnyElement) -> AnyElement 
                 .absolute()
                 .inset_0()
                 .border_2()
-                .border_color(gpui::rgb(HIGHLIGHT_OUTLINE)),
+                .border_color(highlight_outline()),
         )
         .into_any_element()
 }
@@ -1099,6 +1087,21 @@ pub fn compose_covered(
     default: impl FnOnce() -> AnyElement,
     cover: Option<Cover<'_>>,
 ) -> AnyElement {
+    inspection::track(
+        slot,
+        window,
+        key,
+        compose_inner(slot, window, key, default, cover),
+    )
+}
+
+fn compose_inner(
+    slot: SlotId,
+    window: &str,
+    key: Option<&str>,
+    default: impl FnOnce() -> AnyElement,
+    cover: Option<Cover<'_>>,
+) -> AnyElement {
     let table = THREAD_TABLE.with_borrow(|thread| {
         thread
             .as_ref()
@@ -1115,7 +1118,7 @@ pub fn compose_covered(
     let context = SlotContext { slot, window, key };
     let entries: Vec<&Entry> = table.entries[slot.index()]
         .iter()
-        .filter(|entry| table.heard(entry.id))
+        .filter(|entry| table.heard(entry.id) && entry.contribution.matches(key))
         .filter(|entry| !private || table.allows_private(&entry.contribution.owner))
         .collect();
     let lit = table.highlight;
@@ -1123,8 +1126,10 @@ pub fn compose_covered(
         Some(cover) => cover(element),
         None => element,
     };
+    let cap = crate::window::overlay_layers::slot_priority_cap(slot);
     let rendered = |entry: &Entry, fills: bool, render: &dyn Fn() -> AnyElement| {
-        let element = guarded(&entry.contribution.owner, render);
+        let guarded = guarded(&entry.contribution.owner, render);
+        let element = crate::primitives::plugin_surface::plugin_layer_cap(cap, guarded);
         if lit == Some(entry.id) {
             outlined(entry.id, fills, element)
         } else {
@@ -1135,14 +1140,23 @@ pub fn compose_covered(
         .iter()
         .copied()
         .find(|entry| entry.contribution.mode == Composition::Replace);
+    let wrap_stock = replacer.is_some()
+        || entries
+            .iter()
+            .any(|entry| entry.contribution.mode == Composition::Wrap);
+    let stock = if wrap_stock {
+        crate::primitives::plugin_surface::uncapped_chrome(default())
+    } else {
+        default()
+    };
     let mut base = match replacer {
         Some(entry) => {
-            let inner = RefCell::new(Some(default()));
+            let inner = RefCell::new(Some(stock));
             covered(rendered(entry, true, &|| {
                 (entry.contribution.render)(&context, inner.borrow_mut().take())
             }))
         }
-        None => default(),
+        None => stock,
     };
     for entry in entries
         .iter()
@@ -1184,25 +1198,7 @@ pub fn compose_covered(
             .children(after.map(render).map(layer))
             .into_any_element();
     }
-    let row = div().flex().when_horizontal(slot.horizontal());
-    row.children(before.map(render))
-        .child(base)
-        .children(after.map(render))
-        .into_any_element()
-}
-
-trait Axis {
-    fn when_horizontal(self, horizontal: bool) -> Self;
-}
-
-impl Axis for gpui::Div {
-    fn when_horizontal(self, horizontal: bool) -> Self {
-        if horizontal {
-            self.flex_row().items_center()
-        } else {
-            self.flex_col()
-        }
-    }
+    layout::inline(slot, before.map(render), base, after.map(render))
 }
 
 #[derive(Default)]
@@ -1274,6 +1270,14 @@ impl Portal {
             frame.inner = inner;
         }
         self
+    }
+
+    fn holding(view: AnyView, inner: Option<AnyElement>) -> Self {
+        if inner.is_some() {
+            Portal::new(view.built_with_parent()).inner(inner)
+        } else {
+            Portal::new(view)
+        }
     }
 
     pub fn named(mut self, name: impl Into<SharedString>, element: impl IntoElement) -> Self {
@@ -1443,7 +1447,7 @@ impl Element for NativeSlot {
         cx: &mut App,
     ) -> Self::PrepaintState {
         if let Some(child) = self.child.as_mut() {
-            child.prepaint(window, cx);
+            window.without_deferred_priority_cap(|window| child.prepaint(window, cx));
         }
     }
 
@@ -1524,8 +1528,7 @@ pub fn view_contribution(
         if failed.get() {
             return inner.unwrap_or_else(|| div().into_any_element());
         }
-        Portal::new(view.clone())
-            .inner(inner)
+        Portal::holding(view.clone(), inner)
             .failing(Rc::clone(&failed))
             .into_any_element()
     })
@@ -2026,6 +2029,78 @@ mod tests {
             let _ = compose(SlotId::SidebarFooter, "w", None, || {
                 div().into_any_element()
             });
+            assert!(handle.dispose(cx));
+        });
+    }
+
+    struct WrappedSlotHost;
+
+    impl gpui::Render for WrappedSlotHost {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(compose(SlotId::ToolbarTrailing, "wrap-w", None, || {
+                    div()
+                        .size_full()
+                        .child(
+                            gpui::deferred(
+                                gpui::anchored()
+                                    .position(gpui::point(gpui::px(10.), gpui::px(10.)))
+                                    .child(div().size(gpui::px(60.)).bg(gpui::rgb(0x11aa88))),
+                            )
+                            .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY),
+                        )
+                        .into_any_element()
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn wrap_forwarding_preserves_stock_deferred_priority_above_plugin_wrapper(
+        cx: &mut TestAppContext,
+    ) {
+        let handle = cx.update(|cx| {
+            register(
+                Contribution::new(
+                    "plugin:wrap",
+                    SlotId::ToolbarTrailing,
+                    Composition::Wrap,
+                    |_, inner| {
+                        div()
+                            .size_full()
+                            .children(inner)
+                            .child(
+                                gpui::deferred(
+                                    gpui::anchored()
+                                        .position(gpui::point(gpui::px(10.), gpui::px(10.)))
+                                        .child(div().size(gpui::px(60.)).bg(gpui::rgb(0xcc2244))),
+                                )
+                                .with_priority(
+                                    crate::window::overlay_layers::DIALOG_POPOVER_PRIORITY,
+                                ),
+                            )
+                            .into_any_element()
+                    },
+                ),
+                cx,
+            )
+        });
+        let (_, vcx) = cx.add_window_view(|_, _| WrappedSlotHost);
+        vcx.run_until_parked();
+        vcx.update(|window, _| {
+            let scene = window.rendered_scene();
+            let order_of = |hex: u32| {
+                let target = gpui::Background::from(gpui::rgb(hex));
+                scene
+                    .quads
+                    .iter()
+                    .find(|q| q.background == target)
+                    .map(|q| q.order)
+                    .expect("quad painted")
+            };
+            assert!(order_of(0xcc2244) < order_of(0x11aa88));
+        });
+        cx.update(|cx| {
             assert!(handle.dispose(cx));
         });
     }

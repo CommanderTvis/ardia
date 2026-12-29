@@ -1,5 +1,18 @@
+pub mod engine_offer;
+mod quiet;
+mod request;
+mod shortcuts;
+mod shortfall;
 pub mod steps;
+mod window_events;
 
+pub use engine_offer::{OfferedEngine, offered_engine};
+pub use quiet::{QuietPart, quiet_note};
+use request::take_preferred_source;
+pub use request::{PreferredSource, drop_untaken_request, request_source};
+pub use shortfall::{CANCELLED, Shortfall, shortfall};
+
+use crate::primitives::tokens::typography::TextRole;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,8 +21,8 @@ use crate::sidebar::motion_clock;
 use ardia_state::{BrowserState, Interest, ProfileId, Topics};
 use ardia_theme::layout::lights;
 use gpui::{
-    App, Context, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, ParentElement,
-    PathPromptOptions, Render, SharedString, Styled, Window, div, prelude::*,
+    App, Context, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions, Render,
+    SharedString, Styled, Window, div, prelude::*,
 };
 
 use crate::host::UiHost;
@@ -17,37 +30,32 @@ use crate::host_data::{
     HostLink, HostTopics, ImportBrowser, ImportBrowserProfile, ImportPlan, ImportProgress,
     ImportSidebar, ImportStage, StageState,
 };
-use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
+use crate::keybindings::Dismiss;
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{
-    ButtonKind, Checkbox, MenuRow, PopUp, PushButton, popover, spinner,
+    ButtonKind, Checkbox, MenuRow, Notice, NoticeTone, PopUp, PushButton, RadioLook,
+    pop_up_metrics, popover, radio, spinner,
 };
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::pop_up_menu::{self, PopUpChoice};
+use crate::primitives::shapes::Avatar;
 use crate::primitives::theme_bridge::traffic_light_origin;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
-use ardia_theme::tokens::{TypeSize, radius, space};
+use ardia_theme::tokens::{TypeSize, popover_width, space};
 
 pub const IMPORT_SIZE: [f32; 2] = [640.0, 600.0];
 pub const BROWSER_ROW: f32 = 52.0;
 pub const AVATAR: f32 = 28.0;
 pub const LOADING_TOP: f32 = 80.0;
 pub const CHOOSE_TITLE: &str = "Import from Another Browser";
-pub const CHOOSE_SUBTITLE: &str = "Import once and stay in your flow. Your tabs, passwords, bookmarks and history come with you, and you stay signed in.";
-pub const PROFILES_TITLE: &str = "Unlock your data for import";
-pub const PROFILES_SUBTITLE: &str = "Select the profiles you want to import.";
-pub const PROFILES_NOTE: &str = "Customize which profiles to bring over to Ardia. The first goes into your selected profile; the others become new profiles.";
-
-pub fn no_browsers_note() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "No other browsers with data to import were found on this Mac."
-    } else {
-        "No other browsers with data to import were found on this computer."
-    }
-}
+pub const PROFILES_TITLE: &str = "Choose profiles to import";
+pub const INCOMPLETE_TITLE: &str = "Import incomplete";
+pub const INCOMPLETE_SUBTITLE: &str = "Some of your data didn't come over.";
+pub const PROFILES_NOTE: &str =
+    "The first goes into your selected Ardia profile; each other one becomes a new profile.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -85,10 +93,12 @@ pub struct ImportWindowView {
     pub(crate) done_ready: bool,
     pub(crate) safari_cookies: bool,
     pub(crate) unlocking: bool,
+    pub(crate) unlock_asked: Option<String>,
     pub(crate) plan_source: Option<String>,
     pub(crate) preferred: Option<PreferredSource>,
     pub(crate) first_setup: bool,
     focus: FocusHandle,
+    scroll: gpui::ScrollHandle,
     backdrop: BackdropDriver,
     _store: StoreLink,
     _host: HostLink,
@@ -102,7 +112,7 @@ impl Focusable for ImportWindowView {
 
 impl ImportWindowView {
     pub fn new(host: Arc<dyn UiHost>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = host.store().snapshot();
+        let state = crate::store_link::utility_snapshot(host.store());
         crate::scale::sync(&state, cx);
         let look = Look::new(&state, "", window.appearance());
         let store = StoreLink::new(
@@ -139,10 +149,12 @@ impl ImportWindowView {
             done_ready: false,
             safari_cookies: true,
             unlocking: false,
+            unlock_asked: None,
             plan_source: None,
             preferred: None,
-            first_setup: cx.try_global::<FirstSetupOpen>().is_some_and(|open| open.0),
+            first_setup: first_setup_open(cx),
             focus: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
             backdrop: BackdropDriver::default(),
             _store: store,
             _host: host_link,
@@ -151,9 +163,7 @@ impl ImportWindowView {
         view.take_browsers();
         cx.set_global(ImportWindowOpen(true));
         cx.on_release(|view: &mut ImportWindowView, cx| {
-            let running = matches!(view.stage, Stage::Started { .. })
-                && !view.progress.as_ref().is_some_and(|p| p.finished);
-            if running {
+            if view.running() {
                 view.host.import_command(crate::host::ImportCommand::Cancel);
             }
             view.host
@@ -161,27 +171,16 @@ impl ImportWindowView {
             cx.set_global(ImportWindowOpen(false));
         })
         .detach();
-        cx.observe_window_activation(window, |view, window, cx| {
-            if window.is_window_active()
-                && (view.waits_for_access() || view.missing_source().is_some())
-            {
-                view.host
-                    .import_command(crate::host::ImportCommand::RefreshBrowsers);
-                cx.notify();
-            }
-        })
-        .detach();
+        Self::follow_window(window, cx);
         cx.observe_global::<FirstSetupOpen>(|view, cx| {
             view.first_setup = cx.global::<FirstSetupOpen>().0;
         })
         .detach();
-        cx.observe_global_in::<PreferredSource>(window, |view, _, cx| {
-            if view.stage != Stage::Choosing {
-                return;
-            }
+        cx.observe_global_in::<PreferredSource>(window, |view, window, cx| {
             let Some(wanted) = take_preferred_source(cx) else {
                 return;
             };
+            view.handle_command("import:again", window, cx);
             view.preferred = Some(wanted);
             view.follow_request();
             cx.notify();
@@ -193,14 +192,17 @@ impl ImportWindowView {
             motion_clock::now(),
         );
         view.backdrop.apply(window, motion_clock::now());
-        view.backdrop
-            .place_lights(traffic_light_origin(lights::SETTINGS_CENTER), window);
         window.focus(&view.focus, cx);
         view
     }
 
     pub fn stage(&self) -> &Stage {
         &self.stage
+    }
+
+    fn running(&self) -> bool {
+        matches!(self.stage, Stage::Started { .. })
+            && !self.progress.as_ref().is_some_and(|p| p.finished)
     }
 
     fn waits_for_access(&self) -> bool {
@@ -326,13 +328,14 @@ impl ImportWindowView {
             cx.notify();
             return;
         }
-        let finished = self.progress.as_ref().is_some_and(|p| p.finished);
-        if finished && !self.done_pending {
+        let finished = |view: &Self| Some(view.progress.as_ref().filter(|p| p.finished)?.run);
+        let run = finished(self);
+        if run.is_some() && !self.done_pending {
             self.done_pending = true;
             cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(DONE_DELAY).await;
                 let _ = view.update(cx, |view, cx| {
-                    view.done_ready = true;
+                    view.done_ready |= finished(view) == run;
                     cx.notify();
                 });
             })
@@ -347,14 +350,25 @@ impl ImportWindowView {
             return;
         };
         let after_run = *after_run;
+        let answered = self.progress.take().and_then(|progress| {
+            let notice = progress.search_engine.filter(|n| !n.offered)?;
+            Some((progress.run, notice))
+        });
         self.progress = self
             .host
             .import_progress()
             .filter(|progress| Some(progress.run) != after_run);
+        if let Some((run, notice)) = answered
+            && let Some(progress) = self.progress.as_mut()
+            && progress.run == run
+            && progress.search_engine.as_ref().is_some_and(|n| n.offered)
+        {
+            progress.search_engine = Some(notice);
+        }
     }
 
     fn sync(&mut self, _: Topics, window: &mut Window, cx: &mut Context<Self>) {
-        self.state = self.host.store().snapshot();
+        self.state = crate::store_link::utility_snapshot(self.host.store());
         crate::scale::sync(&self.state, cx);
         if self.look.refresh(&self.state, "", window.appearance()) {
             self.backdrop.aim(
@@ -404,13 +418,21 @@ impl ImportWindowView {
             return;
         }
         self.unlocking = true;
+        self.unlock_asked = Some(browser.id.clone());
         self.stage = Stage::Unlock { error: None };
         let answer = self.host.unlock_import(browser.id.clone(), browser.name);
         cx.spawn_in(window, async move |view, cx| {
             let outcome = answer.await.unwrap_or_else(|_| Err("cancelled".into()));
             let _ = view.update(cx, |view, cx| {
                 view.unlocking = false;
-                if !matches!(view.stage, Stage::Unlock { .. }) {
+                let asked = view.unlock_asked.take();
+                cx.notify();
+                if !matches!(view.stage, Stage::Unlock { .. })
+                    || asked.is_none()
+                    || asked.as_ref() != view.chosen().map(|b| &b.id)
+                {
+                    view.host
+                        .import_command(crate::host::ImportCommand::ForgetKeys);
                     return;
                 }
                 match outcome {
@@ -421,7 +443,6 @@ impl ImportWindowView {
                     }
                     Err(error) => view.stage = Stage::Unlock { error: Some(error) },
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -438,6 +459,7 @@ impl ImportWindowView {
             after_run,
         };
         self.target_menu = false;
+        (self.done_pending, self.done_ready) = (false, false);
         self.host
             .import_command(crate::host::ImportCommand::Run(Box::new(plan)));
         self.refresh_progress();
@@ -494,6 +516,7 @@ impl ImportWindowView {
             return;
         }
         if !matches!(self.stage, Stage::Unlock { .. }) && self.needs_unlock(&browser) {
+            self.unlock_asked = None;
             self.stage = Stage::Unlock { error: None };
             return;
         }
@@ -506,15 +529,14 @@ impl ImportWindowView {
         let Some(browser) = self.chosen() else {
             return false;
         };
-        if !browser.by_spaces() {
+        if !browser.picks_spaces() {
             return !self.source_profiles.is_empty();
         }
         !self.spaces.is_empty()
-            || (browser.sidebar == ImportSidebar::Zen
-                && browser
-                    .profiles
-                    .iter()
-                    .any(|p| p.spaces.is_empty() && self.source_profiles.contains(&p.id)))
+            || browser
+                .profiles
+                .iter()
+                .any(|p| p.spaces.is_empty() && self.source_profiles.contains(&p.id))
     }
 
     fn skip_encrypted(&mut self) {
@@ -682,8 +704,7 @@ impl ImportWindowView {
                 "import:again" => {
                     self.stage = Stage::Choosing;
                     self.progress = None;
-                    self.done_pending = false;
-                    self.done_ready = false;
+                    (self.done_pending, self.done_ready) = (false, false);
                 }
                 "import:cancel" => {
                     if matches!(self.stage, Stage::Started { .. }) && !self.done_ready {
@@ -722,7 +743,6 @@ impl ImportWindowView {
     }
 
     fn use_offered_engine(&mut self, cx: &mut Context<Self>) {
-        use crate::host_data::EngineChoice;
         let Some(progress) = self.progress.as_mut() else {
             return;
         };
@@ -730,53 +750,26 @@ impl ImportWindowView {
             return;
         };
         let settings = self.host.store().snapshot().settings.clone();
-        if settings
-            .extension_search_engines
-            .iter()
-            .any(|e| e.is_default)
-        {
-            return;
-        }
-        let mut actions = Vec::new();
-        let id = match &notice.choice {
-            EngineChoice::Known(id) => ardia_state::omnibox::engines::all_engines(
-                &settings.custom_search_engines,
-                &settings.extension_search_engines,
-                &settings.custom_search_url,
-            )
-            .iter()
-            .any(|e| &e.id == id)
-            .then(|| id.clone()),
-            EngineChoice::Custom { name, keyword, url } => {
-                let existing = settings
-                    .custom_search_engines
-                    .iter()
-                    .find(|e| &e.url == url)
-                    .map(|e| e.id.clone());
-                existing.or_else(|| {
-                    let patch = crate::settings::subpages::engine_patch_for(
-                        &settings, None, name, keyword, url,
-                    )
-                    .ok()?;
-                    let made = patch
-                        .get("customSearchEngines")
-                        .and_then(|list| list.as_array())
-                        .and_then(|list| list.last())
-                        .and_then(|e| e.get("id"))
-                        .and_then(|id| id.as_str())
-                        .map(str::to_owned);
-                    actions.push(ardia_state::Action::UpdateSettings {
-                        patch,
-                        from_sync: false,
-                    });
-                    made
-                })
+        notice.offered = false;
+        let offered = match offered_engine(&settings, &notice.choice) {
+            Ok(offered) => offered,
+            Err(reason) => {
+                notice.failure = Some(reason);
+                let _ =
+                    Msg::Count("import_search_engine_offers_failed").deliver(&*self.host, None, cx);
+                return;
             }
         };
-        let Some(id) = id else {
-            return;
-        };
-        notice.offered = false;
+        let mut actions: Vec<_> = offered
+            .added
+            .into_iter()
+            .map(|patch| ardia_state::Action::UpdateSettings {
+                patch,
+                from_sync: false,
+            })
+            .collect();
+        let id = offered.id;
+        let renamed = offered.renamed;
         if settings.search_engine == id {
             return;
         }
@@ -784,22 +777,13 @@ impl ImportWindowView {
             patch: ardia_state::settings::SettingsPatch::new().set("searchEngine", id.clone()),
             from_sync: false,
         });
-        notice.choice = EngineChoice::Known(id);
+        notice.choice = crate::host_data::EngineChoice::Known(id);
         let _ = Msg::Count("import_search_engine_offers_taken").deliver(&*self.host, None, cx);
+        if renamed {
+            let _ =
+                Msg::Count("import_search_engine_offers_renamed").deliver(&*self.host, None, cx);
+        }
         let _ = Msg::Stores(actions).deliver(&*self.host, None, cx);
-    }
-
-    fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
-        self.handle(Msg::Command(action.id.clone()), window, cx);
-    }
-
-    fn on_reserved(
-        &mut self,
-        action: &RunReservedCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle(Msg::Command(action.id.clone()), window, cx);
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, _: &mut Context<Self>) {
@@ -832,25 +816,8 @@ pub struct FirstSetupOpen(pub bool);
 
 impl gpui::Global for FirstSetupOpen {}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreferredSource {
-    pub id: String,
-    pub name: String,
-}
-
-impl gpui::Global for PreferredSource {}
-
-pub fn request_source(browser_id: &str, name: &str, cx: &mut App) {
-    cx.set_global(PreferredSource {
-        id: browser_id.to_owned(),
-        name: name.to_owned(),
-    });
-}
-
-fn take_preferred_source(cx: &mut App) -> Option<PreferredSource> {
-    let wanted = cx.try_global::<PreferredSource>().cloned()?;
-    cx.remove_global::<PreferredSource>();
-    Some(wanted)
+pub fn first_setup_open(cx: &gpui::App) -> bool {
+    cx.try_global::<FirstSetupOpen>().is_some_and(|open| open.0)
 }
 
 pub fn starting_source<'a>(
@@ -874,30 +841,14 @@ pub fn missing_note(name: &str) -> String {
 }
 
 fn missing_notice(name: &str, p: &crate::look::Palette) -> gpui::AnyElement {
-    let note = missing_note(name);
     div()
-        .id("import-missing-source")
-        .a11y_raw(Role::Status, note.clone())
-        .debug_selector(|| "import-missing-source".to_owned())
         .mb(px(space::L))
-        .px(px(space::L))
-        .py(px(space::M))
-        .rounded(px(radius::panel()))
-        .border(px(1.))
-        .border_color(p.group_stroke)
-        .bg(p.group_box)
-        .flex()
-        .items_center()
-        .gap(px(space::M))
-        .child(icon(Icon::Info, 16., p.text_secondary))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(TypeSize::Body.points()))
-                .text_color(p.text_secondary)
-                .child(SharedString::from(note)),
-        )
+        .child(Notice::new(
+            "import-missing-source",
+            NoticeTone::Info,
+            missing_note(name),
+            p,
+        ))
         .into_any_element()
 }
 
@@ -935,82 +886,51 @@ fn command(text: String) -> Msg {
     Msg::Command(SharedString::from(text))
 }
 
-fn radio(on: bool, p: &crate::look::Palette) -> gpui::AnyElement {
-    div()
-        .flex_none()
-        .size(px(16.))
-        .rounded_full()
-        .border(px(if on { 5.0 } else { 1.0 }))
-        .border_color(if on { p.form_accent } else { p.control_border })
-        .bg(if on { gpui::white() } else { p.control })
-        .into_any_element()
-}
-
-fn selectable(selected: bool, p: &crate::look::Palette) -> gpui::Div {
-    let selected_fill = p.form_accent.opacity(0x26 as f32 / 255.0);
-    div()
-        .rounded(px(radius::panel()))
-        .border(px(if selected { 2.0 } else { 1.0 }))
-        .border_color(if selected {
-            p.form_accent
-        } else {
-            p.group_stroke
-        })
-        .bg(if selected { selected_fill } else { p.group_box })
-}
-
 fn browser_row(view: &ImportWindowView, browser: &ImportBrowser) -> gpui::AnyElement {
     let p = view.look.p;
     let selected = view.source.as_deref() == Some(browser.id.as_str());
     let detail = browser.detail();
     let key = browser.id.clone();
-    let hover = p.row_hover;
-    selectable(selected, &p)
-        .id(SharedString::from(format!("import-source:{}", browser.id)))
-        .debug_selector(move || format!("import-source:{key}"))
-        .h(px(BROWSER_ROW))
-        .px(px(space::L))
-        .flex()
-        .items_center()
-        .gap(px(space::L))
-        .cursor_pointer()
-        .when(!selected, |this| this.hover(move |style| style.bg(hover)))
-        .on_click(
-            view.emit
-                .click(command(format!("import:source:{}", browser.id))),
-        )
-        .child(radio(selected, &p))
-        .child(
+    PushButton::card_row(
+        SharedString::from(format!("import-source:{}", browser.id)),
+        browser.name.clone(),
+        selected,
+        &p,
+    )
+    .debug_selector(move || format!("import-source:{key}"))
+    .h(px(BROWSER_ROW))
+    .flex()
+    .items_center()
+    .gap(px(space::L))
+    .on_click(
+        view.emit
+            .click(command(format!("import:source:{}", browser.id))),
+    )
+    .child(radio(selected, RadioLook::Form, &p))
+    .child(
+        div()
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(steps::app_icon(view, &browser.id, 32.)),
+    )
+    .child(
+        TextRole::TitleEmphasis
+            .apply(div())
+            .flex_1()
+            .min_w_0()
+            .child(SharedString::from(browser.name.clone())),
+    )
+    .when(!detail.is_empty(), |this| {
+        this.child(
             div()
-                .size(px(32.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(match view.host.browser_icon(&browser.id, 32.) {
-                    Some(image) => gpui::img(image)
-                        .size(px(32.))
-                        .object_fit(gpui::ObjectFit::Contain)
-                        .into_any_element(),
-                    None => icon(Icon::Globe, 22., p.icon).into_any_element(),
-                }),
+                .text_size(px(TypeSize::Small.points()))
+                .text_color(p.text_secondary)
+                .child(SharedString::from(detail)),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(TypeSize::Title.points()))
-                .font_weight(FontWeight::MEDIUM)
-                .child(SharedString::from(browser.name.clone())),
-        )
-        .when(!detail.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_size(px(TypeSize::Small.points()))
-                    .text_color(p.text_secondary)
-                    .child(SharedString::from(detail)),
-            )
-        })
-        .into_any_element()
+    })
+    .into_any_element()
 }
 
 fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
@@ -1027,7 +947,7 @@ fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
     div()
         .child(title_block(
             CHOOSE_TITLE.to_owned(),
-            Some(CHOOSE_SUBTITLE),
+            Some(crate::platform_copy::IMPORT_CHOOSE_SUBTITLE),
             false,
             &p,
         ))
@@ -1040,10 +960,12 @@ fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
                 .text_center()
                 .text_size(px(TypeSize::Body.points()))
                 .text_color(p.text_secondary)
-                .child(no_browsers_note())
+                .child(crate::platform_copy::NO_BROWSERS_TO_IMPORT)
                 .into_any_element()
         } else {
             div()
+                .id("import-sources")
+                .a11y(Role::RadioGroup, CHOOSE_TITLE)
                 .flex()
                 .flex_col()
                 .gap(px(space::S))
@@ -1057,10 +979,9 @@ fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
                     div()
                         .mt(px(space::XXL))
                         .child(
-                            div()
+                            TextRole::Label
+                                .apply(div())
                                 .mb(px(space::M))
-                                .text_size(px(TypeSize::Body.points()))
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(crate::i18n::t("What to import")),
                         )
                         .child(div().flex().flex_wrap().gap(px(space::XL)).children(
@@ -1100,7 +1021,8 @@ fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
         .into_any_element()
 }
 
-const DIA_NOT_SHARED: &str = "Custom tab names, colours, spaces and folders stay in Dia: its AppleScript doesn't share them.";
+const DIA_NOT_SHARED: &str =
+    "Custom tab names, colors, spaces and folders stay in Dia: its AppleScript doesn't share them.";
 const DIA_ASKED: &str = "Ardia asks Dia for its open and pinned tabs, opening it in the background if it isn't running.";
 const DIA_READ: &str = "Ardia reads Dia's sidebar from its own files, without opening Dia: spaces, folders, groups, split views and renamed tabs come over as they are.";
 
@@ -1126,19 +1048,14 @@ fn monogram(name: &str, p: &crate::look::Palette) -> gpui::AnyElement {
         .chars()
         .next()
         .map_or_else(|| "?".to_owned(), |c| c.to_uppercase().collect());
-    let _ = p;
-    div()
-        .flex_none()
-        .size(px(AVATAR))
-        .rounded_full()
-        .bg(gpui::rgb(0x8E8E93))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(TypeSize::Body.points()))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(gpui::white())
-        .child(letter)
+    Avatar::new(letter, p)
+        .side(AVATAR)
+        .fill(crate::primitives::theme_bridge::hsla(
+            ardia_theme::ProfileColor::Neutral.spec().swatch,
+        ))
+        .ink(crate::primitives::theme_bridge::hsla(
+            ardia_theme::RgbaColor::WHITE,
+        ))
         .into_any_element()
 }
 
@@ -1196,49 +1113,45 @@ fn select_row(
 ) -> gpui::AnyElement {
     let p = view.look.p;
     let selector = key.clone();
-    div()
-        .id(SharedString::from(key.clone()))
-        .debug_selector(move || selector)
-        .min_h(px(46.))
-        .px(px(14.))
-        .py(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(space::ML))
-        .border_b(px(0.5))
-        .border_color(p.divider)
-        .cursor_pointer()
-        .on_click(view.emit.click(toggle))
-        .child({
-            let boxed = format!("{key}-box");
-            div().debug_selector(move || boxed).child(Checkbox::new(
-                SharedString::from(format!("{key}-box")),
-                on,
-                "",
-                &p,
-            ))
-        })
-        .child(leading)
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .child(
+    crate::primitives::controls::Checkbox::list_row(
+        SharedString::from(key.clone()),
+        title.clone(),
+        on,
+    )
+    .debug_selector(move || selector)
+    .items_center()
+    .gap(px(space::L))
+    .on_click(view.emit.click(toggle))
+    .child({
+        let boxed = format!("{key}-box");
+        div().debug_selector(move || boxed).child(Checkbox::new(
+            SharedString::from(format!("{key}-box")),
+            on,
+            "",
+            &p,
+        ))
+    })
+    .child(leading)
+    .child(
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_size(px(TypeSize::Body.points()))
+                    .child(SharedString::from(title)),
+            )
+            .when_some(subtitle, |this, subtitle| {
+                this.child(
                     div()
-                        .text_size(px(TypeSize::Body.points()))
-                        .child(SharedString::from(title)),
+                        .text_size(px(TypeSize::Caption.points()))
+                        .text_color(p.text_secondary)
+                        .child(SharedString::from(subtitle)),
                 )
-                .when_some(subtitle, |this, subtitle| {
-                    this.child(
-                        div()
-                            .text_size(px(TypeSize::Caption.points()))
-                            .text_color(p.text_secondary)
-                            .child(SharedString::from(subtitle)),
-                    )
-                }),
-        )
-        .into_any_element()
+            }),
+    )
+    .into_any_element()
 }
 
 fn space_icon(space: &crate::host_data::ImportSpace, p: &crate::look::Palette) -> gpui::AnyElement {
@@ -1261,7 +1174,7 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
     let Some(browser) = view.chosen() else {
         return div().into_any_element();
     };
-    if browser.by_spaces() {
+    if browser.picks_spaces() {
         let zen = browser.sidebar == ImportSidebar::Zen;
         let mut rows: Vec<gpui::AnyElement> = browser
             .spaces()
@@ -1282,25 +1195,23 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
                 )
             })
             .collect();
-        if zen {
-            rows.extend(
-                browser
-                    .profiles
-                    .iter()
-                    .filter(|profile| profile.spaces.is_empty())
-                    .map(|profile| {
-                        select_row(
-                            view,
-                            format!("import-profile:{}", profile.id),
-                            view.source_profiles.contains(&profile.id),
-                            monogram(&profile.name, &p),
-                            profile.name.clone(),
-                            profile.is_default.then(|| "Default profile".to_owned()),
-                            command(format!("import:profile:{}", profile.id)),
-                        )
-                    }),
-            );
-        }
+        rows.extend(
+            browser
+                .profiles
+                .iter()
+                .filter(|profile| profile.spaces.is_empty())
+                .map(|profile| {
+                    select_row(
+                        view,
+                        format!("import-profile:{}", profile.id),
+                        view.source_profiles.contains(&profile.id),
+                        monogram(&profile.name, &p),
+                        profile.name.clone(),
+                        profile.is_default.then(|| "Default profile".to_owned()),
+                        command(format!("import:profile:{}", profile.id)),
+                    )
+                }),
+        );
         return div()
             .child(title_block(
                 SPACES_TITLE.to_owned(),
@@ -1322,84 +1233,55 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
                     .text_color(p.text_secondary)
                     .child(spaces_note(&browser.name, zen)),
             )
-            .child(
-                div()
-                    .rounded(px(10.))
-                    .bg(p.group_box)
-                    .border(px(0.5))
-                    .border_color(p.group_stroke)
-                    .overflow_hidden()
-                    .children(rows),
-            )
+            .child(crate::primitives::list::group(&p, rows))
             .into_any_element();
     }
     div()
         .child(title_block(
             PROFILES_TITLE.to_owned(),
-            Some(PROFILES_SUBTITLE),
+            Some(PROFILES_NOTE),
             false,
             &p,
         ))
-        .child(
-            div()
-                .mb(px(space::ML))
-                .text_size(px(TypeSize::Small.points()))
-                .text_color(p.text_secondary)
-                .child(PROFILES_NOTE),
-        )
-        .child(
-            div()
-                .rounded(px(10.))
-                .bg(p.group_box)
-                .border(px(0.5))
-                .border_color(p.group_stroke)
-                .overflow_hidden()
-                .children(browser.profiles.iter().map(|profile| {
-                    select_row(
-                        view,
-                        format!("import-profile:{}", profile.id),
-                        view.source_profiles.contains(&profile.id),
-                        monogram(&profile.name, &p),
-                        profile.name.clone(),
-                        profile
-                            .email
-                            .clone()
-                            .or_else(|| profile.is_default.then(|| "Default profile".to_owned())),
-                        command(format!("import:profile:{}", profile.id)),
-                    )
-                })),
-        )
+        .child(crate::primitives::list::group(
+            &p,
+            browser.profiles.iter().map(|profile| {
+                select_row(
+                    view,
+                    format!("import-profile:{}", profile.id),
+                    view.source_profiles.contains(&profile.id),
+                    monogram(&profile.name, &p),
+                    profile.name.clone(),
+                    profile
+                        .email
+                        .clone()
+                        .or_else(|| profile.is_default.then(|| "Default profile".to_owned())),
+                    command(format!("import:profile:{}", profile.id)),
+                )
+            }),
+        ))
         .into_any_element()
 }
 
 fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
     let p = view.look.p;
-    let profiles: Vec<(ProfileId, String)> = view
-        .state
-        .profile_order
-        .iter()
-        .filter_map(|id| Some((id.clone(), view.state.profile(id.as_str())?.name.clone())))
-        .collect();
-    if profiles.len() < 2 {
-        return div().into_any_element();
-    }
-    let current = view
-        .target
-        .as_ref()
-        .and_then(|target| profiles.iter().find(|(id, _)| id == target))
-        .map(|(_, name)| name.clone())
-        .unwrap_or_default();
-    let choices: Vec<PopUpChoice> = profiles
-        .iter()
-        .map(|(id, name)| {
-            PopUpChoice::raw(
-                name.clone(),
-                view.target.as_ref() == Some(id),
-                vec![command(format!("import:target:{id}"))],
+    let choices: Vec<PopUpChoice> = pop_up_menu::profile_menu_rows(&view.state)
+        .map(|row| {
+            row.choice(
+                view.target.as_ref() == Some(row.id),
+                vec![command(format!("import:target:{}", row.id))],
             )
-            .value(id.to_string())
         })
         .collect();
+    if choices.len() < 2 {
+        return div().into_any_element();
+    }
+    let current = choices
+        .iter()
+        .find(|choice| choice.checked)
+        .map(|choice| choice.title.clone())
+        .unwrap_or_default();
+    let fallback = view.target_menu.then(|| choices.clone());
     div()
         .relative()
         .flex()
@@ -1413,8 +1295,8 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
         )
         .child(
             div().debug_selector(|| "import-target".into()).child(
-                PopUp::raw("import-target", SharedString::from(current), &p)
-                    .min_width(130.)
+                PopUp::raw("import-target", "Import into", current, &p)
+                    .min_width(popover_width::COMPACT_TRIGGER)
                     .on_click(pop_up_menu::opener(
                         &view.host,
                         &view.emit,
@@ -1423,36 +1305,36 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
                     )),
             ),
         )
-        .when(view.target_menu, |this| {
+        .when_some(fallback, |this, choices| {
             this.child(
                 gpui::deferred(
-                    popover("import-target-menu", p.glass, 180., &p)
+                    popover("import-target-menu", p.glass, popover_width::COMPACT, &p)
                         .absolute()
-                        .bottom(px(26.))
+                        .bottom(px(pop_up_metrics::HEIGHT))
                         .right_0()
-                        .children(profiles.iter().map(|(id, name)| {
+                        .children(choices.into_iter().map(|choice| {
+                            let id = choice.value.expect("profile choice has an id");
                             MenuRow::raw(
                                 SharedString::from(format!("import-target:{id}")),
-                                name.clone(),
+                                choice.title,
                                 &p,
                             )
-                            .checked(view.target.as_ref() == Some(id))
+                            .check_column(true)
+                            .swatch(choice.swatch.map(crate::primitives::theme_bridge::hsla))
+                            .checked(choice.checked)
                             .on_click(view.emit.click(command(format!("import:target:{id}"))))
                         })),
                 )
-                .with_priority(2),
+                .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY),
             )
         })
         .into_any_element()
 }
 
-pub const DONE_DELAY: Duration = Duration::from_millis(700);
+pub const DONE_DELAY: Duration = ardia_theme::motion::duration::SCENE;
 pub const PAD_X: f32 = 32.0;
-pub const PAD_TOP: f32 = 46.0;
-pub const DRAG_REGION: f32 = 40.0;
 pub const CATEGORY_ROW: f32 = 44.0;
 pub const FOOTER_HEIGHT: f32 = 56.0;
-pub const DISPLAY_TITLE: f32 = 22.0;
 pub const DONE_TOP: f32 = 40.0;
 
 pub fn kind_look(key: &str) -> (&'static str, Icon) {
@@ -1478,19 +1360,17 @@ pub fn plural(n: usize, word: &str) -> String {
 }
 
 pub fn summary(progress: &ImportProgress) -> Vec<String> {
-    let counted = |key: &str, word: &str| {
+    let done = |key: &str| {
         progress
             .stage(key)
-            .filter(|stage| stage.state != StageState::Waiting && stage.done > 0)
-            .map(|stage| plural(stage.done, word))
+            .filter(|stage| !matches!(stage.state, StageState::Waiting | StageState::Failed(_)))
+            .map_or(0, |stage| stage.done)
     };
-    let autofill = progress.stage("autofill").map_or(0, |stage| stage.done);
+    let counted =
+        |key: &str, word: &str| Some(done(key)).filter(|n| *n > 0).map(|n| plural(n, word));
+    let autofill = done("autofill");
     let addresses = progress.addresses.min(autofill);
-    let cards = autofill - addresses
-        + progress
-            .stage("cards")
-            .filter(|stage| stage.state != StageState::Waiting)
-            .map_or(0, |stage| stage.done);
+    let cards = autofill - addresses + done("cards");
     [
         counted("bookmarks", "bookmark"),
         counted("history", "history item"),
@@ -1508,6 +1388,8 @@ pub fn summary(progress: &ImportProgress) -> Vec<String> {
         }),
         (cards > 0).then(|| plural(cards, "card")),
         counted("tabs", "tab"),
+        counted("pinnedTabs", "pinned tab"),
+        counted("favorites", "favorite"),
         counted("linkRules", "Air Traffic Control rule"),
         counted("archive", "archived tab"),
     ]
@@ -1516,20 +1398,11 @@ pub fn summary(progress: &ImportProgress) -> Vec<String> {
     .collect()
 }
 
-pub fn failures(progress: &ImportProgress) -> Vec<String> {
-    progress
-        .stages
-        .iter()
-        .filter(|stage| matches!(stage.state, StageState::Failed(_)))
-        .map(|stage| format!("{} import failed", kind_look(&stage.key).0))
-        .collect()
-}
-
 fn window_fill(dark: bool) -> gpui::Hsla {
     if dark {
-        gpui::rgb(0x1E1E1E).into()
+        crate::primitives::theme_bridge::hsla(ardia_theme::tokens::system::WINDOW_GROUND_DARK)
     } else {
-        gpui::rgb(0xF4F4F4).into()
+        crate::primitives::theme_bridge::hsla(ardia_theme::tokens::system::WINDOW_GROUND_LIGHT)
     }
 }
 
@@ -1542,11 +1415,10 @@ pub(crate) fn title_block(
     div()
         .mb(px(space::XXL))
         .child(
-            div()
+            TextRole::Display
+                .apply(div())
                 .debug_selector(|| "import-title".into())
-                .text_size(px(DISPLAY_TITLE))
-                .font_weight(FontWeight::BOLD)
-                .child(SharedString::from(title)),
+                .child(crate::i18n::text(&title)),
         )
         .when_some(subtitle, |this, subtitle| {
             this.child(
@@ -1562,7 +1434,7 @@ pub(crate) fn title_block(
                             .min_w_0()
                             .text_size(px(TypeSize::Body.points()))
                             .text_color(p.text_secondary)
-                            .child(SharedString::from(subtitle.to_owned())),
+                            .child(crate::i18n::text(subtitle)),
                     ),
             )
         })
@@ -1574,22 +1446,12 @@ fn category_row(stage: &ImportStage, p: &crate::look::Palette) -> gpui::AnyEleme
     let pending = stage.state == StageState::Waiting;
     let active = stage.state == StageState::Running;
     let key = stage.key.clone();
-    let selected_fill = p.form_accent.opacity(0x26 as f32 / 255.0);
-    div()
+    PushButton::card_row_face(div(), active, p)
         .debug_selector(move || format!("import-stage:{key}"))
         .h(px(CATEGORY_ROW))
-        .px(px(space::L))
         .flex()
         .items_center()
         .gap(px(space::L))
-        .rounded(px(radius::panel()))
-        .border(px(if active { 2.0 } else { 1.0 }))
-        .border_color(if active {
-            p.form_accent
-        } else {
-            p.group_stroke
-        })
-        .bg(if active { selected_fill } else { p.group_box })
         .child(
             div()
                 .size(px(20.))
@@ -1624,7 +1486,7 @@ fn category_row(stage: &ImportStage, p: &crate::look::Palette) -> gpui::AnyEleme
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(Icon::WarningFill, 15., p.warning))
+                .child(icon(Icon::WarningFill, 15., p.panel_text.warning_glyph))
                 .into_any_element(),
         })
         .into_any_element()
@@ -1651,13 +1513,13 @@ fn progress_body(
             true,
             p,
         ))
-        .child(
+        .child(quiet::notice(view, source, p).unwrap_or_else(|| {
             div()
                 .mb(px(space::L))
                 .text_size(px(TypeSize::Small.points()))
                 .text_color(p.text_secondary)
-                .child(crate::i18n::t("Hold on while we fetch your data...")),
-        )
+                .child(crate::i18n::t("Hold on while we fetch your data…"))
+        }))
         .child(
             div()
                 .flex()
@@ -1675,7 +1537,13 @@ pub fn engine_line(progress: &ImportProgress) -> Option<String> {
     } else {
         progress.source.as_str()
     };
-    Some(if notice.offered {
+    Some(if let Some(reason) = &notice.failure {
+        format!(
+            "{} couldn't switch to {}. {reason} Check Settings › Profiles.",
+            steps::APP,
+            notice.name
+        )
+    } else if notice.offered {
         format!(
             "{from} searches with {}. {} kept the search engine you chose.",
             notice.name,
@@ -1738,24 +1606,19 @@ fn done_body(
     p: &crate::look::Palette,
 ) -> gpui::AnyElement {
     let summary = summary(progress);
-    let failed = failures(progress);
+    let Shortfall { failed, note } = shortfall(progress).unwrap_or_default();
     if !failed.is_empty() {
         return div()
             .child(title_block(
-                if summary.is_empty() {
-                    "Import failed".to_owned()
-                } else {
-                    "Partially imported".to_owned()
-                },
-                Some("Only some of your data imported. Please try again!"),
+                INCOMPLETE_TITLE.to_owned(),
+                Some(INCOMPLETE_SUBTITLE),
                 false,
                 p,
             ))
             .child(
-                div()
+                TextRole::Label
+                    .apply(div())
                     .mb(px(space::S))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(TypeSize::Body.points()))
                     .child(crate::i18n::t("Some import steps failed:")),
             )
             .children(failed.into_iter().map(|line| {
@@ -1775,14 +1638,14 @@ fn done_body(
                 )
             })
             .children(engine_block(view, progress, true, p))
-            .when(!progress.notes.is_empty(), |this| {
+            .when_some(note, |this, note| {
                 this.child(
                     div()
                         .debug_selector(|| "import-notes".into())
                         .mt(px(space::ML))
                         .text_size(px(TypeSize::Caption.points()))
                         .text_color(p.text_secondary)
-                        .child(progress.notes.join(" ")),
+                        .child(note),
                 )
             })
             .child(
@@ -1790,9 +1653,7 @@ fn done_body(
                     .mt(px(space::L))
                     .text_size(px(TypeSize::Small.points()))
                     .text_color(p.text_tertiary)
-                    .child(crate::i18n::t(
-                        "You can retry the import later from the app menu.",
-                    )),
+                    .child(crate::i18n::t(crate::platform_copy::IMPORT_AGAIN_LATER)),
             )
             .into_any_element();
     }
@@ -1812,9 +1673,8 @@ fn done_body(
                 .child(icon(Icon::CheckCircleFill, 46., p.success)),
         )
         .child(
-            div()
-                .text_size(px(DISPLAY_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
+            TextRole::Display
+                .apply(div())
                 .child(crate::i18n::t("You're all set")),
         )
         .child(
@@ -1829,7 +1689,7 @@ fn done_body(
                 }),
         )
         .children(engine_block(view, progress, false, p))
-        .when(!progress.notes.is_empty(), |this| {
+        .when_some(note, |this, note| {
             this.child(
                 div()
                     .debug_selector(|| "import-notes".into())
@@ -1837,7 +1697,7 @@ fn done_body(
                     .text_size(px(TypeSize::Caption.points()))
                     .text_color(p.text_secondary)
                     .text_center()
-                    .child(progress.notes.join(" ")),
+                    .child(note),
             )
         })
         .when_some(progress.extensions.as_ref(), |this, listing| {
@@ -1875,15 +1735,19 @@ fn footer_button(
 
 impl Render for ImportWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.backdrop
+            .place_lights(traffic_light_origin(lights::SETTINGS_CENTER), window);
         self.backdrop.apply(window, motion_clock::now());
         let p = self.look.p;
+        let canvas = window_fill(self.look.dark);
         let done = self
             .progress
             .clone()
             .filter(|progress| progress.finished && self.showing_done());
         let failed = done
             .as_ref()
-            .is_some_and(|progress| !failures(progress).is_empty());
+            .and_then(shortfall)
+            .is_some_and(|short| !short.failed.is_empty());
         let footer: Vec<gpui::AnyElement> = match (&self.stage, &done) {
             (Stage::Choosing, _) => {
                 let ready = self
@@ -1949,7 +1813,7 @@ impl Render for ImportWindowView {
                 footer_button(
                     "import-unlock",
                     if self.unlocking {
-                        "Waiting for password..."
+                        "Waiting for password…"
                     } else {
                         "Continue"
                     },
@@ -2041,32 +1905,18 @@ impl Render for ImportWindowView {
             .relative()
             .font_family(ui_font())
             .text_color(p.text)
-            .on_action(cx.listener(Self::on_run_command))
-            .on_action(cx.listener(Self::on_reserved))
+            .map(|root| crate::window::app_shortcuts::listen(root, cx))
             .on_action(cx.listener(Self::on_dismiss))
-            .bg(window_fill(self.look.dark))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(DRAG_REGION))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        crate::sidebar::header::move_window_natively(window)
-                    }),
-            )
-            .child(
-                div()
-                    .id("import-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(PAD_X))
-                    .pt(px(PAD_TOP))
-                    .pb(px(space::XXL))
-                    .child(body),
-            )
+            .bg(canvas)
+            .child(crate::primitives::sheets::window_scroll_body(
+                "import-body",
+                PAD_X,
+                &self.scroll,
+                canvas,
+                self.look.high_contrast,
+                window,
+                body,
+            ))
             .child(
                 div()
                     .h(px(FOOTER_HEIGHT))
@@ -2075,7 +1925,7 @@ impl Render for ImportWindowView {
                     .items_center()
                     .px(px(space::XXL))
                     .gap(px(space::M))
-                    .border_t(px(1.))
+                    .border_t(px(crate::primitives::tokens::border::DIVIDER))
                     .border_color(p.divider)
                     .children(footer),
             )
@@ -2101,12 +1951,44 @@ mod tests {
         progress.stages[1].state = StageState::Failed("Not available yet".into());
         assert_eq!(summary(&progress), vec!["1 bookmark".to_owned()]);
         assert_eq!(
-            failures(&progress),
-            vec!["History import failed".to_owned()]
+            shortfall(&progress).expect("a failure").failed,
+            ["History import failed"]
         );
         progress.stages[0].done = 12;
         assert_eq!(summary(&progress), vec!["12 bookmarks".to_owned()]);
         assert_eq!(kind_look("tabs").0, "Tabs");
+    }
+
+    #[test]
+    fn a_kind_of_data_is_never_listed_as_both_failed_and_imported() {
+        for key in KIND_ORDER.into_iter().chain(["cards", "spaces"]) {
+            for done in [0, 3] {
+                for addresses in 0..=done {
+                    for failed in [false, true] {
+                        let mut stage = ImportStage::new(key, key);
+                        stage.done = done;
+                        stage.state = if failed {
+                            StageState::Failed("disk full".into())
+                        } else {
+                            StageState::Done
+                        };
+                        let mut progress = ImportProgress::new(1, "Chrome", vec![stage]);
+                        progress.addresses = addresses;
+                        let lines = shortfall(&progress).unwrap_or_default().failed;
+                        assert_eq!(lines.len(), usize::from(failed), "{key}");
+                        let part = done > 0 && key != "extensions";
+                        let listed = part && !failed && key != "spaces";
+                        assert_eq!(!summary(&progress).is_empty(), listed, "{key}");
+                        assert!(
+                            lines
+                                .iter()
+                                .all(|l| l.ends_with("only part was imported") == part),
+                            "{lines:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -2126,15 +2008,16 @@ mod tests {
         progress.stages[1].done = 5;
         assert_eq!(
             summary(&progress),
-            vec![
-                "5 history items".to_owned(),
-                "2 addresses".to_owned(),
-                "1 card".to_owned()
-            ]
+            vec!["2 addresses".to_owned(), "1 card".to_owned()]
+        );
+        assert_eq!(
+            shortfall(&progress).expect("a failure").failed,
+            ["History: only part was imported"]
         );
         progress.search_engine = Some(crate::host_data::EngineNotice {
             name: "DuckDuckGo".into(),
             offered: false,
+            failure: None,
             choice: crate::host_data::EngineChoice::Known("duckduckgo".into()),
         });
         assert_eq!(
@@ -2151,6 +2034,88 @@ mod tests {
             Some("Arc searches with DuckDuckGo. Ardia kept the search engine you chose.")
         );
         assert_eq!(kind_look("autofill").0, "Addresses and cards");
+    }
+
+    fn settings_with_taken_shortcuts() -> ardia_state::settings::Settings {
+        use ardia_state::omnibox::engines::CustomSearchEngine;
+        use ardia_state::omnibox::site_search::CustomSiteSearch;
+        let mut settings = ardia_state::settings::Settings::default();
+        settings.custom_site_searches.push(CustomSiteSearch {
+            id: "site-1".into(),
+            name: "Foo".into(),
+            keyword: "www.foo.example".into(),
+            url: "https://www.foo.example/search?q=%s".into(),
+            brand_color: None,
+        });
+        for (id, keyword) in [("engine-1", "bar.example"), ("engine-2", "bar.example-2")] {
+            settings.custom_search_engines.push(CustomSearchEngine {
+                id: id.into(),
+                name: "Bar".into(),
+                keyword: keyword.into(),
+                url: format!("https://{keyword}/?q=%s"),
+                brand_color: None,
+            });
+        }
+        settings
+    }
+
+    fn take_offer(name: &str, keyword: &str, url: &str) -> Option<(OfferedEngine, String)> {
+        let mut settings = settings_with_taken_shortcuts();
+        let offered = offered_engine(
+            &settings,
+            &crate::host_data::EngineChoice::Custom {
+                name: name.into(),
+                keyword: keyword.into(),
+                url: url.into(),
+            },
+        )
+        .ok()?;
+        let mut meta = ardia_state::settings::SettingsMeta::default();
+        if let Some(patch) = offered.added.as_ref() {
+            settings.apply(&mut meta, patch, false, false);
+        }
+        let added = settings
+            .custom_search_engines
+            .iter()
+            .find(|e| e.id == offered.id)?
+            .keyword
+            .clone();
+        Some((offered, added))
+    }
+
+    #[test]
+    fn an_offer_whose_shortcut_matches_a_site_search_after_www_takes_a_free_shortcut() {
+        let (offered, keyword) =
+            take_offer("Foo", "foo.example", "https://foo.example/?q=%s").unwrap();
+        assert_eq!(keyword, "foo.example-2");
+        assert!(offered.renamed);
+    }
+
+    #[test]
+    fn an_offer_whose_shortcut_another_engine_took_takes_a_free_shortcut() {
+        let (offered, keyword) =
+            take_offer("Bar", "bar.example", "https://search.bar.example/?q=%s").unwrap();
+        assert_eq!(keyword, "bar.example-3");
+        assert!(offered.renamed);
+        let (offered, keyword) = take_offer("Baz", "baz", "https://baz.example/?q=%s").unwrap();
+        assert_eq!(keyword, "baz");
+        assert!(!offered.renamed);
+    }
+
+    #[test]
+    fn an_extension_taking_over_search_blocks_an_existing_offer() {
+        let settings = ardia_state::settings::Settings::from_value(Some(&serde_json::json!({
+            "extensionSearchEngines": [{
+                "profile": "p", "extensionId": "ext", "extensionName": "Search",
+                "name": "Search", "keyword": "s", "url": "https://search.example/?q=%s",
+                "isDefault": true
+            }]
+        })));
+        let choice = crate::host_data::EngineChoice::Known("duckduckgo".into());
+        assert_eq!(
+            offered_engine(&settings, &choice).unwrap_err(),
+            "An extension controls search."
+        );
     }
 
     #[test]

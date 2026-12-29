@@ -6,7 +6,8 @@ use ardia_ui::host_data::SharedFolderState;
 use serde_json::{Value, json};
 
 use super::kit::now;
-use super::table::{Run, SocketMethod, old_method};
+use super::schema;
+use super::table::{SocketMethod, method};
 use crate::control_methods::eligible_kind;
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
@@ -74,13 +75,7 @@ fn list(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> {
             let groups = groups_for(&s, &st.profile_id, &st.group_key);
             let bound = folders.bound(&st.profile_id, &st.group_key);
             let name = groups.first().map_or_else(
-                || {
-                    st.path
-                        .split('/')
-                        .rfind(|p| !p.is_empty())
-                        .unwrap_or_default()
-                        .to_owned()
-                },
+                || ardia_state::omnibox::local_file::last_path_component(&st.path).to_owned(),
                 |g| label(&s, g),
             );
             let (state, waiting, error) = state_of(&st.state);
@@ -102,4 +97,8 @@ fn list(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> {
     Ok(Value::Array(rows))
 }
 
-pub const METHODS: &[SocketMethod] = &[old_method!("sharedFolders.list", Run::Now(list))];
+pub const METHODS: &[SocketMethod] = &[method! {
+    "sharedFolders.list", false, Now(list), "[{profile, key, groups, name, path, url, links, state, waiting, error, addedAt}]",
+    "Sidebar folders backed by a folder on disk (shared through iCloud Drive or another synced folder), with their sync state",
+    schema::empty()
+}];

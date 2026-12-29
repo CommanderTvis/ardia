@@ -2,12 +2,12 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use windows::Data::Xml::Dom::XmlDocument;
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{DateTime, IReference, PropertyValue, TypedEventHandler};
 use windows::UI::Notifications::{
     ToastDismissalReason, ToastDismissedEventArgs, ToastFailedEventArgs, ToastNotification,
     ToastNotificationManager, ToastNotifier,
@@ -39,39 +39,19 @@ use windows::core::{
 };
 
 use crate::counted;
+use crate::notifications::toast_wait::{expiry_ticks, next_job};
 
+use super::has_pending_capacity;
 use super::{
     IconPosted, NotificationResponse, Notifier, PostCancellation, PostDone, PostFailure,
     PostReport, Responder, RichNotification,
 };
+pub use super::{MAX_BODY_BYTES, MAX_TITLE_BYTES, cut, shown_body};
 
-pub const APP_ID: &str = "Ardia.Browser";
-pub const MAX_TITLE_BYTES: usize = 1024;
-pub const MAX_BODY_BYTES: usize = 4096;
-
-pub fn cut(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
-}
-
-pub fn shown_body(note: &RichNotification) -> String {
-    let body = match note.subtitle.as_deref().filter(|s| !s.is_empty()) {
-        Some(subtitle) if note.body.is_empty() => subtitle.to_owned(),
-        Some(subtitle) => format!("{subtitle}\n{}", note.body),
-        None => note.body.clone(),
-    };
-    cut(&body, MAX_BODY_BYTES)
-}
+pub const APP_ID: &str = crate::shell::WINDOWS_APP_ID;
 
 const ACTIVATOR: GUID = GUID::from_u128(0xb4e95e49_a320_41ae_a1cf_5bfa4517fcd5);
 const GROUP: &HSTRING = h!("ardia");
-const MAX_PENDING: usize = 16;
 const MAX_ACTIVE: usize = 64;
 const ICON_LIFETIME: Duration = Duration::from_secs(24 * 3600);
 fn tag(id: &str) -> HSTRING {
@@ -349,6 +329,12 @@ fn show(
     let toast = ToastNotification::CreateToastNotification(&document)?;
     toast.SetTag(&tag(&note.id))?;
     toast.SetGroup(GROUP)?;
+    let expiry = DateTime {
+        UniversalTime: expiry_ticks(SystemTime::now(), ICON_LIFETIME),
+    };
+    toast.SetExpirationTime(
+        &PropertyValue::CreateDateTime(expiry)?.cast::<IReference<DateTime>>()?,
+    )?;
     let finished = {
         let jobs = jobs.clone();
         let id = note.id.clone();
@@ -455,15 +441,16 @@ fn worker(
     let mut active = VecDeque::<Active>::new();
     let mut generation = 0u64;
     loop {
-        while active
-            .front()
-            .is_some_and(|item| item.posted.elapsed() >= ICON_LIFETIME)
-        {
-            if let Some(oldest) = active.pop_front() {
-                let _ = withdraw(&oldest.id);
-            }
-        }
-        let job = match inbox.recv_timeout(Duration::from_secs(60)) {
+        let next = next_job(
+            &inbox,
+            &mut active,
+            ICON_LIFETIME,
+            |item| item.posted.elapsed(),
+            |expired| {
+                let _ = withdraw(&expired.id);
+            },
+        );
+        let job = match next {
             Ok(job) => job,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -689,7 +676,7 @@ impl DesktopNotifications {
         if self
             .pending
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < MAX_PENDING).then_some(n + 1)
+                has_pending_capacity(n).then_some(n + 1)
             })
             .is_err()
         {

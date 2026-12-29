@@ -2,7 +2,8 @@ use ardia_state::actions::Action;
 use serde_json::{Value, json};
 
 use super::kit::{ANY_WINDOW, bad, didnt, expect, now, refused, tab_of, window_of};
-use super::table::{Run, SocketMethod, old_method};
+use super::schema;
+use super::table::{SocketMethod, method};
 use crate::control_methods::{eligible_tab, shown_page};
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
@@ -96,8 +97,27 @@ fn to_tab(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> 
 }
 
 pub const METHODS: &[SocketMethod] = &[
-    old_method!("peek.list", Run::Now(list)),
-    old_method!("peek.open", Run::Now(open)),
-    old_method!("peek.close", Run::Now(close)),
-    old_method!("peek.toTab", Run::Now(to_tab)),
+    method! {
+        "peek.list", false, Now(list), "[{source, tab, window, url, title}]",
+        "Open peeks: the tab each was opened from and the page it shows",
+        schema::empty()
+    },
+    method! {
+        "peek.open", true, Now(open), "{source, tab}",
+        "Peek a page over a tab",
+        schema::obj(json!({
+            "tab": schema::tab(),
+            "url": schema::text("The page to peek")
+        }), &["tab", "url"])
+    },
+    method! {
+        "peek.close", true, Now(close), "{ok}",
+        "Close the peek over a tab",
+        schema::obj(json!({ "tab": schema::tab() }), &["tab"])
+    },
+    method! {
+        "peek.toTab", true, Now(to_tab), "{tab}",
+        "Keep the peek shown in a window as a tab",
+        schema::obj(json!({ "window": schema::window() }), &["window"])
+    },
 ];

@@ -5,20 +5,24 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use ardia_shell::HostModule;
+use ardia_state::platform::PlatformProfile;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::bridge::{Bridge, BridgeEvent};
 use super::bridge_shim::{self, BridgeConfig};
+use super::capabilities::Capability;
 use super::contributions::SCRIPTS_NAME;
 use super::env::Guard;
 use super::extensions::{self, Wanted};
 use super::host::PluginCtx;
+use super::hot_reload::loaded::Loaded;
 use super::manifest::ManifestV3;
 use super::scripts::ScriptSet;
 use super::staging::{self, Owned};
 use super::themes::{PluginThemes, Themes};
 use super::webkit_bridge::{Inbound, WebKitPlan};
+use crate::plugins::official::Pinned;
 
 pub const EXTENSIONS_MODULE: &str = "ardia/extensions";
 pub const SCRIPTS_MODULE: &str = "ardia/scripts";
@@ -27,6 +31,8 @@ pub const CONNECTED: &str = "connected";
 pub const DISCONNECTED: &str = "disconnected";
 pub const CHANGED: &str = "changed";
 pub const OVERRIDES: &str = "overrides";
+pub const CHANGED_SINCE_ITS_CHECK: &str =
+    "its files changed after Ardia checked them, so they weren't copied";
 pub const PROFILE_RETRY: Duration = Duration::from_secs(2);
 pub const PROFILE_RETRIES: u32 = 30;
 
@@ -34,7 +40,7 @@ pub use super::pillars_shared::{Shared, latest_generation, next_generation, prof
 
 pub fn wanted(manifest: &ManifestV3) -> bool {
     let caps = &manifest.capabilities;
-    caps.extensions || caps.scripts.is_some() || manifest.needs_ui_overrides()
+    caps.has(Capability::Extensions) || caps.scripts.is_some() || manifest.needs_ui_overrides()
 }
 
 fn needs_bridge(manifest: &ManifestV3) -> bool {
@@ -47,6 +53,7 @@ pub struct Pillars {
     name: String,
     dir: PathBuf,
     manifest: ManifestV3,
+    checked: Option<Arc<Pinned>>,
     ui_overrides: bool,
     allow_private: bool,
     webkit_client: Mutex<Option<u64>>,
@@ -75,7 +82,7 @@ impl Pillars {
     pub fn new(ctx: &Arc<PluginCtx>, shared: &Arc<Shared>) -> Result<Arc<Pillars>, String> {
         let mut manifest = ctx.manifest.clone();
         if !ctx.effective.extensions {
-            manifest.capabilities.extensions = false;
+            manifest.capabilities.revoke(Capability::Extensions);
             manifest.contributions.extensions.clear();
         }
         if !ctx.effective.scripts {
@@ -83,7 +90,7 @@ impl Pillars {
             manifest.contributions.scripts.clear();
             manifest.contributions.styles.clear();
         }
-        let scripts = ScriptSet::from_contributions(&ctx.dir, &manifest.contributions)
+        let scripts = ScriptSet::from_contributions(&ctx.dir, &manifest.contributions, &ctx.loaded)
             .map_err(|problems| problems.join("; "))?;
         let bridge = if needs_bridge(&manifest) {
             let weak = Arc::downgrade(ctx);
@@ -103,6 +110,7 @@ impl Pillars {
             id: ctx.id.clone(),
             name: manifest.name.clone(),
             dir: ctx.dir.clone(),
+            checked: ctx.loaded.checked(),
             ui_overrides: ctx.effective.ui_overrides,
             allow_private: ctx.effective.private_windows,
             webkit_client: Mutex::new(None),
@@ -242,7 +250,11 @@ impl Pillars {
     }
 
     fn webkit_inbound(&self) -> Option<Inbound> {
-        if !cfg!(target_os = "macos") || self.manifest.capabilities.scripts.is_none() {
+        if !PlatformProfile::current()
+            .capabilities
+            .webkit_engine_option()
+            || self.manifest.capabilities.scripts.is_none()
+        {
             return None;
         }
         let bridge = self.bridge.as_ref()?;
@@ -315,8 +327,12 @@ impl Pillars {
     }
 
     pub fn reread_page_assets(self: &Arc<Self>) -> Result<(), String> {
-        let fresh = ScriptSet::from_contributions(&self.dir, &self.manifest.contributions)
-            .map_err(|problems| problems.join("; "))?;
+        let fresh = ScriptSet::from_contributions(
+            &self.dir,
+            &self.manifest.contributions,
+            &Loaded::default(),
+        )
+        .map_err(|problems| problems.join("; "))?;
         {
             let mut scripts = self.scripts.lock();
             *scripts = merged_with_runtime(fresh, &scripts)?;
@@ -359,6 +375,11 @@ impl Pillars {
             };
             let journaled = self.shared.journal.lock().ids_of(&self.id, &decl.name);
             let staged = staging::stage_prepared(&self.dir, &decl.path, &target, |next| {
+                let checked = self.checked.as_ref();
+                if checked.is_some_and(|checked| !checked.is_what_was_copied(&decl.stored_as, next))
+                {
+                    return Err(CHANGED_SINCE_ITS_CHECK.into());
+                }
                 if super::extension_access::permissions(next, decl.crx)? != decl.permissions {
                     return Err("extension permissions changed; review plugin access again".into());
                 }

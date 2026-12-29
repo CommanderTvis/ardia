@@ -20,6 +20,11 @@ pub struct PluginPrograms {
 }
 
 impl PluginPrograms {
+    pub fn links_ardia(&self) -> bool {
+        self.plugin == "cli"
+            && matches!(&self.status, ProgramsStatus::Linked { linked, .. } if linked.iter().any(|program| program == "ardia"))
+    }
+
     pub fn can_relink(&self) -> bool {
         match &self.status {
             ProgramsStatus::Failed { .. } => true,
@@ -57,8 +62,15 @@ pub struct RemovalIdentity {
     pub folder_id: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug)]
+pub struct SecretsLeft {
+    pub meanwhile: String,
+    pub left: futures::channel::oneshot::Receiver<Option<String>>,
+}
+
+#[derive(Debug, Default)]
 pub struct PluginRemoval {
     pub removed: bool,
     pub reason: Option<String>,
+    pub secrets: Option<SecretsLeft>,
 }

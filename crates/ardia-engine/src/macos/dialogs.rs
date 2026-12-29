@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{call_json, ensure_bridge_host, ffi, submit_async};
+use super::{call_json, ensure_bridge_host, ffi, submit_async_untracked};
 use crate::error::{EngineError, EngineResult};
 use crate::reply::{Completion, Reply};
 use crate::types::{NativeView, NativeWindow, Rect};
@@ -155,7 +155,7 @@ impl Alert {
             Ok(window) => window,
             Err(error) => return Reply::err(error),
         };
-        submit_async(
+        submit_async_untracked(
             |json, request| unsafe { ffi::ardia_bridge_alert(json, window, request) },
             self,
             |completion: Completion| {
@@ -299,7 +299,7 @@ impl FilePanel {
             Ok(window) => window,
             Err(error) => return Reply::err(error),
         };
-        submit_async(
+        submit_async_untracked(
             |json, request| unsafe { ffi::ardia_bridge_file_panel(json, window, request) },
             self,
             |completion: Completion| {
@@ -372,9 +372,9 @@ fn show_share(
     if items.is_empty() {
         return Err(EngineError::bad_argument("there's nothing to share"));
     }
-    let view = anchor.live_object().ok_or_else(|| {
-        EngineError::bad_argument("sharing needs a view from the engine or retain_view")
-    })?;
+    let view = anchor
+        .live_object()
+        .ok_or_else(|| EngineError::bad_argument("sharing needs a view from the engine"))?;
     if !rect.is_valid() {
         return Err(EngineError::bad_argument(
             "sharing needs a finite rectangle",

@@ -72,20 +72,21 @@ pub fn mode_name(mode: EngineMode) -> &'static str {
     }
 }
 
-pub fn site_of(url: &str) -> Option<String> {
-    if url.is_empty() {
-        return None;
-    }
+fn web_url(url: &str) -> Option<url::Url> {
     let parsed = url::Url::parse(url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-    let host = parsed.host_str()?;
-    let site = match parsed.port() {
+    matches!(parsed.scheme(), "http" | "https").then_some(parsed)
+}
+
+fn site_key(parsed: &url::Url, host: &str) -> String {
+    match parsed.port() {
         Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
         None => format!("{}://{host}", parsed.scheme()),
-    };
-    Some(site.to_lowercase())
+    }
+}
+
+pub fn site_of(url: &str) -> Option<String> {
+    let parsed = web_url(url)?;
+    Some(site_key(&parsed, parsed.host_str()?))
 }
 
 pub fn site_label(site: &str) -> &str {
@@ -100,16 +101,9 @@ pub fn host_label(site: &str) -> String {
         .unwrap_or_else(|| site.to_owned())
 }
 
-fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
-    text.len() >= prefix.len()
-        && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
-}
+use ardia_browsing_core::url::starts_with_ignore_case;
 
-pub fn is_web_page_url(url: &str) -> bool {
-    ["http:", "https:", "file:"]
-        .iter()
-        .any(|scheme| starts_with_ignore_case(url, scheme))
-}
+pub use ardia_browsing_core::url::is_web_page_url;
 
 pub fn chromium_only(url: &str) -> bool {
     [
@@ -192,12 +186,46 @@ pub fn default_engine(settings: &Settings) -> PageEngine {
     single_engine(settings).unwrap_or(settings.page_engine)
 }
 
-pub fn rule_for(settings: &Settings, url: &str) -> Option<PageEngine> {
-    let site = site_of(url)?;
-    if single_engine(settings).is_some() {
-        return None;
+#[derive(Default)]
+pub struct SiteEngineRules {
+    pub exact: Option<PageEngine>,
+    pub inherited: Option<PageEngine>,
+}
+
+impl SiteEngineRules {
+    pub fn recommended(&self, settings: &Settings, url: &str) -> PageEngine {
+        mode_engine(settings, url)
+            .or(self.inherited)
+            .or_else(|| built_in_engine(settings, url))
+            .unwrap_or_else(|| default_engine(settings))
     }
-    settings.website_engines.get(&site).copied()
+}
+
+pub fn site_rules(settings: &Settings, url: &str) -> SiteEngineRules {
+    if settings.website_engines.is_empty() || single_engine(settings).is_some() {
+        return SiteEngineRules::default();
+    }
+    let Some(parsed) = web_url(url) else {
+        return SiteEngineRules::default();
+    };
+    let lookup = |host: &str| {
+        settings
+            .website_engines
+            .get(&site_key(&parsed, host))
+            .copied()
+    };
+    let exact = parsed.host_str().and_then(lookup);
+    let inherited = parsed.domain().and_then(|domain| {
+        domain
+            .match_indices('.')
+            .find_map(|(dot, _)| lookup(&domain[dot + 1..]))
+    });
+    SiteEngineRules { exact, inherited }
+}
+
+pub fn rule_for(settings: &Settings, url: &str) -> Option<PageEngine> {
+    let rules = site_rules(settings, url);
+    rules.exact.or(rules.inherited)
 }
 
 pub fn protected_video_site(url: &str) -> bool {
@@ -237,9 +265,7 @@ pub fn chosen_engine(settings: &Settings, url: &str) -> Option<PageEngine> {
 }
 
 pub fn recommended_engine_for(settings: &Settings, url: &str) -> PageEngine {
-    mode_engine(settings, url)
-        .or_else(|| built_in_engine(settings, url))
-        .unwrap_or_else(|| default_engine(settings))
+    site_rules(settings, url).recommended(settings, url)
 }
 
 pub fn engine_for_url(settings: &Settings, url: &str) -> PageEngine {
@@ -301,8 +327,17 @@ fn engine_of(state: &BrowserState, tab: &Tab, depth: usize) -> PageEngine {
 pub fn tab_engine(state: &BrowserState, tab_id: &str) -> PageEngine {
     state.tab(tab_id).map_or_else(
         || default_engine(&state.settings),
-        |tab| engine_of(state, tab, 0),
+        |tab| page_engine_of(state, tab),
     )
+}
+
+pub fn page_engine_of(state: &BrowserState, tab: &Tab) -> PageEngine {
+    engine_of(state, tab, 0)
+}
+
+pub fn has_loaded_page(state: &BrowserState, tab: &Tab) -> bool {
+    tab.live.engine_tab_id.is_some()
+        || (tab.page.has_page() && page_engine_of(state, tab) == PageEngine::Webkit)
 }
 
 pub fn engine_under_mode(state: &BrowserState, settings: &Settings, tab: &Tab) -> PageEngine {
@@ -494,6 +529,47 @@ mod tests {
         Settings::default()
     }
 
+    fn with_page_in(kind: crate::windows::WindowKind) -> (BrowserState, Tab) {
+        let mut state = BrowserState::from_session(
+            crate::persistence::session::SessionData::fresh(Default::default()),
+            1,
+        );
+        let ids = crate::ids::IdGen::with_launch("engine-pages");
+        let open = crate::Action::OpenWindow {
+            kind,
+            profile: None,
+            url: Some("https://page.example/".into()),
+            frame: None,
+        };
+        let window = state.apply(open, 2, &ids).expect("a window").window;
+        let window = window.expect("its id");
+        let tab = state.active_tab(window.as_str()).expect("its tab");
+        let tab = tab.as_ref().clone();
+        (state, tab)
+    }
+
+    #[test]
+    fn a_page_counts_as_loaded_in_either_engine() {
+        use crate::model::{PageKind, TabPage};
+        let (state, mut tab) = with_page_in(crate::windows::WindowKind::Main);
+        for (engine, kind, engine_tab, loaded) in [
+            (PageEngine::Webkit, PageKind::Loaded, None, true),
+            (PageEngine::Webkit, PageKind::Adopted, None, true),
+            (PageEngine::Webkit, PageKind::Idle, None, false),
+            (PageEngine::Webkit, PageKind::Asleep, None, false),
+            (PageEngine::Chromium, PageKind::Loaded, None, false),
+            (PageEngine::Chromium, PageKind::Loaded, Some("1"), true),
+        ] {
+            tab.engine = Some(engine);
+            tab.page = TabPage {
+                kind: kind.clone(),
+                ..TabPage::LOADED
+            };
+            tab.live.engine_tab_id = engine_tab.map(str::to_owned);
+            assert_eq!(has_loaded_page(&state, &tab), loaded, "{engine:?} {kind:?}");
+        }
+    }
+
     #[test]
     fn sites_are_scheme_host_and_port() {
         assert_eq!(
@@ -585,7 +661,7 @@ mod tests {
         );
         assert_eq!(
             engine_for_url(&s, "https://sub.example.com/a"),
-            PageEngine::Chromium
+            PageEngine::Webkit
         );
         s.engine_mode = EngineMode::Chromium;
         assert_eq!(

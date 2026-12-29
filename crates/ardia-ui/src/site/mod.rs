@@ -1,10 +1,14 @@
+pub mod choices;
 pub mod controls;
 pub mod menus;
 pub mod model;
+mod origin;
 pub mod parts;
 pub mod prompts;
 pub mod render;
+pub mod seat;
 pub mod selection;
+pub mod spec;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,19 +18,13 @@ use ardia_state::TabId;
 use ardia_state::windows::Popover;
 use gpui::{Context, Task, Window};
 
+use crate::HostCommand;
 use crate::msg::Msg;
+use crate::popovers::closing::SitePanelAnimation;
 use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
 
 pub use model::{SiteAnswer, SitePage, SitePanel};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Expanded {
-    #[default]
-    None,
-    Connection,
-    More,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SiteMsg {
@@ -36,10 +34,9 @@ pub enum SiteMsg {
     ExternalAlways { id: String, on: bool },
     SelectDevice { chooser: i32, index: usize },
     OfferRemember(bool),
-    Expand(Expanded),
     ZoomHover(bool),
     ZoomChanged(TabId),
-    SelectionChanged,
+    ZoomCommand(TabId),
     OpenIn(TabId, Option<ardia_state::model::PageEngine>),
     TogglePageEngine(TabId),
     ToggleAdaptiveDarkMode(TabId),
@@ -75,12 +72,12 @@ pub fn page_surface_left(anchor: PageAnchor, surface: PageSurface, pane: f32, wi
 
 #[derive(Default)]
 pub struct SiteUi {
-    expanded: RefCell<Option<(TabId, Expanded)>>,
+    controls_scroll: gpui::ScrollHandle,
     pub chosen_username: Option<(String, String)>,
     pub external_always: Option<(String, bool)>,
     pub device_selected: Option<(i32, usize)>,
     pub offer_remember: bool,
-    pub zoom_bubble: bool,
+    zoom_bubble: Option<SitePanelAnimation>,
     zoom_target: Option<TabId>,
     pub zoom_hovered: bool,
     pub selection_shown: Option<(TabId, model::PageSelection)>,
@@ -107,6 +104,26 @@ impl SiteUi {
         }
     }
 
+    pub(crate) fn zoom_target(&self) -> Option<&TabId> {
+        self.zoom_target.as_ref()
+    }
+
+    pub(crate) fn zoom_bubble(&self) -> bool {
+        self.zoom_bubble.is_some()
+    }
+
+    pub(crate) fn panel_animation(
+        &self,
+        shown: Option<&Popover>,
+        immediate: Option<&Popover>,
+    ) -> SitePanelAnimation {
+        match (shown, immediate) {
+            (_, Some(Popover::SiteControls)) => SitePanelAnimation::Still,
+            (Some(Popover::Zoom), _) => self.zoom_bubble.unwrap_or(SitePanelAnimation::Animated),
+            _ => SitePanelAnimation::Animated,
+        }
+    }
+
     pub fn note_visible(&self, key: &str) {
         let mut seen = self.seen.borrow_mut();
         if !seen.contains_key(key) {
@@ -129,7 +146,6 @@ impl SiteUi {
     pub fn note_panel_closed(&self) {
         self.refreshed.borrow_mut().take();
         self.featured.borrow_mut().take();
-        self.expanded.borrow_mut().take();
     }
 
     pub fn featured(
@@ -149,16 +165,6 @@ impl SiteUi {
                 list
             }
             None => Vec::new(),
-        }
-    }
-
-    pub fn expanded_for(&self, tab: &TabId) -> Expanded {
-        if let Some((known, section)) = self.expanded.borrow().as_ref()
-            && known == tab
-        {
-            *section
-        } else {
-            Expanded::None
         }
     }
 
@@ -197,7 +203,7 @@ impl SiteUi {
         let Some(visible) = visible else {
             return false;
         };
-        let appear = crate::primitives::tokens::duration::BASE.as_millis() as u64;
+        let appear = crate::primitives::tokens::duration::base().as_millis() as u64;
         model::prompt_input_allowed(
             self.millis(visible) + OFFSET + appear,
             0,
@@ -207,45 +213,85 @@ impl SiteUi {
     }
 }
 
-impl BrowserWindowView {
-    pub(crate) fn site_msg(&mut self, msg: SiteMsg, window: &mut Window, cx: &mut Context<Self>) {
+pub enum SiteStep {
+    Done,
+    Then(Vec<Msg>),
+    Window(SiteMsg),
+}
+
+impl SiteUi {
+    pub fn prompt_msg(&mut self, msg: SiteMsg, host: &dyn crate::host::UiHost) -> SiteStep {
         match msg {
+            SiteMsg::Answer(
+                _,
+                SiteAnswer::SearchSelection { .. }
+                | SiteAnswer::DismissSelection
+                | SiteAnswer::Popups(_),
+            ) => return SiteStep::Window(msg),
             SiteMsg::Answer(tab, answer) => {
-                self.site_answer(tab, answer, window, cx);
+                match &answer {
+                    SiteAnswer::ExternalApp { .. } => self.external_always = None,
+                    SiteAnswer::ChooseDevice { .. } | SiteAnswer::CancelDevice(_) => {
+                        self.device_selected = None
+                    }
+                    SiteAnswer::EngineOffer { .. } => self.offer_remember = false,
+                    _ => {}
+                }
+                host.send(HostCommand::SiteAnswer(tab, answer));
             }
             SiteMsg::Guarded { key, then } => {
-                if self.site.input_allowed(&key, motion_clock::now()) {
-                    for msg in then {
-                        self.handle(msg, window, cx);
-                    }
+                if self.input_allowed(&key, motion_clock::now()) {
+                    return SiteStep::Then(then);
                 }
             }
             SiteMsg::ChooseUsername { key, name } => {
-                self.site.chosen_username = Some((key, name));
+                self.chosen_username = Some((key, name));
             }
             SiteMsg::ExternalAlways { id, on } => {
-                if self
-                    .site
-                    .input_allowed(&format!("external:{id}"), motion_clock::now())
-                {
-                    self.site.external_always = Some((id, on));
+                if self.input_allowed(&format!("external:{id}"), motion_clock::now()) {
+                    self.external_always = Some((id, on));
                 }
             }
             SiteMsg::SelectDevice { chooser, index } => {
-                self.site.device_selected = Some((chooser, index));
+                self.device_selected = Some((chooser, index));
             }
-            SiteMsg::OfferRemember(on) => self.site.offer_remember = on,
+            SiteMsg::OfferRemember(on) => self.offer_remember = on,
             SiteMsg::OpenIn(tab, Some(engine)) => {
-                self.host
-                    .page_engine_command(crate::host::PageEngineCommand::OpenIn { tab, engine });
+                host.page_engine_command(crate::host::PageEngineCommand::OpenIn { tab, engine });
             }
             SiteMsg::OpenIn(tab, None) => {
-                self.host
-                    .page_engine_command(crate::host::PageEngineCommand::Reset(tab));
+                host.page_engine_command(crate::host::PageEngineCommand::Reset(tab));
             }
             SiteMsg::TogglePageEngine(tab) => {
-                self.host
-                    .page_engine_command(crate::host::PageEngineCommand::Toggle(tab));
+                host.page_engine_command(crate::host::PageEngineCommand::Toggle(tab));
+            }
+            SiteMsg::ToggleAdaptiveDarkMode(_)
+            | SiteMsg::ZoomHover(_)
+            | SiteMsg::ZoomChanged(_)
+            | SiteMsg::ZoomCommand(_) => return SiteStep::Window(msg),
+        }
+        SiteStep::Done
+    }
+}
+
+impl BrowserWindowView {
+    pub(crate) fn site_msg(&mut self, msg: SiteMsg, window: &mut Window, cx: &mut Context<Self>) {
+        match self.site.prompt_msg(msg, self.host.as_ref()) {
+            SiteStep::Done => {}
+            SiteStep::Then(then) => {
+                for msg in then {
+                    self.handle(msg, window, cx);
+                }
+            }
+            SiteStep::Window(msg) => self.window_site_msg(msg, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn window_site_msg(&mut self, msg: SiteMsg, window: &mut Window, cx: &mut Context<Self>) {
+        match msg {
+            SiteMsg::Answer(tab, answer) => {
+                self.site_answer(tab, answer, window, cx);
             }
             SiteMsg::ToggleAdaptiveDarkMode(tab) => {
                 if let Some(tab) = self.state.tab(tab.as_str()).filter(|tab| {
@@ -256,30 +302,22 @@ impl BrowserWindowView {
                     }
                 }
             }
-            SiteMsg::Expand(section) => {
-                let tab = self.active_tab().map(|t| t.id.clone());
-                let current = tab
-                    .as_ref()
-                    .map_or(Expanded::None, |tab| self.site.expanded_for(tab));
-                let next = if current == section {
-                    Expanded::None
-                } else {
-                    section
-                };
-                *self.site.expanded.borrow_mut() = tab.map(|tab| (tab, next));
-            }
             SiteMsg::ZoomHover(over) => {
                 self.site.zoom_hovered = over;
                 if over {
                     self.site.zoom_timer = None;
-                } else if self.site.zoom_bubble {
+                } else if self.site.zoom_bubble() {
                     self.start_zoom_timer(window, cx);
                 }
             }
-            SiteMsg::ZoomChanged(tab) => self.zoom_changed_by_user(tab, window, cx),
-            SiteMsg::SelectionChanged => self.selection_changed(cx),
+            SiteMsg::ZoomChanged(tab) => {
+                self.zoom_changed_by_user(tab, SitePanelAnimation::Animated, window, cx);
+            }
+            SiteMsg::ZoomCommand(tab) => {
+                self.zoom_changed_by_user(tab, SitePanelAnimation::InstantEntry, window, cx);
+            }
+            _ => {}
         }
-        cx.notify();
     }
 
     fn site_answer(
@@ -290,11 +328,6 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) {
         match &answer {
-            SiteAnswer::ExternalApp { .. } => self.site.external_always = None,
-            SiteAnswer::ChooseDevice { .. } | SiteAnswer::CancelDevice(_) => {
-                self.site.device_selected = None
-            }
-            SiteAnswer::EngineOffer { .. } => self.site.offer_remember = false,
             SiteAnswer::SearchSelection {
                 text,
                 platform,
@@ -307,7 +340,10 @@ impl BrowserWindowView {
                 if query.is_empty() {
                     return;
                 }
-                let url = self.state.default_search_engine().search_url(&query);
+                let url = self
+                    .state
+                    .default_search_engine(&self.state.tab_profile(&tab))
+                    .search_url(&query);
                 let mode = selection_open_mode(*platform, *shift, *alt);
                 crate::pages::bookmarks::open::open_url(&self.host, &self.window_id, &url, mode);
                 return;
@@ -321,7 +357,7 @@ impl BrowserWindowView {
             SiteAnswer::Popups(_) => self.close_site_popover(&Popover::BlockedPopups, window, cx),
             _ => {}
         }
-        self.host.site_answer(tab, answer);
+        self.host.send(HostCommand::SiteAnswer(tab, answer));
     }
 
     fn close_site_popover(
@@ -346,7 +382,13 @@ impl BrowserWindowView {
         }
     }
 
-    fn zoom_changed_by_user(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+    fn zoom_changed_by_user(
+        &mut self,
+        tab: TabId,
+        animation: SitePanelAnimation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let open = self
             .state
             .window(self.window_id.as_str())
@@ -357,7 +399,7 @@ impl BrowserWindowView {
         self.site.zoom_target = Some(tab);
         if open.is_none() {
             ardia_telemetry::counts::count("zoom_bubbles_shown");
-            self.site.zoom_bubble = true;
+            self.site.zoom_bubble = Some(animation);
             self.dispatch(
                 ardia_state::Action::SetPopover {
                     window: self.window_id.clone(),
@@ -367,7 +409,10 @@ impl BrowserWindowView {
                 cx,
             );
         }
-        if self.site.zoom_bubble {
+        if self.site.zoom_bubble() {
+            if animation == SitePanelAnimation::InstantEntry {
+                self.site.zoom_bubble = Some(animation);
+            }
             self.start_zoom_timer(window, cx);
         }
     }
@@ -377,16 +422,16 @@ impl BrowserWindowView {
             self.site.zoom_timer = None;
             return;
         }
+        let close_at = crate::sidebar::motion_clock::now()
+            + Duration::from_millis(model::ZOOM_BUBBLE_TIMEOUT_MS);
         self.site.zoom_timer = Some(cx.spawn_in(_window, async move |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(model::ZOOM_BUBBLE_CLOSE_MS))
+            crate::sidebar::motion_clock::sleep_until(cx.background_executor().clone(), close_at)
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.site.zoom_timer = None;
-                if !view.site.zoom_bubble {
+                if view.site.zoom_bubble.take().is_none() {
                     return;
                 }
-                view.site.zoom_bubble = false;
                 view.close_site_popover(&Popover::Zoom, window, cx);
                 cx.notify();
             });
@@ -398,7 +443,7 @@ impl BrowserWindowView {
             if !promotes_bubble {
                 self.site.zoom_target = None;
             }
-            self.site.zoom_bubble = false;
+            self.site.zoom_bubble = None;
             self.site.zoom_timer = None;
         }
         if *popover == Popover::SiteControls {
@@ -430,7 +475,7 @@ impl BrowserWindowView {
         }
         self.site.selection_timer = Some(cx.spawn(async move |view, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(model::SELECTION_SHOW_DELAY_MS))
+                .timer(Duration::from_millis(model::SELECTION_SETTLE_MS))
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.site.selection_timer = None;
