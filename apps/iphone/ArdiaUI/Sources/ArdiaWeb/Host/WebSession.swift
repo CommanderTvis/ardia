@@ -31,6 +31,9 @@ public final class WebSession {
   @ObservationIgnored public var skipDataDetection = false
   #endif
   @ObservationIgnored weak var model: AppModel?
+  #if os(iOS)
+  @ObservationIgnored private let wallet = WalletPresenter()
+  #endif
   @ObservationIgnored private var liveOwnerID: UUID?
   @ObservationIgnored private var tabs: [String: WebTab] = [:]
   @ObservationIgnored private var privateStore: WKWebsiteDataStore?
@@ -41,7 +44,12 @@ public final class WebSession {
   @ObservationIgnored public var sites: SiteStore?
   @ObservationIgnored public var configureWebView: ((WKWebView, Bool) -> Void)?
   @ObservationIgnored public var prepareNavigation: ((WKWebView, String?, Bool) -> Void)?
+  @ObservationIgnored public var retryStarted: ((_ failed: String, _ started: UUID) -> Void)?
+  @ObservationIgnored public var emptyTabClosed: ((String) -> Void)?
   @ObservationIgnored public var opensAppLinks: () -> Bool = { false }
+  @ObservationIgnored public var openUniversalLink: (URL) async -> Bool = { url in
+    await UIApplication.shared.open(url, options: [.universalLinksOnly: true])
+  }
   @ObservationIgnored public internal(set) var neverSave = NeverSaveList()
   @ObservationIgnored private var pendingSaves: [UUID: PendingSave] = [:]
   @ObservationIgnored public var background: any BackgroundWork = ImmediateBackgroundWork()
@@ -62,6 +70,13 @@ public final class WebSession {
     didSet {
       if oldValue.keepsPlaying && !mediaPreferences.keepsPlaying { cancelVideoDeparture() }
       if mediaPreferences != oldValue { nowPlaying?.update() }
+    }
+  }
+  @ObservationIgnored public var swipeNavigation: SwipeNavigationMode = .screenEdges {
+    didSet {
+      guard swipeNavigation != oldValue else { return }
+      for tab in tabs.values { tab.applySwipeNavigation(swipeNavigation) }
+      peek?.tab.applySwipeNavigation(swipeNavigation)
     }
   }
   @ObservationIgnored private var departingVideos: [() -> Void] = []
@@ -86,6 +101,10 @@ public final class WebSession {
     downloads.onFailure = { [weak self] name, reason in
       self?.model?.toasts.show(.downloadFailed(file: name, detail: reason.detail))
     }
+    #if os(iOS)
+    wallet.showsPrivate = { [weak self] in self?.model?.showsPrivatePage == true }
+    downloads.onPass = { [weak self] file, isPrivate in self?.wallet.offer(file, isPrivate: isPrivate) }
+    #endif
     #if canImport(ActivityKit)
     downloads.observer = liveActivities
     #endif
@@ -105,6 +124,11 @@ public final class WebSession {
         MainActor.assumeIsolated { self?.cancelVideoDeparture() }
       },
     ]
+    #if os(iOS)
+    appObservers.append(center.addObserver(forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.wallet.update() }
+    })
+    #endif
     if #available(iOS 27, *) {
       appObservers.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.cancelVideoDeparture() }
@@ -123,7 +147,9 @@ public final class WebSession {
     haptics = model.haptics
     model.selectedTabLoader = { [weak self, weak model] validated in
       guard let self, let model, let selected = model.selectedTab, let url = NavigationPolicy.pageLink(validated.url) else { return false }
-      self.tab(for: selected).load(url)
+      let tab = self.tab(for: selected)
+      tab.retry = nil
+      tab.load(url)
       return true
     }
     model.pageCommands = self
@@ -162,6 +188,7 @@ public final class WebSession {
     if let peek, peek.sourceID != core.id { closePeek() }
     let next = tab(for: core)
     if liveTabID != core.id {
+      if model?.shell.surface == .browsing, let opener = liveTab { next.continueBackground(from: opener) }
       liveTab?.park()
       liveTabID = core.id
     }
@@ -245,6 +272,9 @@ public final class WebSession {
   }
 
   private func appWillResignActive() {
+    #if os(iOS)
+    wallet.isActive = false
+    #endif
     pictureInPictureReturn.resignedActive()
     cancelVideoDeparture()
     guard mediaPreferences.keepsPlaying else { return }
@@ -284,6 +314,9 @@ public final class WebSession {
   }
 
   private func appDidBecomeActive() {
+    #if os(iOS)
+    wallet.isActive = true
+    #endif
     cancelVideoDeparture()
     mediaDeparture.returned()
     floatGrace?.cancel()
@@ -335,6 +368,10 @@ public final class WebSession {
     liveTab?.setInsets(top: top, bottom: bottom)
   }
 
+  public func expandBars() {
+    for tab in tabs.values { tab.expandBar() }
+  }
+
   func configuration(isPrivate: Bool) -> WKWebViewConfiguration {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = isPrivate ? privateDataStore() : .default()
@@ -370,6 +407,9 @@ public final class WebSession {
     certificateExceptions.forgetPrivate()
     snapshots.forgetPrivate()
     downloads.forgetPrivate()
+    #if os(iOS)
+    wallet.forgetPrivate()
+    #endif
   }
 
   public var tabIDsInUse: Set<String> {
@@ -433,10 +473,12 @@ public final class WebSession {
     guard let model, NavigationPolicy.isWebPage(url) else { return }
     do {
       let validated = try model.core.validateExternalUrl(url.absoluteString, source: .page)
+      let openerId = peek.flatMap { $0.tab === tab ? $0.sourceID : nil } ?? tab.id
       if background {
-        model.openPageInBackground(validated, isPrivate: tab.isPrivate)
+        model.openPageInBackground(validated, isPrivate: tab.isPrivate, openerId: openerId)
       } else {
-        model.openPage(validated, isPrivate: tab.isPrivate)
+        guard model.openPage(validated, isPrivate: tab.isPrivate, openerId: openerId), let opened = model.selectedTab else { return }
+        self.tab(for: opened).openedFrom = openerId
       }
     } catch {
       model.toasts.show(.noAppCanOpen())
@@ -472,6 +514,7 @@ struct PendingSave {
   let origin: LoginOrigin
   let username: String
   let password: String
+  let profile: String
   let heldAt: TimeInterval
 }
 
@@ -502,10 +545,10 @@ extension WebSession {
     }
   }
 
-  func holdPendingSave(_ offer: SaveOffer, password: String) {
+  func holdPendingSave(_ offer: SaveOffer, password: String, profile: String) {
     let now = ProcessInfo.processInfo.systemUptime
     pendingSaves = pendingSaves.filter { now - $0.value.heldAt < LoginArming.keptFor }
-    pendingSaves[offer.id] = PendingSave(origin: offer.origin, username: offer.username, password: password, heldAt: now)
+    pendingSaves[offer.id] = PendingSave(origin: offer.origin, username: offer.username, password: password, profile: profile, heldAt: now)
   }
 
   func commitPendingSave(_ offer: SaveOffer) {
@@ -514,7 +557,7 @@ extension WebSession {
     else { return }
     let vault = loginVault
     Task { [weak self] in
-      switch await vault.save(origin: pending.origin, username: pending.username, password: pending.password) {
+      switch await vault.save(origin: pending.origin, username: pending.username, password: pending.password, profile: pending.profile) {
       case .saved: self?.haptics?.play(.success)
       case .cancelled: break
       case .failed: self?.model?.toasts.show(Toast(key: "password-save-failed", title: "Ardia couldn’t save this password.", tone: .warning, outcome: .error))
@@ -576,7 +619,18 @@ extension WebSession: PageCommands {
     existingTab(tabID)?.captureLiveSnapshot()
   }
   public var pageHasApp: Bool { selected?.pageApp != nil }
-  public func openInApp() { selected?.openInApp() }
+  public func openInApp() {
+    Task { await openInAppNow() }
+  }
+
+  func openInAppNow() async {
+    if let selected {
+      await selected.openInAppNow()
+    } else if let raw = model?.selectedTab?.url, let url = URL(string: raw), NavigationPolicy.isWebPage(url) {
+      let opened = await openUniversalLink(url)
+      if !opened { model?.toasts.show(.noAppCanOpen()) }
+    }
+  }
   public func startHidingItems() { selected?.startElementZap() }
   public func showHiddenItems() { selected?.showHiddenItems() }
 }

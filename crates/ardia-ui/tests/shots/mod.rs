@@ -6,6 +6,7 @@ mod drag_and_drop;
 mod edge_reveal;
 mod favicons;
 mod fixtures;
+mod frameless_cards;
 mod golden;
 mod handoff;
 mod input;
@@ -56,8 +57,22 @@ fn headless() -> HeadlessAppContext {
     cx.text_system()
         .add_fonts(golden::fonts())
         .expect("the bundled fonts load");
+    assert!(
+        cx.text_system()
+            .all_font_names()
+            .iter()
+            .any(|family| family == "IBM Plex Sans"),
+        "this build has no text system, so the pictures would have no text"
+    );
     cx.update(bind_global_keybindings);
     cx
+}
+
+fn paint_groups_like_a_real_window(cx: &mut HeadlessAppContext, window: AnyWindowHandle) {
+    cx.set_window_composites_opacity_groups(
+        window,
+        ardia_state::platform::Platform::current().is_mac(),
+    );
 }
 
 fn shots_dir() -> PathBuf {
@@ -142,6 +157,16 @@ impl Shot {
                 )
             })
             .expect("the window opens");
+        Shot::of(cx, host, window, handle)
+    }
+
+    fn of(
+        mut cx: HeadlessAppContext,
+        host: Arc<MockUiHost>,
+        window: WindowId,
+        handle: AnyWindowHandle,
+    ) -> Shot {
+        paint_groups_like_a_real_window(&mut cx, handle);
         Shot {
             cx,
             host,
@@ -177,12 +202,7 @@ impl Shot {
                 ardia_ui::open_settings_window(shared, cx)
             })
             .expect("settings open");
-        Shot {
-            cx,
-            host,
-            window: WindowId::new("settings"),
-            handle,
-        }
+        Shot::of(cx, host, WindowId::new("settings"), handle)
     }
 
     fn settle(&mut self) {
@@ -563,6 +583,26 @@ pub fn main() {
         (
             "classic-strip-peek",
             edge_reveal::film_the_classic_strip_peeking_from_the_top_edge,
+        ),
+        (
+            "frameless-sidebar",
+            frameless_cards::film_the_hidden_sidebar_sliding_out_of_a_frameless_window,
+        ),
+        (
+            "frameless-page",
+            frameless_cards::film_the_page_beside_the_docked_sidebar,
+        ),
+        (
+            "frameless-split",
+            frameless_cards::shoot_the_split_beside_the_docked_sidebar,
+        ),
+        (
+            "frameless-peek",
+            frameless_cards::shoot_peek_in_a_frameless_window,
+        ),
+        (
+            "settings-rounded-corners",
+            frameless_cards::shoot_the_rounded_corners_row_in_settings,
         ),
         ("overlay-top", overlay_stage::shoot_the_top_corner_overlays),
         ("overlay-centre", overlay_stage::shoot_the_centred_overlays),
