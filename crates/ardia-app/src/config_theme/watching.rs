@@ -23,6 +23,18 @@ pub(super) type UsedWatcher = Option<Arc<FolderWatcher>>;
 #[cfg(test)]
 pub(super) type Meanwhile = Box<dyn FnOnce(&Arc<FolderWatcher>) + Send>;
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Step {
+    ConfigRead,
+    ThemeRead,
+    Planned,
+    Watched,
+}
+
+#[cfg(test)]
+pub(super) type AtStep = Box<dyn FnMut(&ConfigTheme, Step) + Send>;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Watched {
     paths: Vec<String>,
@@ -137,6 +149,8 @@ impl ConfigTheme {
 
     pub(super) fn follow_links(&self, name: &ThemeName, used: &mut UsedWatcher) {
         let next = self.to_watch(name);
+        #[cfg(test)]
+        self.at_step(Step::Planned);
         let mut watched = self.watched.lock();
         if *watched == next {
             return;
@@ -145,21 +159,23 @@ impl ConfigTheme {
             let watcher = used.get_or_insert(live);
             watcher.watch_with_names(next.paths.clone(), next.names.clone());
             *watched = next;
+            drop(watched);
             #[cfg(test)]
             self.run_meanwhile(watcher);
+            #[cfg(test)]
+            self.at_step(Step::Watched);
         }
     }
 
     pub(super) fn until_the_watch_holds(&self, mut read: impl FnMut() -> bool) -> bool {
         let mut changed = false;
-        for _ in 0..MAX_LINKS {
+        loop {
             let before = self.watched.lock().clone();
             changed |= read();
             if *self.watched.lock() == before {
-                break;
+                return changed;
             }
         }
-        changed
     }
 
     pub fn watch(self: &Arc<Self>) {
@@ -246,6 +262,14 @@ impl ConfigTheme {
         let meanwhile = self.meanwhile.lock().take();
         if let Some(meanwhile) = meanwhile {
             meanwhile(watcher);
+        }
+    }
+
+    pub(super) fn at_step(&self, step: Step) {
+        let run = self.at_each_step.lock().take();
+        if let Some(mut run) = run {
+            run(self, step);
+            *self.at_each_step.lock() = Some(run);
         }
     }
 

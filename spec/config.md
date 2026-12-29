@@ -26,8 +26,13 @@ and plugins come only from the app's own folder. The app watches all three place
 On Linux and Windows the app watches single files in these folders: `config.json`, `hooks.json` and the file of the
 chosen theme, with the links on the way to each. It never watches the folder with everything in it: on Linux
 `~/.config/ardia/` can also hold the browser profile of an earlier version, and a link can lead into a large folder
-tree (#19121). macOS can only watch a whole folder tree, so there it watches the config folder. A link's target is
-watched as a single file there too.
+tree (#19121).
+
+macOS can only watch whole folder trees (FSEvents), so there the app keeps watching the config folder. The browser
+profile isn't in it on macOS, but in `~/Library/Application Support/`. A link's target is watched as a single file there
+too, with one exception: `config.json`, the chosen theme or `hooks.json` can link to a file that doesn't exist yet, in a
+folder that also holds the config folder, such as `~` or `~/.config`. Creating or editing that file isn't noticed then.
+It is read at the next change in the config folder, such as saving `config.json` again, or at the next start.
 
 `hooks.json` can be a link on every system, as in a dotfiles setup. A change to the file behind it, or to a link on the
 way there, counts at once. The app watches that file and those links, not the folder they are in.

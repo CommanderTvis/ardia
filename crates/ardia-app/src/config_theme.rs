@@ -117,6 +117,8 @@ pub struct ConfigTheme {
     watched: Mutex<watching::Watched>,
     #[cfg(test)]
     meanwhile: Mutex<Option<watching::Meanwhile>>,
+    #[cfg(test)]
+    at_each_step: Mutex<Option<watching::AtStep>>,
     problems_hook: Mutex<Option<ProblemsHook>>,
     width_hook: Mutex<Option<WidthHook>>,
     settings_hook: Mutex<Option<SettingsHook>>,
@@ -144,6 +146,8 @@ impl ConfigTheme {
             watched: Mutex::new(watching::Watched::default()),
             #[cfg(test)]
             meanwhile: Mutex::new(None),
+            #[cfg(test)]
+            at_each_step: Mutex::new(None),
             problems_hook: Mutex::new(None),
             data_dir: None,
             width_hook: Mutex::new(None),
@@ -328,6 +332,8 @@ impl ConfigTheme {
         let mut problems = Vec::new();
         let mut settings = None;
         let named = self.named(&mut problems, &mut settings);
+        #[cfg(test)]
+        self.at_step(watching::Step::ConfigRead);
         if self.stopped() {
             return false;
         }
@@ -352,6 +358,8 @@ impl ConfigTheme {
             (choice, std::mem::take(&mut shown.last_good))
         };
         let roles = Self::roles_of(&dir, &name, &mut last_good, &mut problems);
+        #[cfg(test)]
+        self.at_step(watching::Step::ThemeRead);
         self.follow_links(&name, used);
         let key = name.key();
         let mut shown = self.shown.lock();

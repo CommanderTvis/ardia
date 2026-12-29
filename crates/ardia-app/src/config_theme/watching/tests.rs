@@ -6,6 +6,8 @@ use parking_lot::Mutex;
 use super::*;
 use crate::plugins::folders::hooks_folders;
 
+mod every_order;
+
 fn scratch() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -406,6 +408,16 @@ fn save_every_way(setup: &str) {
             seen("an edit of that file", &in_place);
         }
         _ => {
+            if setup == "own theme" {
+                let themes = hooks.join("themes");
+                std::fs::write(root.join("b/ardia/dusk.json"), "{}").unwrap();
+                seen("a link in the place of the themes folder", &|_| {
+                    let _ = std::fs::rename(&themes, root.join("themes-before"));
+                    relink(&root.join("b/ardia"), &themes);
+                });
+                seen("an edit behind that link", &in_place);
+                std::fs::remove_file(&themes).unwrap();
+            }
             seen("a folder made again", &|text| {
                 std::fs::remove_dir_all(&hooks).unwrap();
                 make_folders();
