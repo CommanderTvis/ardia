@@ -1795,11 +1795,14 @@ fn split_row_body(
                 .as_str(),
             key,
         );
+    let partner = tabs
+        .iter()
+        .any(|t| crate::sidebar::pinned_split::partners_active(c, &t.id));
     let row = row_shell(
         row_id("split", split.id.as_str()),
         c,
         paint_active,
-        false,
+        partner,
         0.0,
     )
     .debug_selector({

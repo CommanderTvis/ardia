@@ -52,8 +52,10 @@ pub fn split_partner(
         return false;
     };
     state.split_of(active.as_str()).is_some_and(|split| {
-        split.contains(tab.as_str())
-            && ardia_state::tidy::split_row_panes_of(state, split).is_empty()
+        split.contains(tab.as_str()) && {
+            let row = ardia_state::tidy::split_row_panes_of(state, split);
+            !(row.contains(active) && row.contains(tab))
+        }
     })
 }
 
