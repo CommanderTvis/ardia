@@ -60,12 +60,14 @@ internal class ChromiumPage(
     private var gestureListener: GestureStateListener? = null
     private var visit = setup.firstVisit
     private val audibleMediaIds = mutableSetOf<Int>()
+    private var visibilityGeneration = 0L
     @Volatile private var flinging = false
     val isPlayingAudio get() = audibleMediaIds.isNotEmpty() && contents?.isAudioMuted != true
     private val contents get() = tab?.takeUnless { it.isDestroyed }?.webContents?.takeUnless { it.isDestroyed }
     private val navigation get() = contents?.navigationController
 
     fun show(surface: ArdiaTabManager) {
+        visibilityGeneration += 1
         ensureLive(surface, foreground = true)
         view.value = surface
     }
@@ -221,6 +223,7 @@ internal class ChromiumPage(
     }
 
     fun hide() {
+        visibilityGeneration += 1
         flinging = false
         view.value = null
         tab?.takeUnless { it.isDestroyed }?.webContents?.updateWebContentsVisibility(Visibility.HIDDEN)
@@ -335,6 +338,7 @@ internal class ChromiumPage(
     override suspend fun snapshot(maxWidth: Int, windowCopy: Boolean): Capture? {
         if (!windowCopy || flinging) return null
         val hostView = view.value ?: return null
+        val generation = visibilityGeneration
         if (!hostView.isAttachedToWindow || !hostView.isShown || hostView.width <= 0 || hostView.height <= 0 || !hostView.isHardwareAccelerated) return null
         val window = hostView.context.findActivity()?.window ?: return null
         val location = IntArray(2)
@@ -356,7 +360,7 @@ internal class ChromiumPage(
                 continuation.resume(false, onCancellation = { _, _, _ -> bitmap.recycle() })
             }
         }
-        if (!ok || view.value !== hostView || flinging) {
+        if (!ok || view.value !== hostView || visibilityGeneration != generation || flinging) {
             bitmap.recycle()
             return null
         }
