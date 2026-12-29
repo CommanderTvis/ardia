@@ -3607,9 +3607,7 @@ mod little_frame_tests {
         let link = engine
             .simulate_link_tab(engine_window, opener_page, "foreground_tab")
             .expect("Chromium inserts the link's tab");
-        engine
-            .set_page(link, url, false)
-            .expect("page");
+        engine.set_page(link, url, false).expect("page");
         engine.emit(ardia_engine::EngineEvent::UrlChanged {
             tab: link,
             url: url.into(),
