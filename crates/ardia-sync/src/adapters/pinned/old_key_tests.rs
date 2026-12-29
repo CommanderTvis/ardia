@@ -6,7 +6,9 @@ use ardia_state::groups::{MAX_GROUP_DEPTH, TabGroup, pinned_group_members};
 use ardia_state::model::TabPin;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::sync_engine::IndexSet;
-use ardia_state::sync_engine::scope::{ApplyRecords, ScopeState, SyncRecord};
+use ardia_state::sync_engine::scope::{
+    Adapter, ApplyRecords, ExtractContext, ScopeState, SyncRecord,
+};
 use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, GroupId, TabId, WindowId};
 use serde_json::{Value, json};
@@ -304,7 +306,8 @@ fn applied_with(
     let records = ApplyRecords::new(&scope, 2, 0, true, &held);
     let visible = scope.visible("pin");
     let changed: IndexSet<String> = changed.iter().cloned().collect();
-    let applied = pinned_state(s, &default_profile(), &visible, &changed, &records, left);
+    let known = (left, &super::told_pages::HeldPages::default());
+    let applied = pinned_state(s, &default_profile(), &visible, &changed, &records, known);
     let applied = applied.expect("a window to put pins in");
     (applied.state, applied.open_elsewhere)
 }
@@ -2480,5 +2483,372 @@ fn a_new_own_address_is_not_lost_when_somebody_else_renames_the_pin() {
         for m in &macs {
             pinned_tab(m, NEWS);
         }
+    }
+}
+
+fn sleep_during_the_next_write(m: &Mac, tab: &TabId) {
+    let (tab, mut is_done) = (tab.clone(), false);
+    *m.engine.host.before_install.lock() =
+        Some(Box::new(move |store: &ardia_state::BrowserStore| {
+            if !std::mem::replace(&mut is_done, true) {
+                let tabs = vec![tab.clone()];
+                store.dispatch(Action::SleepTabs { tabs }).unwrap();
+            }
+        }));
+}
+
+#[test]
+fn a_page_that_waits_is_kept_if_its_tab_falls_asleep_during_the_same_sync() {
+    let mut lost = Vec::new();
+    for place in PLACES {
+        let (macs, _folder) = three_with_a_pin(place, false);
+        let [a, b, c] = &macs;
+        make(a, Change::Renames);
+        a.cycles(1);
+        let tab = pinned_tab(b, MAIL);
+        show(b, &tab, NEWS, "News");
+        let window = b.store.snapshot().tabs[&tab].window_id.clone();
+        open(b, &window, OTHER);
+        sleep_during_the_next_write(b, &tab);
+        assert!(!b.store.snapshot().tabs[&tab].page.is_asleep());
+        b.cycles(1);
+        *b.engine.host.before_install.lock() = None;
+        let s = b.store.snapshot();
+        assert!(s.tabs[&tab].page.is_asleep(), "{place:?}: it fell asleep");
+        if s.tabs[&tab].url != NEWS {
+            lost.push(place);
+        }
+        assert!(has(b, Change::Renames), "{place:?}: the name has arrived");
+        b.cycles(1);
+        c.cycles(1);
+        assert_eq!(
+            page_told(c).1,
+            "News",
+            "{place:?}: it goes out with the next sync"
+        );
+        settle(&[b, a, c]);
+        settle(&[a, b, c]);
+        for m in &macs {
+            assert!(has(m, Change::Renames), "{place:?}: {}", m.name);
+            assert_eq!(page_told(m).1, "News", "{place:?}: {}", m.name);
+        }
+    }
+    assert!(lost.is_empty(), "lost: {lost:?}");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tabs {
+    Shown,
+    Behind,
+    FallsAsleep,
+    NotLoadedYet,
+}
+
+#[test]
+fn a_pin_removed_elsewhere_stays_removed_and_the_page_somebody_went_on_to_stays_open() {
+    let states = [
+        Tabs::Shown,
+        Tabs::Behind,
+        Tabs::FallsAsleep,
+        Tabs::NotLoadedYet,
+    ];
+    let mut wrong = Vec::new();
+    for case in 0..12 {
+        let (place, state) = (PLACES[case % 3], states[case / 3]);
+        let case = format!("{place:?}, {state:?}");
+        let (mut macs, _folder) = three_with_a_pin(place, false);
+        let tab = pinned_tab(&macs[1], MAIL);
+        unpin_by_hand(&macs[0]);
+        macs[0].cycles(1);
+        show(&macs[1], &tab, NEWS, "News");
+        if state != Tabs::Shown {
+            let window = macs[1].store.snapshot().tabs[&tab].window_id.clone();
+            open(&macs[1], &window, OTHER);
+        }
+        if state == Tabs::NotLoadedYet {
+            restart(&mut macs[1]);
+            assert_ne!(page_told(&macs[1]).1, "News", "{case}: not sent yet");
+        }
+        let [a, b, c] = &macs;
+        if state == Tabs::FallsAsleep {
+            sleep_during_the_next_write(b, &tab);
+        }
+        b.cycles(1);
+        *b.engine.host.before_install.lock() = None;
+        settle(&[a, b, c]);
+        settle(&[a, b, c]);
+        for m in &macs {
+            let s = m.store.snapshot();
+            let members = pinned_group_members(&s.groups);
+            let mut pins = s
+                .tabs
+                .values()
+                .filter(|t| t.pin.is_some() || members.contains(&t.id));
+            if !pins.all(|t| t.pin_home() == DOCS) {
+                wrong.push(format!("{case}: the pin is back on {}", m.name));
+            }
+        }
+        let s = b.store.snapshot();
+        let page = s.tabs.get(&tab).map(|t| t.url.as_str());
+        if page != Some(NEWS) {
+            wrong.push(format!("{case}: the page is gone, {page:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn go_on_behind(m: &Mac, is_asleep: bool) -> TabId {
+    let [front, back] = second_window(m);
+    let tab = pin_in(m, &back);
+    show(m, &tab, NEWS, "News");
+    open(m, &back, OTHER);
+    if is_asleep {
+        let tabs = vec![tab.clone()];
+        edit(m, Action::SleepTabs { tabs });
+    }
+    edit(m, Action::FocusWindow { window: front });
+    tab
+}
+
+#[test]
+fn a_page_in_a_back_window_stays_open_when_its_pin_is_removed_elsewhere() {
+    let mut wrong = Vec::new();
+    for case in 0..12 {
+        let place = PLACES[case % 3];
+        let [is_asleep, both_went_on] = [3, 6].map(|bit| case / bit % 2 == 1);
+        let case = format!("{place:?}, asleep {is_asleep}, both went on {both_went_on}");
+        let (mut macs, _folder) = three_with_a_pin(place, false);
+        open_win(&macs[1].store, &default_profile(), Some(OTHER));
+        {
+            let [a, b, c] = &macs;
+            settle(&[b, a, c]);
+            unpin_by_hand(a);
+            a.cycles(1);
+        }
+        let behind = go_on_behind(&macs[1], is_asleep || both_went_on);
+        if both_went_on {
+            let [front, _] = second_window(&macs[1]);
+            let tab = pin_in(&macs[1], &front);
+            show(&macs[1], &tab, CHANGED, "Changed");
+            let s = macs[1].store.snapshot();
+            let pages = [&tab, &behind].map(|id| s.tabs[id].url.as_str());
+            assert_eq!(pages, [CHANGED, NEWS], "{case}: two pages");
+        }
+        if !is_asleep {
+            restart(&mut macs[1]);
+        }
+        let [a, b, c] = &macs;
+        assert!(!b.store.snapshot().tabs[&behind].page.has_page(), "{case}");
+        b.cycles(1);
+        settle(&[a, b, c]);
+        settle(&[a, b, c]);
+        for m in &macs {
+            let s = m.store.snapshot();
+            let members = pinned_group_members(&s.groups);
+            let mut pins = s
+                .tabs
+                .values()
+                .filter(|t| t.pin.is_some() || members.contains(&t.id));
+            if !pins.all(|t| t.pin_home() == DOCS) {
+                wrong.push(format!("{case}: the pin is back on {}", m.name));
+            }
+        }
+        let s = b.store.snapshot();
+        let page = s.tabs.get(&behind).map(|t| t.url.as_str());
+        if page != Some(NEWS) {
+            wrong.push(format!("{case}: the page is gone, {page:?}"));
+        }
+        if both_went_on && !s.tabs.values().any(|t| t.url == CHANGED) {
+            wrong.push(format!("{case}: the front page is gone"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_pin_removed_by_hand_still_closes_its_unloaded_tab_in_the_back_window() {
+    for place in PLACES {
+        let (macs, _folder) = three_with_a_pin(place, false);
+        let b = &macs[1];
+        open_win(&b.store, &default_profile(), Some(OTHER));
+        let behind = go_on_behind(b, true);
+        let [front, _] = second_window(b);
+        let tab = pin_in(b, &front);
+        if b.store.snapshot().tabs[&tab].pin.is_some() {
+            edit(b, Action::SetPin { tab, pin: None });
+        } else {
+            let tabs = vec![tab];
+            edit(b, Action::RemoveFromGroups { tabs });
+        }
+        let s = b.store.snapshot();
+        assert!(!s.tabs.contains_key(&behind), "{place:?}");
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SecondWindow {
+    Behind,
+    InFrontAsThePageArrives,
+    OpenedAfterwards,
+}
+
+#[test]
+fn an_untouched_copy_in_a_back_window_closes_with_its_pin() {
+    use SecondWindow::*;
+    let mut wrong = Vec::new();
+    for case in 0..18 {
+        let place = PLACES[case % 3];
+        let second = [Behind, InFrontAsThePageArrives, OpenedAfterwards][case / 3 % 3];
+        let restarts = case >= 9;
+        let case = format!("{place:?}, second window {second:?}, restarts {restarts}");
+        let (mut macs, _folder) = three_with_a_pin(place, false);
+        let first = super::home_window(&macs[1].store.snapshot(), &default_profile()).unwrap();
+        {
+            let [a, b, c] = &macs;
+            let focus_first = || {
+                edit(
+                    b,
+                    Action::FocusWindow {
+                        window: first.clone(),
+                    },
+                )
+            };
+            if second != OpenedAfterwards {
+                open_win(&b.store, &default_profile(), Some(OTHER));
+                settle(&[b, a, c]);
+            }
+            if second == Behind {
+                focus_first();
+            }
+            show(a, &pinned_tab(a, MAIL), NEWS, "News");
+            settle(&[a, b, c]);
+            if second == OpenedAfterwards {
+                open_win(&b.store, &default_profile(), Some(OTHER));
+                settle(&[b, a, c]);
+            }
+            focus_first();
+        }
+        if restarts {
+            restart(&mut macs[1]);
+        }
+        let [a, b, c] = &macs;
+        let [front, back] = second_window(b);
+        assert_eq!(front, first, "{case}");
+        let behind = pin_in(b, &back);
+        assert!(!b.store.snapshot().tabs[&behind].page.has_page(), "{case}");
+        unpin_by_hand(a);
+        settle(&[a, b, c]);
+        settle(&[a, b, c]);
+        if b.store.snapshot().tabs.contains_key(&behind) {
+            wrong.push(case);
+        }
+    }
+    assert!(wrong.is_empty(), "still open: {wrong:#?}");
+}
+
+#[test]
+fn a_pin_that_fell_asleep_with_a_waiting_page_does_not_undo_the_next_change() {
+    for place in PLACES {
+        let (macs, _folder) = three_with_a_pin(place, false);
+        let [a, b, c] = &macs;
+        make(a, Change::Renames);
+        a.cycles(1);
+        let tab = pinned_tab(b, MAIL);
+        show(b, &tab, NEWS, "News");
+        let window = b.store.snapshot().tabs[&tab].window_id.clone();
+        open(b, &window, OTHER);
+        b.cycles(1);
+        edit(b, Action::SleepTabs { tabs: vec![tab] });
+        make(a, Change::GivesAnIcon);
+        a.cycles(1);
+        b.cycles(1);
+        settle(&[a, b, c]);
+        settle(&[a, b, c]);
+        for m in &macs {
+            assert!(has(m, Change::Renames), "{place:?}: {}", m.name);
+            assert!(has(m, Change::GivesAnIcon), "{place:?}: {}", m.name);
+            assert_eq!(page_told(m).1, "News", "{place:?}: {}", m.name);
+        }
+    }
+}
+
+#[test]
+fn a_page_that_waits_goes_on_waiting_at_every_look_of_the_same_sync() {
+    for sleeps_before in 1..3 {
+        let m = mac("pc-looks");
+        let window = open_win(&m.store, &default_profile(), Some(OTHER));
+        let tab = open(&m, &window, MAIL);
+        let tabs = vec![tab.clone()];
+        let (name, pinned) = ("Work".into(), true);
+        edit(&m, Action::GroupTabs { tabs, name, pinned });
+        show(&m, &tab, MAIL, "Mail");
+        open(&m, &window, OTHER);
+        let state = (*m.store.snapshot()).clone();
+        let (cx, _engine) = crate::adapters::data_engine::fake::context(state, "AAAA");
+        let store = cx.host.store().clone();
+        let profile = default_profile();
+        let mut adapter = super::PinnedAdapter { cx, profile };
+        let mut look = |scope: &ScopeState| {
+            let found = adapter.extract(&ExtractContext::new(scope, 0));
+            found.expect("the profile's pins").values
+        };
+        let told: Vec<(String, Value)> = look(&ScopeState::default()).into_iter().collect();
+        let mut scope = scope_of(&told);
+        for (key, value) in &told {
+            scope.base.insert(key.clone(), value.to_string());
+        }
+        let update = PageUpdate {
+            url: Some(NEWS.into()),
+            title: Some("News".into()),
+            ..PageUpdate::default()
+        };
+        let page = Action::UpdatePage {
+            tab: tab.clone(),
+            update,
+        };
+        store.dispatch(page).unwrap();
+        let key = format!("{PIN_TAB}{tab}");
+        for n in 0..3 {
+            if n == sleeps_before {
+                let tabs = vec![tab.clone()];
+                store.dispatch(Action::SleepTabs { tabs }).unwrap();
+                assert!(store.snapshot().tabs[&tab].page.is_asleep());
+            }
+            let seen = look(&scope);
+            assert_eq!(
+                seen[&key]["u"], MAIL,
+                "look {n}, asleep from {sleeps_before}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_opened_copy_at_the_pins_own_address_closes_with_its_pin() {
+    for place in PLACES {
+        let (macs, _folder) = three_with_a_pin(place, false);
+        let [a, b, c] = &macs;
+        open_win(&b.store, &default_profile(), Some(OTHER));
+        settle(&[b, a, c]);
+        let [front, back] = second_window(b);
+        let behind = pin_in(b, &back);
+        show(b, &behind, MAIL, "Mail");
+        open(b, &back, OTHER);
+        let tabs = vec![behind.clone()];
+        edit(b, Action::SleepTabs { tabs });
+        edit(b, Action::FocusWindow { window: front });
+        settle(&[b, a, c]);
+        let s = b.store.snapshot();
+        let tab = &s.tabs[&behind];
+        assert_eq!(
+            (tab.window_id.clone(), tab.url.as_str()),
+            (back, MAIL),
+            "{place:?}"
+        );
+        assert!(tab.last_active_at > tab.created_at, "{place:?}: opened");
+        unpin_by_hand(a);
+        settle(&[a, b, c]);
+        settle(&[a, b, c]);
+        assert!(!b.store.snapshot().tabs.contains_key(&behind), "{place:?}");
     }
 }

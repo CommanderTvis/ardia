@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use ardia_state::actions::keeps_last_page;
 use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::title_rest::TITLE_REST_MS;
+use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, ProfileId};
 use serde_json::Value;
 
@@ -84,6 +85,24 @@ fn with_told<T>(
     f(&mut cx.memory.lock().slot::<ToldPages>(&slot).0)
 }
 
+#[derive(Clone, Default)]
+pub struct HeldPages(HashMap<String, String>);
+
+impl HeldPages {
+    pub(super) fn has(&self, tab: &Tab) -> bool {
+        self.0.get(tab.id.as_str()) == Some(&tab.url)
+    }
+}
+
+fn held_slot(prefix: &str, profile: &ProfileId) -> String {
+    format!("held-pages:{prefix}{}", profile.as_str())
+}
+
+pub(super) fn held_pages(cx: &CycleContext, profile: &ProfileId) -> HeldPages {
+    let slot = held_slot(PIN_TAB, profile);
+    cx.memory.lock().slot::<HeldPages>(&slot).clone()
+}
+
 pub(super) struct Outgoing {
     prefix: &'static str,
     now: i64,
@@ -115,11 +134,14 @@ pub(super) fn hold_told_pages(
         }
     };
     let copies = sent_pages(s, profile, prefix);
+    let slot = held_slot(prefix, profile);
+    let waited = cx.memory.lock().slot::<HeldPages>(&slot).clone();
     let keeps_its_page = |id: &str| {
         let tab = s.tabs.get(id);
-        tab.is_some_and(|t| !t.page.is_asleep() || keeps_last_page(&s.settings, t))
+        tab.is_some_and(|t| waited.has(t) || !t.page.is_asleep() || keeps_last_page(&s.settings, t))
     };
     let mut pages = HashMap::new();
+    let mut held = HeldPages::default();
     with_told(cx, profile, prefix, |told| {
         told.retain(|key, _| values.contains_key(key));
         for (key, value) in values.iter_mut().filter(|(k, _)| k.starts_with(prefix)) {
@@ -143,6 +165,8 @@ pub(super) fn hold_told_pages(
                     value[title] = Value::String(shared.title);
                 }
                 Next::Goes if !home_set && keeps_its_page(&here.0) && may_be_old(key) => {
+                    let shown = s.tabs.get(here.0.as_str()).map(|t| t.url.clone());
+                    held.0.extend(shown.map(|url| (here.0, url)));
                     value["u"] = Value::String(shared.url);
                     value[title] = Value::String(shared.title);
                 }
@@ -155,6 +179,7 @@ pub(super) fn hold_told_pages(
             }
         }
     });
+    *cx.memory.lock().slot::<HeldPages>(&slot) = held;
     Outgoing { prefix, now, pages }
 }
 

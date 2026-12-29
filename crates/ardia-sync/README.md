@@ -21,10 +21,12 @@ Otherwise both are kept. `old_key_tests.rs` has the cases with three computers.
 A pin's page, folder, place, name and icon are one record, and the later one wins as a whole. So a page that somebody goes on to
 could undo a move that had already arrived in the folder (#19109, #19113). Each sync looks for changes twice, before and after
 it reads the others' files (`ExtractContext::has_pulled`). A new page is decided the second time, and it waits one sync if the
-others have a new folder, place, name or icon. Nothing is remembered for this, so a restart doesn't matter. Two things don't
-wait: a new own address of a loose pin, and the page of a sleeping pin, because applying the other record would replace the
-saved one. If the other change is still on its way, the later one wins. If the sync folder can't be read, the page waits until
-it can.
+others have a new folder, place, name or icon. If they've removed the pin, it stays removed, and the page stays open as an
+ordinary tab. A tab in another window stays open as well if somebody has opened it there and it's on another page than the pin's
+own address. A pin removed on this computer closes such a tab as before. A page that waits is kept even if its tab falls asleep
+during that sync. Nothing is remembered for this, so a restart doesn't matter. Two things don't wait: a new own address of a
+loose pin, and the page of a sleeping pin, because applying the other record would replace the saved one. If the other change is
+still on its way, the later one wins. If the sync folder can't be read, the page waits until it can.
 
 What stays:
 
