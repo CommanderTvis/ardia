@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Clock } from "./hlc.ts";
-import { syncScope } from "./scope.ts";
+import { parseSyncFile, syncScope } from "./scope.ts";
 import { emptyScope, type Adapter, type Listing, type ScopeOptions, type ScopeState, type Transport } from "./scopeState.ts";
 
 const text = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -44,8 +44,9 @@ function prng(seed: number) {
 }
 
 const keysIn = (payload: string) => {
-  const file = JSON.parse(payload) as { kind: string; ops?: { k: string }[]; records?: Record<string, unknown> };
-  return file.kind === "log" ? (file.ops ?? []).map((op) => op.k) : Object.keys(file.records ?? {});
+  const file = parseSyncFile(payload);
+  assert.ok(file, `a device wrote a file that sync can't read: ${payload}`);
+  return file.kind === "log" ? file.ops.map((op) => op.k) : Object.keys(file.records);
 };
 
 function listingOf(files: Map<string, string>, known: string[]): Listing {
@@ -81,8 +82,7 @@ class Lab {
       },
       remove: async (_scope, ids) => {
         await this.pause(device);
-        for (const id of ids) this.files.delete(id);
-        this.removed += ids.length;
+        this.removed += ids.filter((id) => this.files.delete(id)).length;
         const lost = await this.lost(this.durable);
         if (lost.length) this.violations.push(`after ${device} removed ${ids.length} files: a new device can't rebuild ${lost.join(", ")} from the ${this.files.size} left`);
       },
@@ -163,6 +163,21 @@ async function interleave(seed: number) {
   assert.deepEqual([...lab.violations, ...lost], [], `after every device synced, ${lab.files.size} files are left`);
   return lab.removed;
 }
+
+test("the loss check reports a published write whose last copy is gone or holds another value", async () => {
+  const lab = new Lab();
+  lab.open = true;
+  const peer = new Peer("dev0", lab, {});
+  const key = "x:dev0-0";
+  peer.store.set(key, valueOf(key));
+  await peer.sync();
+  assert.deepEqual(await lab.lost(new Set([key])), []);
+  await lab.transport("dev0").remove(SCOPE, [...lab.files.keys()]);
+  assert.deepEqual(lab.violations, [`after dev0 removed 1 files: a new device can't rebuild ${key} from the 0 left`]);
+  peer.store.set(key, "another value");
+  await peer.sync();
+  assert.deepEqual(await lab.lost(new Set([key])), [key]);
+});
 
 test("devices compacting and pruning in any interleaving never leave a new device short of a published write", async () => {
   let removed = 0;
