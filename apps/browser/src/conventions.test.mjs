@@ -491,7 +491,8 @@ const processExits = ({ code, regexes }) => [...blank(code, regexes).matchAll(/(
 
 const NODE_EVAL = /(?:\bnode|\$\{?\w+\}?)"?(?:[ \t]+(?:--input-type[ \t]+(?!-)[^\s;&|]+|-[^\s'"]+))*?[ \t]+(?:-e|--eval|-p|-pe|--print)(?:[ \t]+|=)(?:'([^']*)'|"((?:\\[\s\S]|[^"\\])*)")/g;
 
-function* nodeHeredocs({ code, codeAndStrings, strings }, depth = 0) {
+function* nodeCodeInShell({ code, codeAndStrings, strings }, depth = 0) {
+  const nested = [];
   for (const { kind, redirect, start, end } of strings) {
     if (kind !== "heredoc") continue;
     const line = code.slice(code.lastIndexOf("\n", redirect) + 1, redirect);
@@ -499,14 +500,13 @@ function* nodeHeredocs({ code, codeAndStrings, strings }, depth = 0) {
     const command = codeAndStrings.slice(redirect - prefix.length, redirect);
     const body = codeAndStrings.slice(start, end);
     if (/\bnode\b/.test(command)) yield body;
-    else if (depth < 4 && /\b(?:ba|da|k|z)?sh\b/.test(command)) yield* nodeHeredocs(scanFile(body, "shell", { embedded: true }).parts[0], depth + 1);
+    else if (depth < 4 && /\b(?:ba|da|k|z)?sh\b/.test(command)) {
+      nested.push([start, end]);
+      yield* nodeCodeInShell(scanFile(body, "shell", { embedded: true }).parts[0], depth + 1);
+    }
   }
-}
-
-function* nodeCodeInShell(part) {
-  const joined = part.codeAndStrings.replace(/\\\r?\n/g, (pair, at) => part.code[at] === "\\" ? "" : pair);
+  const joined = blank(codeAndStrings, nested).replace(/\\\r?\n/g, (pair, at) => code[at] === "\\" ? "" : pair);
   for (const [, plain, quoted] of joined.matchAll(NODE_EVAL)) yield plain ?? quoted.replace(/\\\r?\n/g, "").replace(/\\(["$`\\])/g, "$1");
-  yield* nodeHeredocs(part);
 }
 
 function houseRules(path, src, lang, parts, add, markers) {
@@ -984,6 +984,15 @@ if (ARGS.includes("--expired")) {
   test("shell heredocs can contain Node commands with their own heredocs", () => {
     const program = "node -e 'process.exit(1)'\nnode <<JS\nprocess.exit(1)\nJS\n";
     assert.equal(violationsOf("scripts/hello.sh", "bash <<'BASH'\n" + program + "BASH\n")["process-exit"], 2);
+  });
+  test("continued Node eval commands in shell heredocs count exactly once", () => {
+    const exits = (body) => violationsOf("scripts/hello.sh", "bash <<'BASH'\n" + body + "\nBASH\n")["process-exit"] ?? 0;
+    const continued = "node \\\n  -e 'process.exit(1)'";
+    assert.equal(exits(continued), 1);
+    assert.equal(exits("node -e 'process.exit(1)'\n" + continued), 2);
+    assert.equal(exits("sh <<'SH'\n" + continued + "\nSH"), 1);
+    assert.equal(exits("node -e '// note \\\nprocess.exit(1)'"), 1);
+    assert.equal(exits("# node -e 'process.exit(1)'"), 0);
   });
   test("Node heredocs accept shell word punctuation and quoted option separators", () => {
     for (const word of ["END+JS", "END:JS", "END/JS", "JS"]) {

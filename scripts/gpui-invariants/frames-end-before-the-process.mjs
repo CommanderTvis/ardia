@@ -14,12 +14,19 @@ const sources = ["third_party/gpui", "crates"].flatMap((folder) => readdirSync(j
 
 const frameMessage = /(?:\blet\s+_\s*:\s*\(\s*\)\s*=\s*)?(?:::)?\b(?:\w+::)*msg_send!\s*\[\s*(?:&\s*\*?\s*)?(\w+(?:\.\w+)*)\s*,\s*(commit|waitUntilCompleted)\s*\]/g;
 const waited = /^(\w+(?:\.\w+)*)\s*\.commit\(\);\s*(?:\1\s*\.waitUntilCompleted\(\);|(?:\w+::)*wait_until_rendered\(&\1\)|(?:\w+::)*wait_for_gpu\(\s*\|\|\s*\1\s*\.status\(\),)/;
-function normalizeMessage(call, receiver, method, index, code) {
-  if (method === "commit" && code.includes("CATransaction")) {
-    const before = code.slice(Math.max(0, code.lastIndexOf("fn ", index)), index);
-    const binding = [...before.matchAll(/\blet\s+(?:mut\s+)?(\w+)\s*(?::[^;=]+)?=\s*([^;]+);/g)].findLast((match) => match[1] === receiver);
-    if (binding && /^(?:\w+::)*class!\(\s*CATransaction\s*\)$/.test(binding[2].trim())) return call;
+function isTransaction(before, receiver) {
+  const scopes = [false];
+  const events = /\bfn\s+\w+[^{};]*\{|[{}]|\blet\s+(?:mut\s+)?(\w+)\s*(?::[^;={}]+)?=\s*((?:\w+::)*class!\(\s*CATransaction\s*\)\s*;)?/g;
+  for (const [token, name, transaction] of before.matchAll(events)) {
+    if (token === "{") scopes.push(scopes.at(-1));
+    else if (token.startsWith("fn")) scopes.push(false);
+    else if (token === "}") scopes.pop();
+    else if (name === receiver) scopes[scopes.length - 1] = Boolean(transaction);
   }
+  return scopes.at(-1);
+}
+function normalizeMessage(call, receiver, method, index, code) {
+  if (method === "commit" && code.includes("CATransaction") && isTransaction(code.slice(0, index), receiver)) return call;
   return receiver + "." + method + "()";
 }
 const leftBehind = (source) => {
@@ -68,6 +75,18 @@ test("a local Core Animation transaction is not a GPU frame", () => {
   const binding = "fn a() { let transaction = class!(CATransaction); ";
   assert.deepEqual(leftBehind(binding + "let _: () = msg_send![transaction, commit]; }"), []);
   assert.deepEqual(leftBehind(binding + "let transaction = queue.commandBuffer(); msg_send![transaction, commit]; }"), ["a"]);
+});
+
+test("a transaction shadow only affects commits inside its block", () => {
+  const frame = "let transaction = queue.commandBuffer().unwrap(); ";
+  const animation = "let transaction = class!(CATransaction); ";
+  const commit = "let _: () = msg_send![&*transaction, commit]; ";
+  const draw = (body) => leftBehind("fn draw() { unsafe { " + body + "} }");
+  assert.deepEqual(draw(frame + "{ " + animation + "let _: () = msg_send![transaction, commit]; } " + commit), ["draw"]);
+  assert.deepEqual(draw(animation + "{ " + frame + "} " + commit), []);
+  assert.deepEqual(draw(frame + "{ " + animation + "} { " + commit + "}"), ["draw"]);
+  assert.deepEqual(draw(animation + "{ { " + commit + "} }"), []);
+  assert.deepEqual(draw(animation + "fn inner(transaction: Buffer) { " + commit + "}"), ["inner"]);
 });
 
 for (const commit of ["MTLCommandBuffer::commit(&frame)", "msg_send![frame, commit]"]) {
