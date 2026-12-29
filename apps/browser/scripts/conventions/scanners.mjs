@@ -106,7 +106,7 @@ export function scanShell(src) {
     }
   };
   const heredoc = () => {
-    const match = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w][\w.-]*))/.exec(src.slice(i, i + 120));
+    const match = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;&|()<>'"\\]+))/.exec(src.slice(i));
     if (!match) return false;
     heredocs.push({ word: match[2] ?? match[3] ?? match[4], tabs: match[1] === "-", redirect: i });
     i += match[0].length;

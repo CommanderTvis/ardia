@@ -206,14 +206,30 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
   };
   const code = (closer) => {
     let depth = 0;
+    let lineBreak = false;
     while (i < n) {
       const c = src[i];
       const next = src[i + 1];
+      if (/\s/.test(c)) {
+        if (/[\r\n\u2028\u2029]/.test(c)) lineBreak = true;
+        i++;
+        continue;
+      }
       if (lang !== "css" && c === "/" && next === "/" && (embedded ? /^$|[\s;{}(),]/.test(src[i - 1] ?? "") : src[i - 1] !== ":")) {
         lineComment();
         continue;
       }
-      if (c === "/" && next === "*" && blockComment()) continue;
+      if (c === "/" && next === "*" && blockComment()) {
+        lineBreak ||= /[\r\n\u2028\u2029]/.test(src.slice(comments.at(-1)[0], i));
+        continue;
+      }
+      if (lang === "js" && (c === "+" || c === "-") && next === c) {
+        regexOk ||= lineBreak;
+        lineBreak = false;
+        i += 2;
+        continue;
+      }
+      lineBreak = false;
       if (lang === "kotlin" && src.startsWith('"""', i)) {
         delimited(3, '"""');
         continue;
@@ -249,9 +265,6 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
         template();
         regexOk = false;
         continue;
-      } else if (lang === "js" && (c === "+" || c === "-") && next === c) {
-        i += 2;
-        continue;
       } else if (lang === "js" && c === "/") {
         if (regexOk && !closesJsxTag(src, i)) {
           regex();
@@ -271,7 +284,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
       if (closer && depth === 0 && c === closer) return;
       if (c === "(" || c === "[" || c === "{") depth++;
       else if (c === ")" || c === "]" || c === "}") depth--;
-      if (!/\s/.test(c)) regexOk = !(c === ")" || c === "]" || c === "}" || (c === ">" && src[i - 1] !== "="));
+      regexOk = !(c === ")" || c === "]" || c === "}" || (c === ">" && src[i - 1] !== "="));
       i++;
     }
   };
@@ -478,14 +491,22 @@ const processExits = ({ code, regexes }) => [...blank(code, regexes).matchAll(/(
 
 const NODE_EVAL = /(?:\bnode|\$\{?\w+\}?)"?(?:[ \t]+(?:--input-type[ \t]+(?!-)[^\s;&|]+|-[^\s'"]+))*?[ \t]+(?:-e|--eval|-p|-pe|--print)(?:[ \t]+|=)(?:'([^']*)'|"((?:\\[\s\S]|[^"\\])*)")/g;
 
-function* nodeCodeInShell({ codeAndStrings, strings }) {
-  const joined = codeAndStrings.replace(/\\\r?\n/g, "");
-  for (const [, plain, quoted] of joined.matchAll(NODE_EVAL)) yield plain ?? quoted.replace(/\\(["$`\\])/g, "$1");
+function* nodeHeredocs({ code, codeAndStrings, strings }, depth = 0) {
   for (const { kind, redirect, start, end } of strings) {
     if (kind !== "heredoc") continue;
-    const command = codeAndStrings.slice(codeAndStrings.lastIndexOf("\n", redirect) + 1, redirect);
-    if (/\bnode\b[^;&|]*$/.test(command)) yield codeAndStrings.slice(start, end);
+    const line = code.slice(code.lastIndexOf("\n", redirect) + 1, redirect);
+    const prefix = line.slice(1 + Math.max(line.lastIndexOf(";"), line.lastIndexOf("&"), line.lastIndexOf("|")));
+    const command = codeAndStrings.slice(redirect - prefix.length, redirect);
+    const body = codeAndStrings.slice(start, end);
+    if (/\bnode\b/.test(command)) yield body;
+    else if (depth < 4 && /\b(?:ba|da|k|z)?sh\b/.test(command)) yield* nodeHeredocs(scanFile(body, "shell", { embedded: true }).parts[0], depth + 1);
   }
+}
+
+function* nodeCodeInShell(part) {
+  const joined = part.codeAndStrings.replace(/\\\r?\n/g, (pair, at) => part.code[at] === "\\" ? "" : pair);
+  for (const [, plain, quoted] of joined.matchAll(NODE_EVAL)) yield plain ?? quoted.replace(/\\\r?\n/g, "").replace(/\\(["$`\\])/g, "$1");
+  yield* nodeHeredocs(part);
 }
 
 function houseRules(path, src, lang, parts, add, markers) {
@@ -948,6 +969,27 @@ if (ARGS.includes("--expired")) {
     }
     assert.equal(exits("n++ + /process.exit(1)/.test(s);"), 0);
     assert.equal(exits("++n; --n; const r = /process.exit(1)/;"), 0);
+  });
+  test("an update after a line break can start with a regex operand", () => {
+    for (const gap of ["\n", "\r\n", "\u2028", "\u2029", " /*\n*/ "]) {
+      for (const op of ["++", "--"]) {
+        const code = "let n = 1; n" + gap + op + "/process.exit(1)/.lastIndex;";
+        assert.equal(violationsOf("scripts/hello.mjs", code)["process-exit"] ?? 0, 0, code);
+      }
+    }
+  });
+  test("single-quoted Node programs keep escaped newlines", () => {
+    assert.equal(violationsOf("scripts/hello.sh", "node -e '// note \\\nprocess.exit(1)'")["process-exit"], 1);
+  });
+  test("shell heredocs can contain Node commands with their own heredocs", () => {
+    const program = "node -e 'process.exit(1)'\nnode <<JS\nprocess.exit(1)\nJS\n";
+    assert.equal(violationsOf("scripts/hello.sh", "bash <<'BASH'\n" + program + "BASH\n")["process-exit"], 2);
+  });
+  test("Node heredocs accept shell word punctuation and quoted option separators", () => {
+    for (const word of ["END+JS", "END:JS", "END/JS", "JS"]) {
+      const body = "node --title='a;b&c|d' <<" + word + "\nprocess.exit(1);\n" + word + "\n";
+      assert.equal(violationsOf("scripts/hello.sh", body)["process-exit"], 1, body);
+    }
   });
   test("Node eval options and continued commands expose their script to the exit check", () => {
     const exits = (body) => violationsOf("scripts/hello.sh", body)["process-exit"] ?? 0;

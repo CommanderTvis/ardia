@@ -12,17 +12,25 @@ const metalOnly = /^third_party\/gpui\/gpui_(?:apple|macos)\//;
 const sources = ["third_party/gpui", "crates"].flatMap((folder) => readdirSync(join(root, folder), { recursive: true })
   .map((path) => `${folder}/${path.replaceAll("\\", "/")}`).filter((path) => path.endsWith(".rs"))).sort();
 
-const frameMessage = /(?:\blet\s+_\s*:\s*\(\s*\)\s*=\s*)?\bmsg_send!\s*\[\s*(?:&\s*\*?\s*)?(\w+)\s*,\s*(commit|waitUntilCompleted)\s*\]/g;
-const waited = /^(\w+)\s*\.commit\(\);\s*(?:\1\s*\.waitUntilCompleted\(\);|(?:\w+::)*wait_until_rendered\(&\1\)|(?:\w+::)*wait_for_gpu\(\s*\|\|\s*\1\s*\.status\(\),)/;
+const frameMessage = /(?:\blet\s+_\s*:\s*\(\s*\)\s*=\s*)?(?:::)?\b(?:\w+::)*msg_send!\s*\[\s*(?:&\s*\*?\s*)?(\w+(?:\.\w+)*)\s*,\s*(commit|waitUntilCompleted)\s*\]/g;
+const waited = /^(\w+(?:\.\w+)*)\s*\.commit\(\);\s*(?:\1\s*\.waitUntilCompleted\(\);|(?:\w+::)*wait_until_rendered\(&\1\)|(?:\w+::)*wait_for_gpu\(\s*\|\|\s*\1\s*\.status\(\),)/;
+function normalizeMessage(call, receiver, method, index, code) {
+  if (method === "commit" && code.includes("CATransaction")) {
+    const before = code.slice(Math.max(0, code.lastIndexOf("fn ", index)), index);
+    const binding = [...before.matchAll(/\blet\s+(?:mut\s+)?(\w+)\s*(?::[^;=]+)?=\s*([^;]+);/g)].findLast((match) => match[1] === receiver);
+    if (binding && /^(?:\w+::)*class!\(\s*CATransaction\s*\)$/.test(binding[2].trim())) return call;
+  }
+  return receiver + "." + method + "()";
+}
 const leftBehind = (source) => {
   const code = maskLiterals(withoutComments(source))
-    .replace(/\bMTLCommandBuffer\s*::\s*(commit|waitUntilCompleted)\s*\(\s*(?:&\s*\*?\s*)?(\w+)\s*,?\s*\)/g, "$2.$1()")
-    .replace(frameMessage, "$1.$2()");
-  return [...code.matchAll(/(?:\b\w+\s*)?\.commit\(\)/g)]
+    .replace(/(?:::)?\b(?:\w+::)*MTLCommandBuffer\s*::\s*(commit|waitUntilCompleted)\s*\(\s*(?:&\s*\*?\s*)?(\w+(?:\.\w+)*)\s*,?\s*\)/g, "$2.$1()")
+    .replace(frameMessage, normalizeMessage);
+  return [...code.matchAll(/(?:(?<![\w.])\w+(?:\.\w+)*\s*)?\.commit\(\)/g)]
     .filter(({ index }) => !waited.test(code.slice(index)))
     .map(({ index }) => [...code.slice(0, index).matchAll(/\bfn\s+(\w+)/g)].at(-1)?.[1] ?? "outside a function");
 };
-const usesMetal = (path, source) => metalOnly.test(path) || /\bMTL[A-Z]|\bobjc2_metal\b|\bcommandBuffer\w*\(/.test(source) || source.search(frameMessage) !== -1;
+const usesMetal = (path, source) => metalOnly.test(path) || /\bMTL[A-Z]|\bobjc2_metal\b|\bcommandBuffer\w*\(/.test(source) || (source.includes("msg_send!") && source.search(frameMessage) !== -1);
 
 test("no process leaves a frame on the GPU when it ends (#19004)", () => {
   const drawing = sources.filter((path) => usesMetal(path, read(path)));
@@ -38,6 +46,28 @@ test("nested Rust comments hide commits through the outer close without shifting
   const code = literal + comment + after;
   assert.equal(withoutComments(code), literal + comment.replace(/[^\n]/g, " ") + after);
   assert.deepEqual(leftBehind(code), ["live"]);
+});
+
+test("Rust lifetimes do not quote comment openers", () => {
+  const signature = "fn f<'a>(x: &'a T) -> &'a T { } ";
+  const chars = String.raw`let c = '/'; let quote = '\'';`;
+  for (const code of [signature, chars]) assert.equal(withoutComments(code + "// don't; frame.commit();").trimEnd(), code.trimEnd());
+});
+
+test("qualified GPU calls wait on the complete receiver", () => {
+  for (const commit of ["objc2_metal::MTLCommandBuffer::commit(&self.frame)", "objc2::msg_send![self.frame, commit]", "self.frame.commit()"]) {
+    const start = "fn draw() { " + commit + "; ";
+    assert.deepEqual(leftBehind(start + "}"), ["draw"], commit);
+    assert.deepEqual(leftBehind(start + "let _: () = msg_send![frame, waitUntilCompleted]; }"), ["draw"], commit);
+    assert.deepEqual(leftBehind(start + "let _: () = objc2::msg_send![self.frame, waitUntilCompleted]; }"), [], commit);
+    assert.deepEqual(leftBehind(start + "objc2_metal::MTLCommandBuffer::waitUntilCompleted(&self.frame); }"), [], commit);
+  }
+});
+
+test("a local Core Animation transaction is not a GPU frame", () => {
+  const binding = "fn a() { let transaction = class!(CATransaction); ";
+  assert.deepEqual(leftBehind(binding + "let _: () = msg_send![transaction, commit]; }"), []);
+  assert.deepEqual(leftBehind(binding + "let transaction = queue.commandBuffer(); msg_send![transaction, commit]; }"), ["a"]);
 });
 
 for (const commit of ["MTLCommandBuffer::commit(&frame)", "msg_send![frame, commit]"]) {

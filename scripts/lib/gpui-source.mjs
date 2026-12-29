@@ -15,12 +15,17 @@ export const read = (path) => {
 };
 export const matches = (text, pattern) => [...text.matchAll(pattern)].map((match) => match[1]);
 export const quoted = (text) => matches(text, /"([^"\n]+)"/g);
-const withoutCommentsCache = new Map();
-export const withoutComments = (text) => {
-  let clean = withoutCommentsCache.get(text);
+const nestedComments = new Map();
+const flatComments = new Map();
+export const withoutComments = (text, path = "") => {
+  const nested = !path || /\.(?:rs|swift)$/.test(path);
+  const cache = nested ? nestedComments : flatComments;
+  let clean = cache.get(text);
   if (clean === undefined) {
-    const tokens = /\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*/g;
-    const edges = /\/\*|\*\//g;
+    const tokens = nested
+      ? /\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|.)|[^'\\\n])'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*/gu
+      : /"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*/g;
+    const edges = nested ? /\/\*|\*\//g : /\*\//g;
     clean = "";
     let from = 0;
     for (let token; (token = tokens.exec(text));) {
@@ -35,10 +40,11 @@ export const withoutComments = (text) => {
       from = tokens.lastIndex;
     }
     clean += text.slice(from);
-    withoutCommentsCache.set(text, clean);
+    cache.set(text, clean);
   }
   return clean;
 };
+export const readCode = (path) => withoutComments(read(path), path);
 export function files(dir, filter) {
   return readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
     const path = `${dir}/${entry.name}`;
