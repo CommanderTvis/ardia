@@ -644,7 +644,7 @@ const ardiaListFixes = new Map([
         '@@||x.com/i/api/1.1/graphql/app_context.json?$xhr,1p',
         '@@||x.com/1.1/graphql/app_context.json|$xhr,1p',
         '@@||x.com/1.1/graphql/app_context.json?$xhr,1p',
-        '@@||bifrost-api.hotstar.com^$1p',
+        '@@||bifrost-api.hotstar.com^$xhr,ping,1p',
     ] ],
     [ 'ublock-filters', [
         'gumtree.com##html > ins[style*="left:-9999px"][style*="top:-9999px"]:style(display: block !important; visibility: visible !important; height: 250px !important;)',

@@ -254,6 +254,8 @@ class FilterListsTest {
         assertTrue(engineOf(rules).blocks(heartbeat, page, type = RequestType.XHR))
         assertFalse(engine.blocks(heartbeat, page, type = RequestType.XHR))
         assertTrue(engine.blocks(heartbeat, "https://example.org/", type = RequestType.XHR))
+        val narrower = FilterParser.parse("||bifrost-api.hotstar.com/v2/heartbeat^", "easyprivacy")
+        assertFalse(FilterEngine.build(listOf(EngineSource(narrower, BlockingCategory.TRACKERS))).blocks(heartbeat, page, type = RequestType.XHR))
         assertTrue(engine.blocks(heartbeat, null, type = RequestType.XHR))
         assertTrue(engine.blocks("https://logs.hotstar.com/event", page, type = RequestType.XHR))
         assertTrue(engine.blocks("https://www.hotstar.com/v1/track", page, type = RequestType.XHR))

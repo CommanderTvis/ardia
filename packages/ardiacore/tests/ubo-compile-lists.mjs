@@ -72,6 +72,7 @@ async function checkEasyPrivacyFixes(compiled) {
     assert.equal(blocked(url, "xmlhttprequest", watching), false, url);
     assert.equal(blocked(url, "ping", watching), false, url);
     assert.equal(blocked(url, "xmlhttprequest", "https://example.org/"), true, url);
+    assert.equal(blocked(url, "script", watching), true, url);
   }
   for (const url of ["https://logs.hotstar.com/event", "https://www.hotstar.com/v1/track", "https://www.hotstar.com/v1/identify"]) {
     assert.equal(blocked(url, "xmlhttprequest", watching), true, url);
