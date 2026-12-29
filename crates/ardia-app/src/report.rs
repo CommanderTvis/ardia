@@ -9,8 +9,8 @@ use ardia_ui::report::identity::anonymous_identity;
 use ardia_ui::report::state::{
     APP_INGEST_KEY, AttachmentKey, Created, FEEDBACK_URL, FailedStage, INGEST_KEY_HEADER,
     RECORD_FAILED, RECORDING_SAVE_FAILED, RETRY_DELAYS_MS, Recorded, RecordingState, ReportCommand,
-    ReportView, Sent, SentReport, TraceState, UploadState, failure_class, failure_message,
-    issue_number_of, report_path, restart_reason, upload_urls_from,
+    ReportView, Sent, SentReport, TraceState, UploadState, asked_by, failure_class,
+    failure_message, issue_number_of, report_path, restart_reason, upload_urls_from,
 };
 use ardia_ui::report::{
     PayloadContext, ReportFile, ReportKind, TRACE_MAX_SECONDS, build_payload, clamp_contact,
@@ -188,6 +188,7 @@ impl Uploader<'_> {
                         .iter()
                         .map(|f| (f.name.clone(), f.bytes))
                         .collect::<BTreeMap<_, _>>(),
+                    asked: asked_by(payload),
                     id,
                 }
             }
@@ -385,7 +386,7 @@ pub struct ReportHub {
     draft_restored: AtomicBool,
     draft_saver: Mutex<DraftSaver>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
-    engine_version: details::EngineVersion,
+    details: details::Details,
 }
 
 #[derive(Default)]
@@ -455,7 +456,7 @@ impl ReportHub {
             draft_restored: AtomicBool::new(false),
             draft_saver: Mutex::new(DraftSaver::default()),
             workers: Mutex::new(Vec::new()),
-            engine_version: Default::default(),
+            details: Default::default(),
         })
     }
 
@@ -743,12 +744,13 @@ impl ReportHub {
     fn context(
         &self,
         view: &ReportView,
+        upload: &UploadState,
         install_id: &str,
         files: Vec<ReportFile>,
     ) -> PayloadContext {
         let mut diagnostics = Map::new();
         diagnostics.insert("kind".into(), Value::from(view.draft.kind.value()));
-        self.add_details(view, &mut diagnostics);
+        self.add_details(view, upload, &mut diagnostics);
         PayloadContext {
             install_id: install_id.to_owned(),
             session_id: None,
@@ -770,27 +772,13 @@ impl ReportHub {
         value.get("installId")?.as_str().map(str::to_owned)
     }
 
-    pub fn preview_payload(&self) -> String {
-        let view = self.view();
-        let id = self
-            .identity
-            .lock()
-            .clone()
-            .unwrap_or_else(|| "<anonymous id, made when you send>".into());
-        serde_json::to_string_pretty(&build_payload(
-            &view.draft,
-            &self.context(&view, &id, self.files()),
-        ))
-        .unwrap_or_default()
-    }
-
     pub fn command(self: &Arc<Self>, command: ReportCommand) {
         match command {
             ReportCommand::Open { window, source } => {
                 if matches!(self.view().recording, RecordingState::Recording { .. }) {
                     return;
                 }
-                self.engine_version.refresh();
+                self.read_details();
                 let restored = self.restore_draft_once();
                 if self.view().sent.is_some() {
                     self.reset();
@@ -1210,7 +1198,9 @@ impl ReportHub {
                 let _counting = carried.enter();
                 let is_cancelled = || cancelled.load(Ordering::Acquire);
                 let files = hub.files_of(&view);
-                let restart = restart_reason(&failed, &files);
+                let mut context = hub.context(&view, &failed, "", files.clone());
+                let restart =
+                    restart_reason(&failed, &files, &build_payload(&view.draft, &context));
                 let resume = match (&failed, restart) {
                     (UploadState::Failed { created, .. }, None) => created.clone(),
                     _ => None,
@@ -1229,7 +1219,8 @@ impl ReportHub {
                     }
                     identity.clone().unwrap_or_default()
                 };
-                let payload = build_payload(&view.draft, &hub.context(&view, &id, files.clone()));
+                context.install_id.clone_from(&id);
+                let payload = build_payload(&view.draft, &context);
                 let uploader = Uploader {
                     transport: transport.as_ref(),
                     endpoint: endpoint(),
@@ -1372,7 +1363,7 @@ impl crate::coordinator::AppCoordinator {
                 })),
             );
             let engine = self.weak();
-            hub.engine_version.read_with(Arc::new(move || {
+            hub.details.read_engine_with(Arc::new(move || {
                 engine.upgrade()?.engine()?.chromium_version().ok()
             }));
             let asking = self.weak();

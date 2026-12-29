@@ -98,6 +98,9 @@ fn created_json(created: &Created) -> Value {
     if !created.declared.is_empty() {
         out.insert("declared".into(), json!(created.declared));
     }
+    if !created.asked.is_null() {
+        out.insert("asked".into(), created.asked.clone());
+    }
     Value::Object(out)
 }
 
@@ -284,6 +287,7 @@ fn created_from(value: Option<&Value>) -> Option<Created> {
         upload_urls,
         uploaded,
         declared,
+        asked: value.get("asked").cloned().unwrap_or_default(),
     })
 }
 
@@ -443,6 +447,7 @@ mod tests {
             created: Some(Created {
                 id: "rep_2".into(),
                 token: "tok".into(),
+                asked: json!({"title": "Crash on open"}),
                 ..Created::default()
             }),
             class: FailureClass::Server,
@@ -469,7 +474,8 @@ mod tests {
         assert_eq!(back.identity.as_deref(), Some("one-time-id"));
         assert!(matches!(
             back.upload,
-            UploadState::Failed { status: 503, .. }
+            UploadState::Failed { status: 503, created: Some(created), .. }
+                if created.asked == json!({"title": "Crash on open"})
         ));
     }
 

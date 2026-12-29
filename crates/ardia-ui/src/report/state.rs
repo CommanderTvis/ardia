@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, hash_map::DefaultHasher};
+use std::hash::{Hash, Hasher};
 
 use ardia_state::WindowId;
 use serde_json::Value;
@@ -44,6 +45,7 @@ pub struct Created {
     pub upload_urls: BTreeMap<String, String>,
     pub uploaded: Vec<String>,
     pub declared: BTreeMap<String, u64>,
+    pub asked: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,9 +247,27 @@ pub enum RestartReason {
     Expired,
     Rejected,
     FilesChanged,
+    ReportChanged,
 }
 
-pub fn restart_reason(failed: &UploadState, files: &[ReportFile]) -> Option<RestartReason> {
+pub fn asked_by(payload: &Value) -> Value {
+    let mut asked = payload.clone();
+    if let Some(fields) = asked.as_object_mut() {
+        fields.remove("install_id");
+        if let Some(page) = fields.get_mut("page_address") {
+            let mut hasher = DefaultHasher::new();
+            page.as_str().hash(&mut hasher);
+            *page = Value::from(hasher.finish());
+        }
+    }
+    asked
+}
+
+pub fn restart_reason(
+    failed: &UploadState,
+    files: &[ReportFile],
+    payload: &Value,
+) -> Option<RestartReason> {
     let UploadState::Failed {
         created: Some(created),
         class,
@@ -266,7 +286,10 @@ pub fn restart_reason(failed: &UploadState, files: &[ReportFile]) -> Option<Rest
         && files
             .iter()
             .all(|f| created.declared.get(&f.name) == Some(&f.bytes));
-    (!unchanged).then_some(RestartReason::FilesChanged)
+    if !unchanged {
+        return Some(RestartReason::FilesChanged);
+    }
+    (created.asked != asked_by(payload)).then_some(RestartReason::ReportChanged)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -599,10 +622,19 @@ mod tests {
             bytes: 3,
             ..ReportFile::default()
         }];
-        assert_eq!(restart_reason(&failed, &same), None);
+        let payload = Value::Null;
+        assert_eq!(restart_reason(&failed, &same, &payload), None);
         assert_eq!(
-            restart_reason(&failed, &[]),
+            restart_reason(&failed, &[], &payload),
             Some(RestartReason::FilesChanged)
         );
+        assert_eq!(
+            restart_reason(&failed, &same, &serde_json::json!({"title": "t"})),
+            Some(RestartReason::ReportChanged)
+        );
+        let on = |page: &str| asked_by(&serde_json::json!({ "page_address": page }));
+        assert!(!on("https://a.test/private").to_string().contains("a.test"));
+        assert_eq!(on("https://a.test/"), on("https://a.test/"));
+        assert_ne!(on("https://a.test/"), on("https://b.test/"));
     }
 }

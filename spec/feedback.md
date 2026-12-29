@@ -150,6 +150,8 @@ Record Performance Issue; Copy Diagnostics stays.
   `unsupported` (status -1, never retried) when the platform has no native uploader for the attached files, which is
   what every Windows report on the React Native shell hit and was shown as offline (#4419); then `storage`,
   `server`, `rate_limited`, `expired` and `rejected` from the server's answer.
+- System info and Settings are read when the sheet opens. Try Again resumes the report already created only while
+  the sheet still says the same; after any change it creates a new one.
 - Windows and Linux hosts without the native sender open the repo's bug form with the details filled instead of the
   sheet (`scripts/linux/linux-port.md` › Report a Problem).
 

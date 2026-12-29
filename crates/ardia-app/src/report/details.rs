@@ -5,45 +5,94 @@ use ardia_state::windows::WindowKind;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
-use super::{ReportHub, ReportView};
+use super::{ReportHub, ReportView, UploadState, build_payload};
 
 pub(super) type EngineVersionReader = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 #[derive(Default)]
-pub(super) struct EngineVersion {
-    reader: Mutex<Option<EngineVersionReader>>,
-    read: Mutex<Option<String>>,
+pub(super) struct Details {
+    engine_reader: Mutex<Option<EngineVersionReader>>,
+    engine: Mutex<Option<String>>,
+    read: Mutex<Option<Read>>,
 }
 
-impl EngineVersion {
-    pub(super) fn read_with(&self, reader: EngineVersionReader) {
-        *self.reader.lock() = Some(reader);
+#[derive(Clone)]
+struct Read {
+    system: Map<String, Value>,
+    settings: Option<Map<String, Value>>,
+}
+
+impl Details {
+    pub(super) fn read_engine_with(&self, reader: EngineVersionReader) {
+        *self.engine_reader.lock() = Some(reader);
     }
 
-    pub(super) fn refresh(&self) {
-        let reader = self.reader.lock().clone();
+    fn read_engine(&self) {
+        let reader = self.engine_reader.lock().clone();
         if let Some(version) = reader.and_then(|read| read()).filter(|v| !v.is_empty()) {
-            *self.read.lock() = Some(version);
+            *self.engine.lock() = Some(version);
         }
-    }
-
-    fn get(&self) -> Option<String> {
-        self.read.lock().clone()
     }
 }
 
 impl ReportHub {
-    pub(super) fn add_details(&self, view: &ReportView, diagnostics: &mut Map<String, Value>) {
+    pub fn preview_payload(&self) -> String {
+        let view = self.view();
+        let id = self
+            .identity
+            .lock()
+            .clone()
+            .unwrap_or_else(|| "<anonymous id, made when you send>".into());
+        serde_json::to_string_pretty(&build_payload(
+            &view.draft,
+            &self.context(&view, &view.upload, &id, self.files()),
+        ))
+        .unwrap_or_default()
+    }
+
+    pub(super) fn read_details(&self) {
+        self.details.read_engine();
+        let read = self.details_now();
+        *self.details.read.lock() = Some(read);
+    }
+
+    fn details_now(&self) -> Read {
+        let engine = self.details.engine.lock().clone();
         let state = self.store.as_ref().map(|store| store.snapshot());
+        Read {
+            system: system(state.as_deref(), engine),
+            settings: state.map(|state| crate::telemetry_snapshot::settings_props(&state.settings)),
+        }
+    }
+
+    pub(super) fn add_details(
+        &self,
+        view: &ReportView,
+        upload: &UploadState,
+        diagnostics: &mut Map<String, Value>,
+    ) {
+        let read = self.details.read.lock().clone();
+        let read = read.unwrap_or_else(|| self.details_now());
+        let posted = match upload {
+            UploadState::Failed {
+                created: Some(created),
+                ..
+            } if created.asked["app_version"] == json!(crate::cli::current_app_version()) => {
+                Some(&created.asked["diagnostics"])
+            }
+            _ => None,
+        };
+        let mut add = |key: &str, now: Map<String, Value>| {
+            let kept = posted.and_then(|posted| posted.get(key)).cloned();
+            diagnostics.insert(key.into(), kept.unwrap_or(Value::Object(now)));
+        };
         if view.draft.attach.system {
-            let system = system(state.as_deref(), self.engine_version.get());
-            diagnostics.insert("system".into(), Value::Object(system));
+            add("system", read.system);
         }
         if view.draft.attach.settings
-            && let Some(state) = &state
+            && let Some(settings) = read.settings
         {
-            let settings = crate::telemetry_snapshot::settings_props(&state.settings);
-            diagnostics.insert("settings".into(), Value::Object(settings));
+            add("settings", settings);
         }
     }
 }
@@ -94,9 +143,11 @@ mod tests {
     use ardia_state::ids::IdGen;
     use ardia_state::{Action, NewTab, WindowId};
     use ardia_ui::report::sheet::attached_rows;
-    use ardia_ui::report::state::{ReportCommand, ReportSource};
+    use ardia_ui::report::state::{Recorded, RecordingState, ReportCommand, ReportSource};
 
     use super::*;
+    use crate::net::Reply;
+    use crate::net::stub::StubTransport;
 
     #[test]
     fn every_switch_on_the_sheet_changes_what_is_sent() {
@@ -145,6 +196,141 @@ mod tests {
         }
     }
 
+    struct Failing {
+        hub: Arc<ReportHub>,
+        store: Arc<ardia_state::BrowserStore>,
+        window: WindowId,
+        stub: Arc<StubTransport>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Failing {
+        fn new(launch: &str) -> Failing {
+            let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+                launch,
+            )));
+            let window = store
+                .dispatch(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                })
+                .expect("window")
+                .window
+                .expect("id");
+            open_tab(&store, &window);
+            let stub = StubTransport::new(Box::new(|_, url, _| Reply {
+                status: if url.ends_with("/complete") { 429 } else { 201 },
+                body: json!({"id": "FB-1", "upload_token": "tok"})
+                    .to_string()
+                    .into_bytes(),
+                ..Reply::default()
+            }));
+            let hub = ReportHub::new(Some(stub.clone()), Some(Arc::clone(&store)), None, None);
+            hub.command(ReportCommand::Open {
+                window: window.clone(),
+                source: ReportSource::Menu,
+            });
+            hub.command(ReportCommand::SetTitle("Black picture".into()));
+            hub.command(ReportCommand::SetDescription("Sound only.".into()));
+            let dir = tempfile::tempdir().expect("dir");
+            let path = dir.path().join("recording.mp4");
+            std::fs::write(&path, b"abc").expect("recording");
+            hub.set(|v| {
+                v.recording = RecordingState::Ready(Recorded {
+                    path: path.to_string_lossy().into_owned(),
+                    thumbnail: None,
+                    seconds: 1.0,
+                    bytes: 3,
+                    include_pages: false,
+                    picture_in_picture: false,
+                    withheld_windows: 0,
+                });
+            });
+            Failing {
+                hub,
+                store,
+                window,
+                stub,
+                _dir: dir,
+            }
+        }
+
+        fn send(&self) -> Vec<Value> {
+            self.hub.command(ReportCommand::Send);
+            self.hub.settle();
+            let calls = self.stub.calls.lock();
+            calls
+                .iter()
+                .filter(|call| call.1.ends_with("/feedback"))
+                .map(|call| serde_json::from_slice(call.3.as_deref().expect("body")).expect("json"))
+                .collect()
+        }
+
+        fn previewed(&self) -> Value {
+            self.hub.command(ReportCommand::SetPreview(true));
+            let text = self.hub.view().payload_preview.clone().expect("preview");
+            serde_json::from_str::<Value>(&text).expect("json")["diagnostics"].clone()
+        }
+    }
+
+    fn open_tab(store: &ardia_state::BrowserStore, window: &WindowId) {
+        store
+            .dispatch(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some("https://example.com/".into()),
+                    ..NewTab::default()
+                },
+            })
+            .expect("tab");
+    }
+
+    #[test]
+    fn try_again_after_a_change_on_the_sheet_sends_what_the_sheet_now_says() {
+        let failing = Failing::new("report-retry");
+        let hub = &failing.hub;
+        assert_eq!(failing.send().len(), 1);
+        assert_eq!(
+            failing.send().len(),
+            1,
+            "nothing changed, so the report is resumed"
+        );
+        let changes = attached_rows(&hub.view())
+            .into_iter()
+            .map(|row| ReportCommand::SetAttach {
+                key: row.key,
+                on: !row.on,
+            })
+            .chain([ReportCommand::SetTitle("Black video".into())]);
+        for (sent, change) in changes.enumerate() {
+            let what = format!("{change:?}");
+            hub.command(change);
+            let bodies = failing.send();
+            assert_eq!(bodies.len(), sent + 2, "{what} was never sent");
+            let preview: Value = serde_json::from_str(&hub.preview_payload()).expect("json");
+            assert_eq!(bodies.last(), Some(&preview), "after {what}");
+        }
+    }
+
+    #[test]
+    fn send_posts_the_details_that_were_previewed() {
+        let failing = Failing::new("report-preview");
+        let previewed = failing.previewed();
+        open_tab(&failing.store, &failing.window);
+        let bodies = failing.send();
+        assert_eq!(bodies[0]["diagnostics"], previewed);
+        open_tab(&failing.store, &failing.window);
+        failing.hub.command(ReportCommand::Close);
+        failing.hub.command(ReportCommand::Open {
+            window: failing.window.clone(),
+            source: ReportSource::Menu,
+        });
+        assert_eq!(failing.previewed(), previewed, "after reopening the sheet");
+        assert_eq!(failing.send().len(), 1, "a new tab isn't a new report");
+    }
+
     #[test]
     fn opening_the_sheet_reads_the_engine_version_for_the_report() {
         let hub = ReportHub::new(None, None, None, None);
@@ -156,8 +342,8 @@ mod tests {
             serde_json::from_str::<Value>(&hub.preview_payload()).expect("json")
         };
         assert_eq!(open()["diagnostics"]["system"].get("engine"), None);
-        hub.engine_version
-            .read_with(Arc::new(|| Some("149.0.7827.0".into())));
+        hub.details
+            .read_engine_with(Arc::new(|| Some("149.0.7827.0".into())));
         assert_eq!(
             open()["diagnostics"]["system"]["engine"],
             "Chromium 149.0.7827.0"
