@@ -552,27 +552,45 @@ fn note_folds_in_applied(cx: &CycleContext, profile: &ProfileId, state: &ScopeSt
     let Some(s) = cx.view.profile_view(profile) else {
         return;
     };
+    let applied = |prefix: &str| -> IndexMap<String, Value> {
+        let keys = state.base_keys_with(prefix).into_iter();
+        keys.filter_map(|key| {
+            let value = serde_json::from_str(state.base.get(&key)?).ok()?;
+            Some((key, value))
+        })
+        .collect()
+    };
     let mut folds: Vec<(String, Option<String>)> = Vec::new();
-    for (pinned, prefix) in [(true, PIN_NEST_GROUP), (false, open_tabs::OPEN_GROUP)] {
-        let local = local_group_depths(&s, profile, pinned);
-        let applied: Vec<(String, Value)> = state
-            .base_keys_with(prefix)
-            .into_iter()
-            .filter_map(|key| {
-                let value = serde_json::from_str(state.base.get(&key)?).ok()?;
-                Some((key[prefix.len()..].to_owned(), value))
-            })
-            .collect();
-        let parents: HashMap<&str, Option<&str>> = applied
-            .iter()
-            .map(|(group, value)| (group.as_str(), value.get("p").and_then(Value::as_str)))
-            .collect();
-        for &group in parents.keys().filter(|g| !local.contains_key(**g)) {
-            let above = ancestors_of(group, |g| parents.get(g).copied().flatten());
-            let keeper = above.iter().rev().nth(ardia_state::groups::MAX_GROUP_DEPTH);
-            if let Some(keeper) = keeper.filter(|k| local.contains_key(**k)) {
-                folds.push((format!("{prefix}{group}"), Some((*keeper).to_owned())));
-            }
+    let mut pinned = applied(PIN_GROUP);
+    pinned.extend(applied(PIN_NEST_GROUP));
+    let tree = ids::tree_of(&pinned);
+    let local = local_group_depths(&s, profile, true);
+    for key in pinned.keys() {
+        let Some(group) = key.strip_prefix(PIN_NEST_GROUP) else {
+            continue;
+        };
+        let keeper = tree.shown_around(group).first().copied();
+        if !local.contains_key(group)
+            && let Some(keeper) = keeper.filter(|k| local.contains_key(*k))
+        {
+            folds.push((key.clone(), Some(keeper.to_owned())));
+        }
+    }
+    let open: IndexMap<String, Value> = applied(open_tabs::OPEN_GROUP)
+        .into_iter()
+        .map(|(key, value)| (key[open_tabs::OPEN_GROUP.len()..].to_owned(), value))
+        .collect();
+    let local = local_group_depths(&s, profile, false);
+    for group in open.keys().filter(|g| !local.contains_key(*g)) {
+        let shown = ardia_state::sync_engine::order::group_chain(
+            &open,
+            Some(group),
+            |value| value.get("p").and_then(Value::as_str),
+            ardia_state::groups::MAX_GROUP_DEPTH,
+        );
+        if let Some(keeper) = shown.last().filter(|k| local.contains_key(*k)) {
+            let key = format!("{}{group}", open_tabs::OPEN_GROUP);
+            folds.push((key, Some(keeper.clone())));
         }
     }
     note_folds(cx, profile, folds);

@@ -484,6 +484,10 @@ mod folded_folders {
     }
 
     fn a_mac_that_just_synced_a_phones_deep_tree(tree: Tree) -> Synced {
+        a_mac_that_just_synced(tree, tree.phone_ops())
+    }
+
+    fn a_mac_that_just_synced(tree: Tree, ops: Vec<(String, Value)>) -> Synced {
         let (folder, mac) = (tmp(), mac("pc-a"));
         let profile = default_profile();
         open_win(&mac.store, &profile, Some("https://start.example/"));
@@ -496,7 +500,7 @@ mod folded_folders {
         assert!(mac.engine.set_type_synced("pinned", true));
         assert!(mac.engine.set_type_synced("tabs", true));
         mac.turn_on_dir(folder.path());
-        phone_writes(&mac, &folder, tree.phone_ops());
+        phone_writes(&mac, &folder, ops);
         mac.cycles(1);
         let synced = Synced {
             mac,
@@ -540,13 +544,14 @@ mod folded_folders {
                 .collect()
         }
 
-        fn edit(&self, action: Action) {
+        fn edit(&self, action: Action) -> bool {
             let before = self.mac.store.snapshot();
-            let _ = self.mac.store.dispatch(action);
+            let done = self.mac.store.dispatch(action).is_ok();
             let after = self.mac.store.snapshot();
             self.mac.engine.note_pin_choices(&before, &after);
             let closes = closed_open_tabs(&before, &after, false);
             self.mac.engine.record_open_tab_closes(&closes);
+            done
         }
 
         fn move_folder(&mut self, folder: &str, into: Option<&str>) {
@@ -554,13 +559,13 @@ mod folded_folders {
             let (Some(group), false) = (self.group(folder), parent == Some(None)) else {
                 return;
             };
-            self.moved = true;
-            self.edit(Action::MoveGroup {
+            let action = Action::MoveGroup {
                 group,
                 before: None,
                 pinned: self.tree == Tree::Pinned,
                 parent: parent.flatten(),
-            });
+            };
+            self.moved |= self.edit(action);
         }
 
         fn windows(&self) -> Vec<WindowId> {
@@ -668,6 +673,34 @@ mod folded_folders {
             synced.run(Step::MoveSecondLevelToTop);
             synced.mac.cycles(3);
             synced.check(&format!("{tree:?}"));
+        }
+    }
+
+    #[test]
+    fn a_missing_or_looping_parent_above_the_tree_keeps_the_folders_where_they_were_folded() {
+        for tree in TREES {
+            for above in ["Gone", "Ring"] {
+                let mut ops = tree.phone_ops();
+                let top = json!({"n": "Level 0", "i": null, "c": null, "p": above});
+                let nested_top = match tree {
+                    Tree::Pinned => "pinn:g:G0",
+                    Tree::OpenTabs => "otab:g:G0",
+                };
+                ops.retain(|(key, _)| key != nested_top);
+                ops.push((nested_top.to_owned(), top));
+                if above == "Ring" {
+                    let ring = json!({"n": "Ring", "i": null, "c": null, "p": "G0"});
+                    ops.push((nested_top.replace("G0", "Ring"), ring));
+                }
+                let mut synced = a_mac_that_just_synced(tree, ops);
+                let case = format!("{tree:?} under {above}");
+                synced.run(Step::Quit);
+                synced.mac.cycles(2);
+                synced.check(&case);
+                synced.run(Step::MoveSecondLevelToTop);
+                synced.mac.cycles(3);
+                synced.check(&format!("{case}, then moved"));
+            }
         }
     }
 
