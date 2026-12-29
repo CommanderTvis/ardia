@@ -7,7 +7,7 @@ use ardia_fs::fs_modes::is_runnable_file;
 use crate::platform::linux_login::autostart_fs::{
     LINUX_AUTOSTART_FILE, read_desktop_entry, write_autostart_file,
 };
-use crate::platform::linux_login::linux_escape_exec;
+use crate::platform::linux_login::{linux_escape_exec, parse_exec};
 
 const SAVED_PROGRAMS: [&str; 3] = ["bin/ardia", "lib/ardia/ardia", "lib/ardia/ardia-launch"];
 
@@ -38,7 +38,10 @@ fn linked_on_path(package: &Path, path: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute() && !dir.starts_with(store))
         .map(|dir| dir.join("ardia"))
-        .find(|link| link.canonicalize().is_ok_and(|file| file == wrapper))
+        .find(|link| {
+            link.to_str().and_then(linux_escape_exec).is_some()
+                && link.canonicalize().is_ok_and(|file| file == wrapper)
+        })
 }
 
 pub(super) fn repair_saved_entry(autostart: &Path, package: &Path, path: &OsStr) {
@@ -80,6 +83,14 @@ fn saved_package(program: &Path, store: &Path) -> Option<PathBuf> {
     .then(|| store.join(name))
 }
 
+fn escape_desktop_string(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+        .replace('\r', "\\r")
+}
+
 fn with_program(text: &str, exec: &str, outdated: impl Fn(&str) -> bool) -> Option<String> {
     let mut out = String::with_capacity(text.len() + exec.len());
     let mut in_entry = false;
@@ -93,11 +104,17 @@ fn with_program(text: &str, exec: &str, outdated: impl Fn(&str) -> bool) -> Opti
             && key.trim_matches([' ', '\t']) == "Exec"
         {
             let value = value.trim_start_matches([' ', '\t']);
-            let end = value.find([' ', '\t', '\r', '\n']).unwrap_or(value.len());
-            if outdated(&value[..end]) {
+            let raw = value.trim_end_matches([' ', '\t', '\r', '\n']);
+            let mut arguments = String::new();
+            let program = parse_exec(raw, |tail| {
+                arguments = escape_desktop_string(tail);
+                true
+            });
+            if program.is_some_and(|program| outdated(&program)) {
                 out.push_str(&line[..line.len() - value.len()]);
                 out.push_str(exec);
-                out.push_str(&value[end..]);
+                out.push_str(&arguments);
+                out.push_str(&value[raw.len()..]);
                 changed = true;
                 continue;
             }

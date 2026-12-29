@@ -191,6 +191,10 @@ pub(crate) fn linux_set_open_at_login_in(autostart_dir: &Path, exe: &Path, on: b
 }
 
 pub(crate) fn write_autostart_file(autostart_dir: &Path, contents: &str) -> bool {
+    if contents.len() as u64 > MAX_DESKTOP_ENTRY_BYTES {
+        log::warn!("open-at-login: refusing a desktop entry larger than the login check reads");
+        return false;
+    }
     let target = autostart_dir.join(LINUX_AUTOSTART_FILE);
     let Some((staging, mut file)) = create_temp_autostart_file(autostart_dir) else {
         return false;

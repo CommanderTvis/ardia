@@ -1086,12 +1086,13 @@ mod tests {
             machine.install(&current);
             let gone = machine.path("store/cccc-ardia-0.9");
             for saved in [
-                old.join("lib/ardia/ardia-launch"),
-                gone.join("lib/ardia/ardia-launch"),
-                gone.join("lib/ardia/ardia"),
-                gone.join("bin/ardia"),
+                text(&old.join("lib/ardia/ardia-launch")).to_owned(),
+                text(&gone.join("lib/ardia/ardia-launch")).to_owned(),
+                text(&gone.join("lib/ardia/ardia")).to_owned(),
+                text(&gone.join("bin/ardia")).to_owned(),
+                format!("\"{}\"", text(&old.join("bin/ardia"))),
             ] {
-                machine.save(text(&saved), "X-Delay=5\n");
+                machine.save(&saved, "X-Delay=5\n");
                 assert_eq!(machine.run(&current, "read", &[]), "Enabled", "{saved:?}");
                 assert_eq!(
                     fs::read_to_string(machine.entry()).unwrap(),
@@ -1104,8 +1105,8 @@ mod tests {
             }
 
             let saved = old.join("lib/ardia/ardia-launch");
-            let switch = "--ozone-platform=wayland";
-            machine.save(&format!("{} {switch}", text(&saved)), "Hidden=true\n");
+            let switch = r#"--ozone-platform=wayland "a\\\\b\tc""#;
+            machine.save(&format!("\"{}\" {switch}", text(&saved)), "Hidden=true\n");
             assert_eq!(machine.run(&current, "read", &[]), "NotRegistered");
             assert_eq!(
                 machine.exec(),
@@ -1171,6 +1172,32 @@ mod tests {
                 "Enabled"
             );
             assert_eq!(machine.exec(), text(&link));
+        }
+
+        #[test]
+        fn a_profile_link_the_entry_cannot_hold_is_not_saved() {
+            let machine = Machine::new();
+            let first = machine.package("aaaa-ardia-1.0", "nix\n");
+            machine.install(&first);
+            let unnamable = machine.path("profile=work/bin");
+            fs::create_dir_all(&unnamable).unwrap();
+            symlink(first.join("bin/ardia"), unnamable.join("ardia")).unwrap();
+            let search = std::env::join_paths([&unnamable, &machine.path("profile/bin")]).unwrap();
+            let environment = [("PATH", search.to_str().unwrap())];
+            assert_eq!(machine.run(&first, "turn-on", &environment), "Enabled");
+            assert_eq!(machine.exec(), text(&machine.link()));
+
+            let long = machine.path(&"long".repeat(50));
+            fs::create_dir_all(&long).unwrap();
+            symlink(first.join("bin/ardia"), long.join("ardia")).unwrap();
+            let command = text(&first.join("lib/ardia/ardia-launch")).to_owned();
+            machine.save(&command, "#");
+            let mut largest = fs::read(machine.entry()).unwrap();
+            largest.resize(64 * 1024, b'#');
+            fs::write(machine.entry(), &largest).unwrap();
+            let environment = [("PATH", text(&long))];
+            assert_eq!(machine.run(&first, "read", &environment), "Enabled");
+            assert_eq!(fs::read(machine.entry()).unwrap(), largest);
         }
 
         #[test]
