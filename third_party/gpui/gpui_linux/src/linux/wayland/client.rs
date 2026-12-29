@@ -3002,10 +3002,15 @@ impl WaylandConnection {
         inner(active_window.map(|aw| aw.surface()))
     }
 
-    pub(crate) fn picker_opened(&self) -> Option<crate::linux::open_pickers::OpenPicker> {
+    pub(crate) fn open_picker(
+        &self,
+    ) -> Result<
+        Option<crate::linux::open_pickers::OpenPicker>,
+        crate::linux::open_pickers::PickerIsOpen,
+    > {
         let state = self.0.borrow();
-        let window = state.keyboard_focused_window.as_ref()?;
-        Some(window.pickers.opened())
+        let window = state.keyboard_focused_window.as_ref();
+        window.map(|window| window.pickers.open()).transpose()
     }
 }
 
@@ -4710,17 +4715,14 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                         .is_uri_read_current(uri_read_generation)
                                 })
                             };
+                            let until = Instant::now() + PIPE_READ_TIMEOUT;
                             while still_here()
                                 && let Some(kind) = reader.start_next()
                             {
                                 let bytes = match receive_drop(&data_offer, kind, &connection) {
                                     Ok(fd) => {
                                         let read = async move {
-                                            read_fd_up_to(
-                                                fd,
-                                                gpui::ExternalItems::MAX_BYTES,
-                                                PIPE_READ_TIMEOUT,
-                                            )
+                                            read_fd_up_to(fd, gpui::ExternalItems::MAX_BYTES, until)
                                         };
                                         background.spawn(read).await
                                     }

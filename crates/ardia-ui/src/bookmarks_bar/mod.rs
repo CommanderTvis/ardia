@@ -44,7 +44,7 @@ use crate::primitives::presence::Presences;
 use crate::primitives::tokens::space;
 use crate::window::chrome::{Chrome, TabDrag};
 use crate::window::layout::{ChromeLayout, Rect};
-use crate::window::outside_drop::{OutsideDrop, has_web_link, web_links};
+use crate::window::outside_drop::{OutsideDrop, has_web_link, name_of_only_link, web_links};
 
 pub const MANY_LINKS: usize = 15;
 pub const FOLDER_MANY: &str = "This folder has a lot of bookmarks.";
@@ -992,7 +992,7 @@ pub struct BarView {
     tree: Option<Arc<BookmarkTree>>,
     width: f32,
     ink: ToolbarInk,
-    top_radius: f32,
+    top_corners: gpui::Corners<f32>,
     import_dismissed: bool,
     window_handle: AnyWindowHandle,
 }
@@ -1331,7 +1331,7 @@ impl RenderOnce for BarView {
             .w_full()
             .h(px(fit::HEIGHT))
             .when_some(ink.fill, |this, fill| {
-                top_band(this, fit::HEIGHT, self.top_radius, fill)
+                top_band(this, fit::HEIGHT, self.top_corners, fill)
             })
             .flex()
             .items_center()
@@ -1856,11 +1856,10 @@ pub fn drop_links(ctx: &BarCtx, items: &gpui::ExternalItems, cx: &mut App) {
     let Some(spot) = end_drag(ctx, cx) else {
         return;
     };
-    let usable = web_links(items);
-    let text = items.text().filter(|_| usable.len() == 1);
-    let links: Vec<(String, String)> = usable
+    let name = name_of_only_link(items);
+    let links: Vec<(String, String)> = web_links(items)
         .into_iter()
-        .map(|url| (url.clone(), fit::link_title(url, text)))
+        .map(|url| (url.clone(), fit::link_title(url, name)))
         .collect();
     if links.is_empty() {
         return;

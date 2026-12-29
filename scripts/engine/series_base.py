@@ -15,6 +15,7 @@ import tarfile
 REPO = pathlib.Path(__file__).resolve().parents[2]
 BUILD = REPO / "engine/patches/build"
 TABLE = REPO / "scripts/engine/series-bases.tsv"
+EXTENSIONS = TABLE.with_name("series-extensions.tsv")
 IDENTITY = ("platform", "cpu", "chromium", "helium_chromium", "helium_platform", "inputs")
 TABLE_FIELDS = IDENTITY + ("tag", "asset", "sha256")
 DEFAULT_CPU = {"mac": "arm64", "linux": "x64"}
@@ -252,7 +253,8 @@ def split_hunks(text):
             current = {"header": [], "hunks": [], "starts": [], "path": None, "old": None, "new": None,
                        "kind": "modify"}
             files.append(current)
-            git = re.match(r"^diff --git a/(\S+) b/(\S+)\s*$", line)
+            git = re.match(r"^diff --git a/(.+) b/(\1)$", line.rstrip("\r\n")) or \
+                re.match(r"^diff --git a/(\S+) b/(\S+)\s*$", line)
             if git:
                 current["old"], current["new"] = git.group(1), git.group(2)
         if current is not None and not current["hunks"]:
@@ -265,9 +267,9 @@ def split_hunks(text):
 
 
 def read_header_line(entry, line):
-    side = re.match(r"^(---|\+\+\+) (\S+)", line)
+    side = re.match(r"^(---|\+\+\+) ([^\t\r]+)", line)
     if side:
-        path = side.group(2)
+        path = side.group(2).rstrip()
         key = "old" if side.group(1) == "---" else "new"
         if path == "/dev/null":
             entry[key] = None
@@ -279,7 +281,7 @@ def read_header_line(entry, line):
     elif line.startswith("deleted file mode "):
         entry["new"], entry["kind"] = None, "delete"
     for verb in ("rename", "copy"):
-        moved = re.match(rf"^{verb} (from|to) (\S+)$", line)
+        moved = re.match(rf"^{verb} (from|to) (.+?)\s*$", line)
         if moved:
             entry["old" if moved.group(1) == "from" else "new"] = moved.group(2)
             entry["kind"] = verb
