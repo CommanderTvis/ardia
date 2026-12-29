@@ -3,8 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fakeApp, paintedScreen } from "./smoke-gpui-fixtures.mjs";
-import { runSmoke } from "./smoke-gpui.mjs";
+import { fakeApp, paintedScreen } from "./smoke-fixtures.mjs";
+import { runSmoke } from "./smoke.mjs";
 import { FirstFrameTimeout, mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
 
 const notInTime = () => Object.assign(new Error("control method failed: failed - Ardia didn't answer in time; the request may still run."), { code: "failed" });
@@ -114,7 +114,7 @@ async function smoke(t, behaviour, options = {}) {
   const out = join(dir, "out");
   const failure = await runSmoke({ app: join(dir, "app"), out, timeoutSeconds: 10, requireUbo: false, layoutOnly: false, xvfb: false, features: false, menu: false, sampleScreen: paintedScreen, ...options }).then(() => null, (error) => error);
   const trace = existsSync(`${chrome}.trace`) ? readFileSync(`${chrome}.trace`, "utf8").trim().split("\n") : [];
-  return { failure, trace, text: readFileSync(join(out, "smoke-gpui.md"), "utf8") };
+  return { failure, trace, text: readFileSync(join(out, "smoke.md"), "utf8") };
 }
 
 test("the package test opens its tab only after the first frame, however late that is", async (t) => {
