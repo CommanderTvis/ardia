@@ -1,4 +1,4 @@
-use ardia_state::model::TabPin;
+use ardia_state::model::{Orientation, TabPin};
 use ardia_state::settings::{BookmarksBar, SettingsPatch};
 use ardia_state::{Action, GroupId, TabId};
 use gpui::{TestAppContext, point, px};
@@ -234,6 +234,50 @@ fn unpin_on_a_tab_in_a_nested_pinned_folder_moves_it_to_the_tab_list(cx: &mut Te
         "its neighbour stays in the nested folder"
     );
     assert_eq!(state.groups[&parent].tab_ids, vec![outer, inner]);
+}
+
+#[gpui::test]
+fn unpin_on_a_split_pane_in_a_pinned_folder_moves_the_split_to_the_tab_list(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let left = browser.new_tab(cx, "https://left.example/");
+    let right = browser.new_tab(cx, "https://right.example/");
+    let other = browser.new_tab(cx, "https://other.example/");
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![left.clone(), right.clone()],
+            orientation: Orientation::Horizontal,
+        },
+    );
+    browser.act(
+        cx,
+        Action::GroupTabs {
+            tabs: vec![left.clone(), right.clone(), other.clone()],
+            name: "Work".into(),
+            pinned: true,
+        },
+    );
+    let folder = browser.state().group_of(other.as_str()).unwrap().id.clone();
+
+    let state = browser.state();
+    let entries = tab_or_selection(&state, &window_of(&browser, &state), &right);
+    let Some(MenuEntry::Item(item)) = find(&entries, &["Unpin"]) else {
+        panic!("the pane offers Unpin");
+    };
+    let [Msg::Store(action)] = item.msgs.as_slice() else {
+        panic!("Unpin sends one store action");
+    };
+    browser.act(cx, action.clone());
+
+    let state = browser.state();
+    for pane in [&left, &right] {
+        assert!(!state.in_pinned_container(pane.as_str()));
+        assert!(state.group_of(pane.as_str()).is_none());
+    }
+    assert!(state.split_of(right.as_str()).is_some());
+    assert_eq!(state.groups[&folder].tab_ids, vec![other]);
 }
 
 #[gpui::test]
