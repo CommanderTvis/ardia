@@ -352,14 +352,6 @@ void DecideTestGate(base::CommandLine* command_line) {
   }
 }
 
-void KeepCoveredPagesDrawing(base::CommandLine* command_line) {
-  if (!launch_features::InstanceFlag(
-          base::WideToUTF8(Environment(L"ARDIA_INSTANCE")), "allowOcclusion")) {
-    command_line->AppendSwitch(
-        switches::kDisableBackgroundingOccludedWindowsForTesting);
-  }
-}
-
 void AddLaunchSwitches(base::CommandLine* command_line) {
   command_line->AppendSwitch(switches::kNoStartupWindow);
   command_line->AppendSwitch(switches::kNoFirstRun);
@@ -370,7 +362,7 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
     command_line->AppendSwitchASCII(switches::kProfileDirectory, "Default");
   }
   AddFeatures(command_line, switches::kDisableFeatures,
-              "SettingsGlowupJourneys");
+              "CalculateNativeWinOcclusion,SettingsGlowupJourneys");
   AddDefaultDisabledFeatures(command_line,
                              ardia_win::launch_features::kFrozenTabMemoryPoll);
   AddDefaultDisabledFeatures(command_line,
@@ -400,7 +392,6 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
   }
   if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
-    KeepCoveredPagesDrawing(command_line);
     command_line->AppendSwitch(switches::kMuteAudio);
     command_line->AppendSwitch(switches::kUseFakeDeviceForMediaStream);
   }
@@ -669,16 +660,37 @@ void ClaimGuardUntilOwned(int attempts_left) {
       base::Milliseconds(kClaimRetryMs));
 }
 
-bool StartApp() {
-  App& app = TheApp();
-  const std::wstring path = install_static::ReactNativeAppLibraryPath();
+HMODULE LoadApp(const std::wstring& path) {
   const DWORD load_flags =
       path.starts_with(L"\\\\?\\")
           ? LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
           : LOAD_WITH_ALTERED_SEARCH_PATH;
-  app.module = path.empty()
-                   ? nullptr
-                   : ::LoadLibraryExW(path.c_str(), nullptr, load_flags);
+  return path.empty() ? nullptr
+                      : ::LoadLibraryExW(path.c_str(), nullptr, load_flags);
+}
+
+void BringBackWebUIProfile() {
+  const std::wstring local = Environment(L"LOCALAPPDATA");
+  const auto exists = [&local](const wchar_t* path) {
+    return ::GetFileAttributesW((local + path).c_str()) !=
+           INVALID_FILE_ATTRIBUTES;
+  };
+  if (local.empty() || !exists(L"\\Ardia WebUI\\Chromium\\Local State") ||
+      exists(L"\\Ardia\\webui-return.json")) {
+    return;
+  }
+  const HMODULE module = LoadApp(install_static::ReactNativeAppLibraryPath());
+  const auto bring_back = reinterpret_cast<int32_t (*)()>(
+      module ? ::GetProcAddress(module, "ArdiaAppBringBackProfile") : nullptr);
+  if (bring_back && bring_back() != 0) {
+    WriteLaunchLog("the earlier app's profile couldn't be brought back");
+  }
+}
+
+bool StartApp() {
+  App& app = TheApp();
+  const std::wstring path = install_static::ReactNativeAppLibraryPath();
+  app.module = LoadApp(path);
   if (!app.module) {
     const DWORD error = path.empty() ? ERROR_MOD_NOT_FOUND : ::GetLastError();
     FailStart(start_failure::Kind::kLibrary, error,
@@ -994,6 +1006,8 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
   command_line->AppendSwitch(switches::kNoFirstRun);
   command_line->AppendSwitch(switches::kNoDefaultBrowserCheck);
   command_line->AppendSwitch(switches::kHideCrashRestoreBubble);
+  AddFeatures(command_line, switches::kDisableFeatures,
+              "CalculateNativeWinOcclusion");
   AddDefaultDisabledFeatures(command_line,
                              ardia_win::launch_features::kFrozenTabMemoryPoll);
   AddDefaultDisabledFeatures(command_line,
@@ -1012,7 +1026,6 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
   ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
-    KeepCoveredPagesDrawing(command_line);
     command_line->AppendSwitch(switches::kMuteAudio);
   }
   g_ardia_win_add_main_parts = &AddWebUIMainParts;
@@ -1109,6 +1122,9 @@ void BeforeChromeMain() {
   GuardBrowserLaunch(
       data_dir.empty() ? ChromiumUserDataDir() : data_dir + L"\\Chromium",
       command_line);
+  if (data_dir.empty() && !command_line->HasSwitch(switches::kUserDataDir)) {
+    BringBackWebUIProfile();
+  }
   AddLaunchSwitches(command_line);
   ardia_win::AskBeforeDiscards();
   g_ardia_win_hosts_normal_windows = true;

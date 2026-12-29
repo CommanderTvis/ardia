@@ -664,6 +664,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_automation_window = [](const BrowserWindowInterface* browser) {
       return TheHost().IsAutomationBrowser(browser);
     };
+    g_ardia_hidden_from_extensions = [](const BrowserWindowInterface* browser) {
+      return TheHost().HidesFromExtensions(browser);
+    };
+    g_ardia_allows_hidden_navigate = [](const BrowserWindowInterface*) {
+      return TheHost().core_.creating_tab();
+    };
+    g_ardia_hidden_from_sharing = [](const BrowserWindowInterface* browser) {
+      return linux_app::IsHiddenParent(TheHost().ParentOfBrowser(browser));
+    };
     g_ardia_linux_tab_shown = &AppTabShownForAutoPictureInPicture;
     extension_windows_.TakeActivations();
     g_ardia_keeps_window_without_tabs = [](const BrowserWindowInterface* browser) {
@@ -824,6 +833,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
+    g_ardia_hidden_from_extensions = nullptr;
+    g_ardia_allows_hidden_navigate = nullptr;
+    g_ardia_hidden_from_sharing = nullptr;
     g_ardia_linux_tab_shown = nullptr;
     g_ardia_linux_present_companion = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
@@ -1917,6 +1929,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
+    g_ardia_hidden_from_extensions = nullptr;
+    g_ardia_allows_hidden_navigate = nullptr;
+    g_ardia_hidden_from_sharing = nullptr;
     g_ardia_linux_tab_shown = nullptr;
     g_ardia_linux_present_companion = nullptr;
     if (!ui_task_runner_) {
@@ -2150,13 +2165,27 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return core_.FindOfferedInOffers(adopt);
   }
 
+  bool IsOwnPageParent(uint64_t parent) const {
+    return linux_app::IsHiddenParent(parent) &&
+           !automation_parents_.contains(parent);
+  }
+
+  bool HidesFromExtensions(const BrowserWindowInterface* browser) const {
+    const uint64_t parent = ParentOfBrowser(browser);
+    return parent ? IsOwnPageParent(parent) : creating_own_page_;
+  }
+
   Browser* NewPage(uint64_t parent, Profile* profile) {
     if (PrefService* prefs = profile->GetPrefs()) {
       if (prefs->FindPreference("helium.browser.rounded_frame")) {
         prefs->SetBoolean("helium.browser.rounded_frame", false);
       }
     }
-    Browser* browser = core_.CreateHostedBrowser(profile, this);
+    Browser* browser = nullptr;
+    {
+      base::AutoReset<bool> creating(&creating_own_page_, IsOwnPageParent(parent));
+      browser = core_.CreateHostedBrowser(profile, this);
+    }
     if (!browser) {
       return nullptr;
     }
@@ -2166,6 +2195,17 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hosted_[browser] = std::move(hosted);
     extension_windows_.Hosted(browser);
     ParkBrowser(browser);
+    return browser;
+  }
+
+  Browser* NewHistoryPage(uint64_t parent, Profile* profile) {
+    Browser* browser = NewPage(parent, profile);
+    if (browser && IsRunningOnWayland()) {
+      if (Browser* shown = ardia::desktop::ShownBrowserIn(
+              hosted_, extension_view_browsers_, parent, profile)) {
+        linux_app::InheritWaylandViewport(browser, shown, parent);
+      }
+    }
     return browser;
   }
 
@@ -3445,10 +3485,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     Browser* browser = ardia::desktop::ExtensionViewBrowser(
         hosted_, extension_view_browsers_, window_handle, profile, source,
         BrowserOf(FindTab(source)), kind == AppExtensionViewKind::kPopup);
-    if (!browser) {
-      reply.SendDict(base::DictValue().Set("tab", base::Value()));
-      return;
-    }
     ardia::desktop::DesktopExtensionViewOptions options;
     options.popup_request = popup_request;
     if (IsRunningOnWayland()) {
@@ -3517,7 +3553,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hooks.existing_browser = base::BindRepeating(
         &LinuxAppHost::ExistingBrowserIn, base::Unretained(this));
     hooks.create_browser = base::BindRepeating(
-        &LinuxAppHost::NewPage, base::Unretained(this));
+        &LinuxAppHost::NewHistoryPage, base::Unretained(this));
     hooks.close_browser = base::BindRepeating(
         &LinuxAppHost::CloseNewPage, base::Unretained(this));
     hooks.attach_tab = base::BindRepeating(&LinuxAppHost::AttachTab,
@@ -4029,6 +4065,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   AttachedWindows attached_windows_;
   linux_app::HiddenParents hidden_parents_;
   std::set<uint64_t> automation_parents_;
+  bool creating_own_page_ = false;
   std::map<Browser*, HostedBrowser> hosted_;
   LinuxPeekSiteTabs peek_site_tabs_;
   std::map<std::string, HostedExtensionView> extension_views_;
