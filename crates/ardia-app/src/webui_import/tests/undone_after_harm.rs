@@ -1,5 +1,7 @@
 use super::*;
 use std::collections::HashSet;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 type Files = Vec<(String, Option<Vec<u8>>)>;
 type Outcome = Option<Result<Imported, Failure>>;
@@ -259,22 +261,19 @@ impl Import {
             left.retain(|state| {
                 self.is_half_done(laid_out(&state.0).path()) && seen.insert(state.clone())
             });
-            let workers = std::thread::available_parallelism().map_or(4, usize::from);
-            let visited: Vec<_> = std::thread::scope(|scope| {
-                let hands: Vec<_> = left
-                    .chunks(left.len().div_ceil(workers).max(1))
-                    .map(|states| {
-                        scope.spawn(move || {
-                            let visit = |(files, lost): &(Files, bool)| self.visit(files, *lost);
-                            states.iter().map(visit).collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                hands
-                    .into_iter()
-                    .flat_map(|hand| hand.join().expect("no state opens a mix"))
-                    .collect()
+            let (next, visited) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+            let work = || {
+                while let Some((files, lost)) = left.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let visit = self.visit(files, *lost);
+                    visited.lock().unwrap().push(visit);
+                }
+            };
+            std::thread::scope(|scope| {
+                for _ in 0..std::thread::available_parallelism().map_or(4, usize::from) {
+                    scope.spawn(work);
+                }
             });
+            let visited = visited.into_inner().unwrap();
             left.clear();
             for (more, visit) in visited {
                 left.extend(more);
