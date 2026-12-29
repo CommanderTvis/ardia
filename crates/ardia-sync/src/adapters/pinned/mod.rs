@@ -569,9 +569,9 @@ fn note_folds_in_applied(cx: &CycleContext, profile: &ProfileId, state: &ScopeSt
         let Some(group) = key.strip_prefix(PIN_NEST_GROUP) else {
             continue;
         };
-        let keeper = tree.shown_around(group).first().copied();
         if !local.contains_key(group)
-            && let Some(keeper) = keeper.filter(|k| local.contains_key(*k))
+            && let Some(&keeper) = tree.shown_around(group).first()
+            && local.contains_key(keeper)
         {
             folds.push((key.clone(), Some(keeper.to_owned())));
         }
