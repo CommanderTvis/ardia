@@ -473,7 +473,9 @@ impl BrowserState {
     }
 
     pub fn hidden_empty_card(&self, tab: &Tab) -> bool {
-        self.new_tab_opens_bar() && self.is_empty_card_tab(tab)
+        self.new_tab_opens_bar()
+            && self.is_empty_card_tab(tab)
+            && self.group_of(tab.id.as_str()).is_none()
     }
 
     pub(crate) fn is_untouched_new_tab(&self, tab: &Tab) -> bool {
@@ -789,6 +791,11 @@ impl BrowserState {
             .get(window)
             .and_then(|w| w.tab_layout)
             .unwrap_or(self.settings.tab_layout)
+    }
+
+    pub fn letter_tiles(&self) -> bool {
+        use crate::settings::MinimalismPinnedIcons::Letters;
+        self.settings.minimalism_mode && self.settings.minimalism_pinned_icons == Letters
     }
 
     pub fn minimalism_in(&self, window: &str) -> bool {
