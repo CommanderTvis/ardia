@@ -562,7 +562,7 @@ the pinned key, a manifest installed apps would refuse, or a nightly on the stab
 publishing `publish.sh` downloads each feed it put up and fails when the live bytes differ. Report whether both feeds moved.
 
 When `windows-sign` failed, the release ships without the feed and installed apps keep offering the build before it.
-First check that all six `Windows GPUI installer` jobs passed: the artifacts are uploaded before those jobs test them.
+First check that all eight `Windows GPUI installer` jobs passed: the artifacts are uploaded before those jobs test them.
 Then sign it by hand from the run's `windows-release-*` artifacts (each downloads into its own folder), holding the publish
 lock (`publish-lock.sh`) so no publish moves the feeds meanwhile:
 
@@ -598,7 +598,8 @@ in `release.ts` come from it, `linux`, the Linux download, when the release has 
 GPUI installers are uploaded, and `intel`, the Intel Mac
 download, when it has `Ardia-<version>-x86_64.dmg`) and rewrites the README's links, labels and sizes.
 For a stable release with a Linux x64 tarball, it also writes `nix/stable.json` using GitHub's SHA-256 for that asset and for the ARM64 tarball.
-Commit the updated Nix pin with the site metadata and README. If GitHub hasn't published the digest yet, rerun
+It moves `nix/nightly.json` to that stable as well, unless a newer nightly is pinned there.
+Commit the updated Nix pins with the site metadata and README. If GitHub hasn't published the digest yet, rerun
 the command once it has.
 
 Every site deploy from CI also runs `site-version.mjs --published`, which moves the Windows, Linux and Android downloads

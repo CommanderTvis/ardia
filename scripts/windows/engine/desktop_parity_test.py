@@ -42,7 +42,6 @@ WINDOWS_ONLY_TAB_HOOKS = {
 }
 DESKTOP_EXTENSION_HOOK_GAPS = {
     'g_ardia_extension_installed': "the desktop hosts keep Chromium's own install confirmation, which anchors to their Views",
-    'g_ardia_hidden_from_extensions': "the desktop hosts have no browser window of Ardia's own pages to hide",
 }
 BANNED_IN_HOSTS = ('ui::ScopedClipboardWriter', 'ui::Clipboard::GetForCurrentThread',
                    'TemplateURLServiceFactory::GetForProfile')
@@ -235,7 +234,8 @@ class DesktopHostParityTests(unittest.TestCase):
         mac = set()
         for path in (REPO / 'engine/ardiacore/src/ardia/core').glob('*.mm'):
             mac |= set(re.findall(installs, strip_comments(path.read_text())))
-        wanted = {name for name in declared & mac if 'extension' in name or 'action_popup' in name}
+        wanted = {name for name in declared & mac if 'extension' in name or 'action_popup' in name or 'hidden_from' in name}
+        self.assertIn('g_ardia_hidden_from_sharing', wanted)
         self.assertIn('g_ardia_extension_side_panel', wanted)
         shared = strip_comments(''.join((DESKTOP / name).read_text() for name in (
             'ac_desktop_engine_ops.cc', 'ac_desktop_extension_requests.cc')))
