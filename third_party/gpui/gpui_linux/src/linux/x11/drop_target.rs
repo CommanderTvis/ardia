@@ -55,13 +55,12 @@ impl Requests {
     }
 
     pub(super) fn answered(&mut self, answer: Request) -> Option<Answered> {
-        let mut names = self.in_use.iter().chain(&self.free);
-        let names_one = names.any(|name| *name == answer.property);
+        let refuses = answer.property == x11rb::NONE;
         let fits = |request: &Request| {
-            let property = if names_one {
-                answer.property
-            } else {
+            let property = if refuses {
                 request.property
+            } else {
+                answer.property
             };
             *request == Request { property, ..answer }
         };
@@ -605,6 +604,22 @@ mod tests {
     }
 
     #[test]
+    fn two_open_requests_never_share_a_name_whichever_is_answered_first() {
+        for answered_first in 0..3 {
+            let mut requests = Requests::default();
+            let mut open: Vec<_> = (0..3)
+                .map(|_| send(&mut requests, 1, "text/uri-list", 0))
+                .collect();
+            let done = open.remove(answered_first);
+            assert_eq!(finish(&mut requests, done), Some(done));
+            open.extend((0..3).map(|_| send(&mut requests, 1, "text/uri-list", 0)));
+            let mut names: Vec<_> = open.iter().map(|request| request.property).collect();
+            names.sort();
+            assert_eq!(names, [100, 101, 102, 103, 104], "one is used again");
+        }
+    }
+
+    #[test]
     fn a_refusal_that_could_be_for_two_requests_frees_no_property() {
         let mut requests = Requests::default();
         let first = send(&mut requests, 1, "text/uri-list", 0);
@@ -688,6 +703,10 @@ mod tests {
             },
             Request {
                 property: asked.property + 1,
+                ..asked
+            },
+            Request {
+                property: 7,
                 ..asked
             },
         ] {
