@@ -131,7 +131,7 @@ struct DuoBrowsing: View {
       SummaryStage(
         phase: summary, title: page.title, host: page.barHost, isPrivate: page.isPrivate,
         snapshot: page.summarySnapshot, look: model.spaceLook,
-        share: { text in TextShare.present(text) },
+        share: { result in TextShare.present(result.sharedText(title: model.core.cleanLinkTitle(page.title, url: page.url?.absoluteString ?? ""))) },
         close: { withAnimation(.smooth(duration: 0.45)) { tab.closeSummary() } }
       )
       .safeAreaPadding(insets)
@@ -158,7 +158,12 @@ struct DuoBrowsing: View {
     if DuoSidebarState.leavesDeck(hiding: !shown, surface: model.shell.surface, selected: model.selectedTab) {
       model.send(.closeDeck(selectedHasPage: false), by: model.shell.search == nil ? .person : .app)
     }
-    withAnimation(reduceMotion ? Motion.fade : Motion.layout.animation) { sidebar.show(shown) }
+    guard sidebar.isShown != shown else { return }
+    withAnimation(reduceMotion ? Motion.fade : Motion.layout.animation) {
+      sidebar.show(shown)
+    } completion: {
+      sidebar.finishHiding()
+    }
   }
 
   @ViewBuilder
