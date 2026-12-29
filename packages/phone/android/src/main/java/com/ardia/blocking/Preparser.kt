@@ -14,6 +14,7 @@ internal object Preparser {
                 add("@@$url|\$xhr,1p,domain=x.com")
                 add("@@$url?\$xhr,1p,domain=x.com")
             }
+            if ("||bifrost-api.hotstar.com^" in rules) add("@@||bifrost-api.hotstar.com^\$1p,domain=hotstar.com")
         }
     }
 
