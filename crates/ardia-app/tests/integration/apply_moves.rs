@@ -171,19 +171,46 @@ fn unpin_leaves_every_pinned_ancestor() {
 #[test]
 fn move_into_an_ancestor_stops_at_that_folder() {
     let h = harness();
-    let tab = h.open(&h.window(), "https://page.example/");
-    let root = nested(&h, std::slice::from_ref(&tab), true, 3);
+    let a = h.open(&h.window(), "https://a.example/");
+    let b = h.open(&h.window(), "https://b.example/");
+    let keep = h.open(&h.window(), "https://child.example/");
+    let root = nested(&h, &[a.clone(), b.clone(), keep.clone()], true, 3);
+    let tabs = [a.as_str(), b.as_str()];
     let answer = h
         .app
         .answer_control(
             "apply",
-            &json!({"ops": [{"op": "tab.move", "tabs": [tab.as_str()], "group": root.as_str()}]}),
+            &json!({"ops": [{"op": "tab.move", "tabs": tabs, "group": root.as_str()}]}),
         )
         .expect("apply answers");
     h.pump();
     assert_eq!(answer["ok"], true, "{answer}");
     let state = h.state();
-    assert_eq!(state.group_of(tab.as_str()).expect("member").id, root);
+    for tab in tabs {
+        assert_eq!(state.group_of(tab).expect("member").id, root);
+    }
+    assert_ne!(state.group_of(keep.as_str()).expect("child").id, root);
+    assert!(state.groups[&root].tab_ids.starts_with(&[keep, a, b]));
+}
+
+#[test]
+fn grouping_loose_tabs_skips_selected_anchors() {
+    let h = harness();
+    let window = h.window();
+    let a = h.open(&window, "https://a.example/");
+    let b = h.open(&window, "https://b.example/");
+    let c = h.open(&window, "https://c.example/");
+    let tabs = [a.as_str(), b.as_str()];
+    let answer = h
+        .app
+        .answer_control(
+            "apply",
+            &json!({"ops": [{"op": "group.create", "tabs": tabs, "pinned": false}]}),
+        )
+        .expect("apply answers");
+    h.pump();
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(h.state().windows[&window].tab_ids.ends_with(&[a, b, c]));
 }
 
 #[test]

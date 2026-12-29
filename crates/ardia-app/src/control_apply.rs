@@ -1284,14 +1284,6 @@ impl<'a> Runner<'a> {
         }
     }
 
-    fn place_moved(&self, ids: &[TabId], to: &Space, placement: &Placement) {
-        if placement.pinned || placement.group == Some(None) {
-            self.move_top_level(ids, to, placement);
-        } else {
-            self.place_each(ids, placement);
-        }
-    }
-
     fn undo_open(&self, ids: &[TabId], problem: OpError, touched: Changed) -> OpError {
         if ids.is_empty() {
             let mut problem = problem;

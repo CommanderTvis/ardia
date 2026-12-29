@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use ardia_state::actions::Action;
 use ardia_state::groups;
 use ardia_state::model::TabPin;
@@ -47,7 +49,34 @@ impl Runner<'_> {
         }
     }
 
-    pub(super) fn move_top_level(&self, ids: &[TabId], to: &Space, placement: &Placement) {
+    pub(super) fn place_moved(&self, ids: &[TabId], to: &Space, placement: &Placement) {
+        if placement.pinned || placement.group == Some(None) {
+            self.move_top_level(ids, to, placement);
+            return;
+        }
+        self.place_each(ids, placement);
+        if ids.len() < 2 || placement.before.is_some() {
+            return;
+        }
+        let state = self.s();
+        let Some(window) = state.window(to.window.as_str()) else {
+            return;
+        };
+        let moving: HashSet<_> = ids.iter().collect();
+        let Some(first) = window.tab_ids.iter().position(|id| moving.contains(id)) else {
+            return;
+        };
+        let tail = &window.tab_ids[first..];
+        if !tail.starts_with(ids) {
+            self.act(Action::MoveTabs {
+                tabs: ids.to_vec(),
+                window: to.window.clone(),
+                before: tail.iter().find(|id| !moving.contains(*id)).cloned(),
+            });
+        }
+    }
+
+    fn move_top_level(&self, ids: &[TabId], to: &Space, placement: &Placement) {
         let state = self.s();
         let row = placement.row;
         if ids.iter().any(|id| {
