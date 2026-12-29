@@ -367,12 +367,10 @@ class App:
         self.child = lab.spawn(command, env)
 
     def tree(self):
-        everything, inside = processes(), {self.child.pid}
-        while True:
-            more = {pid for pid, (parent, _, _) in everything.items() if parent in inside} - inside
-            if not more:
-                return {pid: everything[pid][2] for pid in inside if pid in everything and everything[pid][1] != "Z"}
-            inside |= more
+        everything, topmost_first = processes(), [self.child.pid]
+        for above in topmost_first:
+            topmost_first += [pid for pid, (parent, _, _) in everything.items() if parent == above and pid not in topmost_first]
+        return {pid: everything[pid][2] for pid in topmost_first if pid in everything and everything[pid][1] != "Z"}
 
     def browser(self):
         for pid, line in self.tree().items():
@@ -398,6 +396,7 @@ class Lab:
     def __init__(self, name, number):
         self.home = os.path.join(options.home, f"{name}-{number}")
         self.receiver, self.children, self.problems, self.installs, self.notes, self.choices = Receiver(), [], [], [], {}, {}
+        self.dumpless = False
         for part in ("", "run", "config", "data", "cache"):
             self.make(os.path.join(self.home, part))
         read, write = os.pipe()
@@ -491,6 +490,7 @@ class Lab:
         before = self.dumps(app.folder)
         app.stop(number)
         made = wait_for(lambda: self.dumps(app.folder) - before, 15) or 0
+        self.dumpless = made == 0
         self.check(made == 1, f"{made} dumps after {signal.Signals(number).name}, expected 1")
 
     def quit(self, app):
@@ -503,7 +503,7 @@ class Lab:
             self.problems.append(problem)
 
     def expect(self, count, when):
-        if count:
+        if count and not self.dumpless:
             wait_for(lambda: self.receiver.crashes(), options.patience)
         time.sleep(options.settle)
         reports = self.receiver.crashes()
@@ -570,6 +570,7 @@ def case_page(lab):
     lab.check(ended, "the page's process was still there 60 s after it crashed")
     lab.notes["page_ended_after_s"] = round(time.monotonic() - crashed + 2) if ended else None
     made = wait_for(lambda: lab.dumps(path) - before, 15) or 0
+    lab.dumpless = made == 0
     lab.check(made == 1, f"{made} dumps after the page crashed, expected 1")
     lab.check(app.browser() == browser, "the browser went down with its page")
     lab.quit(app)
@@ -582,9 +583,9 @@ def case_off(lab):
     path = lab.folder("a", False)
     lab.crash(lab.start_silent(path))
     lab.start_silent(path)
+    lab.check(wait_for(lambda: lab.receiver.named("daily_active"), options.patience), "the anonymous daily count never arrived")
     lab.expect(0, "with sharing off")
     lab.local_launches(path)
-    lab.check(wait_for(lambda: lab.receiver.named("daily_active"), options.patience), "the anonymous daily count never arrived")
     sent = sorted({str(event.get("event")) for event in lab.receiver.events} - {"daily_active"})
     lab.check(not sent, f"sent with sharing off: {', '.join(sent)}")
     daily = lab.receiver.named("daily_active")
