@@ -69,6 +69,21 @@ fn a_google_engine_added_by_hand_says_its_words_are_utf8() {
 }
 
 #[test]
+fn a_google_address_with_a_port_says_its_words_are_utf8() {
+    for site in ["https://www.google.com:443", "HTTPS://WWW.Google.com:8443"] {
+        let added = [added_by_hand("gsite", &format!("{site}/search?q=%s"))];
+        let engine = engine_by_id(&all_engines(&added, &[], ""), "gsite");
+        let expected = format!("{site}/search?q={SENT}&ie=UTF-8");
+        assert_eq!(return_in_the_command_bar(&engine), expected);
+        let bang = Bangs::bundled()
+            .with_custom(&added)
+            .find(&format!("{TYPED} !gsite"))
+            .expect("the engine's own bang");
+        assert_eq!(bang.url, expected);
+    }
+}
+
+#[test]
 fn every_built_in_google_search_says_its_words_are_utf8() {
     let silent: Vec<String> = built_in_engines()
         .into_iter()

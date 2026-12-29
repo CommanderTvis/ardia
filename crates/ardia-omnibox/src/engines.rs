@@ -249,14 +249,18 @@ pub fn is_google_host(host: &str) -> bool {
 }
 
 pub fn declare_utf8_to_google(mut address: String) -> String {
-    let lower = address.to_ascii_lowercase();
-    let sent = lower.split('#').next().unwrap_or(&lower);
-    let web_search = sent
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split_once('/'))
-        .is_some_and(|(host, path)| is_google_host(host) && path.starts_with("search?"));
-    if web_search && !sent.split(['?', '&']).any(|pair| pair.starts_with("ie=")) {
-        address.insert_str(sent.len(), "&ie=UTF-8");
+    let sent = address.split('#').next().unwrap_or(&address);
+    let end = sent.len();
+    let web_search = url::Url::parse(sent).is_ok_and(|url| {
+        url.host_str().is_some_and(is_google_host)
+            && url.path().eq_ignore_ascii_case("/search")
+            && url.query().is_some()
+            && !url
+                .query_pairs()
+                .any(|(name, _)| name.eq_ignore_ascii_case("ie"))
+    });
+    if web_search {
+        address.insert_str(end, "&ie=UTF-8");
     }
     address
 }
