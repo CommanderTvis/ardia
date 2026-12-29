@@ -66,6 +66,7 @@ private class ChromiumTabs : BundledTabs {
     private var activity: Activity? = null
     private var window: ActivityWindowAndroid? = null
     private var manager: ArdiaTabManager? = null
+    private var pendingPrivateReset = false
 
     override fun attach(activity: Activity) {
         if (this.activity === activity) return
@@ -86,12 +87,16 @@ private class ChromiumTabs : BundledTabs {
         window = attached
         surface.setWindow(attached)
         BrowserStartupController.getInstance().startBrowserProcessesSync(LibraryProcessType.PROCESS_BROWSER, false, false)
+        if (pendingPrivateReset) {
+            surface.resetPrivateSession()
+            pendingPrivateReset = false
+        }
         manager = surface
         return surface
     }
 
     override fun detach() {
-        pages.values.forEach { it.release() }
+        pages.values.forEach { it.discard() }
         recency.clear()
         manager?.destroy()
         manager = null
@@ -109,8 +114,8 @@ private class ChromiumTabs : BundledTabs {
         val host = activity ?: return
         val page = pages[id] ?: return
         touch(id)
-        trimLive(keep = id)
         page.prime(manager ?: start(host))
+        trimLive(keep = id)
     }
 
     override fun show(id: String?) {
@@ -119,22 +124,27 @@ private class ChromiumTabs : BundledTabs {
         val host = activity ?: return
         val page = pages[id] ?: return
         touch(page.id)
-        trimLive(keep = page.id)
         page.show(manager ?: start(host))
+        trimLive(keep = page.id)
     }
 
     override fun close(id: String) {
         if (selected == id) selected = null
         recency.remove(id)
-        pages.remove(id)?.release()
+        val closed = pages.remove(id)
+        closed?.release()
+        if (closed?.isPrivate == true && !hasPrivatePages) {
+            val active = manager
+            if (active != null) active.resetPrivateSession() else pendingPrivateReset = true
+        }
     }
 
     override fun discardBackgroundPages() {
         val keep = selected
         for ((id, page) in pages) {
-            if (id != keep && page.state.value.isLive) page.release()
+            if (id != keep && page.state.value.isLive && !page.isPlayingAudio) page.discard()
         }
-        recency.removeAll { it != keep }
+        recency.retainAll { it == keep || pages[it]?.state?.value?.isLive == true }
     }
 
     private fun touch(id: String) {
@@ -143,10 +153,12 @@ private class ChromiumTabs : BundledTabs {
     }
 
     private fun trimLive(keep: String) {
-        while (liveIds.size >= LIVE_LIMIT) {
-            val victim = recency.firstOrNull { it != keep && it != selected && pages[it]?.state?.value?.isLive == true } ?: break
+        while (liveIds.size > LIVE_LIMIT) {
+            val victim = recency.firstOrNull {
+                it != keep && it != selected && pages[it]?.let { page -> page.state.value.isLive && !page.isPlayingAudio } == true
+            } ?: break
             recency.remove(victim)
-            pages[victim]?.release()
+            pages[victim]?.discard()
         }
     }
 

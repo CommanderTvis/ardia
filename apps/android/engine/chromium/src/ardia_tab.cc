@@ -20,29 +20,15 @@
 
 namespace ardia {
 
-namespace {
-int g_private_tab_count = 0;
-}
-
-ArdiaTab::ArdiaTab(std::unique_ptr<content::WebContents> web_contents,
-                   bool is_private)
-    : web_contents_(std::move(web_contents)), is_private_(is_private) {
+ArdiaTab::ArdiaTab(std::unique_ptr<content::WebContents> web_contents)
+    : web_contents_(std::move(web_contents)) {
   web_contents_->SetDelegate(this);
-  if (is_private_) {
-    ++g_private_tab_count;
-  }
 }
 
 ArdiaTab::~ArdiaTab() {
   if (web_contents_) {
     web_contents_->SetDelegate(nullptr);
     web_contents_.reset();
-  }
-  if (is_private_ && --g_private_tab_count <= 0) {
-    g_private_tab_count = 0;
-    if (auto* client = ArdiaContentBrowserClient::Get()) {
-      client->ResetOffTheRecordBrowserContext();
-    }
   }
 }
 
@@ -87,7 +73,7 @@ static jlong JNI_ArdiaTabManager_CreateTab(JNIEnv* env, jboolean is_private) {
   if (!is_private) {
     content::SpareRenderProcessHostManager::Get().WarmupSpare(context);
   }
-  return reinterpret_cast<jlong>(new ArdiaTab(std::move(contents), is_private));
+  return reinterpret_cast<jlong>(new ArdiaTab(std::move(contents)));
 }
 
 static base::android::ScopedJavaLocalRef<jobject>
@@ -108,6 +94,12 @@ static void JNI_ArdiaTabManager_SetZoomFactor(JNIEnv* env,
 
 static void JNI_ArdiaTabManager_CloseTab(JNIEnv* env, jlong native_tab) {
   delete reinterpret_cast<ArdiaTab*>(native_tab);
+}
+
+static void JNI_ArdiaTabManager_ResetPrivateSession(JNIEnv* env) {
+  if (auto* client = ArdiaContentBrowserClient::Get()) {
+    client->ResetOffTheRecordBrowserContext();
+  }
 }
 
 }

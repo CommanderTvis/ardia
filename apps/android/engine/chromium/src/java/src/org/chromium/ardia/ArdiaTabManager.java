@@ -166,6 +166,11 @@ public class ArdiaTabManager extends FrameLayout {
         }
     }
 
+    public void resetPrivateSession() {
+        ThreadUtils.assertOnUiThread();
+        ArdiaTabManagerJni.get().resetPrivateSession();
+    }
+
     public void destroy() {
         if (mActiveTab != null) {
             removeView(mActiveTab.mContentView);
@@ -226,5 +231,7 @@ public class ArdiaTabManager extends FrameLayout {
         void setZoomFactor(long tabHandle, double zoomFactor);
 
         void closeTab(long tabHandle);
+
+        void resetPrivateSession();
     }
 }
