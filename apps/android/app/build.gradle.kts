@@ -16,7 +16,7 @@ val nativePackage = when (upgradeTarget) {
     "dev" -> "com.ardia.browser.android.dev"
     else -> "com.shivamhwp.ardiarust"
 }
-val phoneShared = projectDir.resolve("../../../packages/phone")
+val phoneShared = projectDir.resolve("../../../mobile/shared")
 
 @Suppress("UNCHECKED_CAST")
 val phoneTests = JsonSlurper().parse(phoneShared.resolve("android/test-modules.json")) as Map<String, List<String>>
