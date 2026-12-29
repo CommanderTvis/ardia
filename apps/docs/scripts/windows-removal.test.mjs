@@ -19,6 +19,7 @@ test("the Windows removal commands are exactly the ones Ardia's installer calls 
   const expected = entries.filter((entry) => !types.includes(entry)).map(([, key, name, kind]) => (kind === "key" ? removeKey(key) : removeValue([key], name)));
   const typesByProgid = new Map();
   for (const entry of types) {
+    assert.equal(entry[3], "value");
     const progid = entry[2];
     if (!typesByProgid.has(progid)) typesByProgid.set(progid, []);
     typesByProgid.get(progid).push(entry);
