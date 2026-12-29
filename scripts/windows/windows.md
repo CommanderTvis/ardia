@@ -121,10 +121,14 @@ Leave `version` blank for `ARDIA_VERSION` or override it. The build number alway
 self-signed **Test certificate 2026** without installing it. Share the successful run and both signing request
 links in its summary with SignPath Foundation for review. Never distribute test-signed installers.
 
-Once the Foundation imports **Release certificate 2026**, select `release-signing` and `both`. The
+Release signing stops before submitting a request until the production certificate is pinned. Once the Foundation
+imports **Release certificate 2026**, verify its public certificate in SignPath. In a reviewed change to
+`windows-signpath.yml`, set `RELEASE_SUBJECT` to its full Windows subject and `RELEASE_THUMBPRINT` to its
+40-digit hexadecimal thumbprint without spaces. Then select `release-signing` and `both`. The
 [approver](../../SECURITY.md#code-signing-policy) checks each architecture's `windows-binaries` request, then
 its `windows-installer` request in SignPath. Release signatures must pass `signtool verify /pa`.
-Download `windows-<policy>-<cpu>` for the signed installer and its SHA-256 file. This workflow publishes
+Download `windows-<policy>-<cpu>` for the signed installer and its SHA-256 file and
+`windows-signpath-symbols-<cpu>` for the matching app and update verifier symbols. This workflow publishes
 neither a release nor an update feed.
 
 ## The engine in the app

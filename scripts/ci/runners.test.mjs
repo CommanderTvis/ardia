@@ -240,8 +240,28 @@ test("SignPath builds and signs exclusively on GitHub-hosted Windows runners", (
     const upload = steps[steps.indexOf(request) - 1];
     assert.match(upload.uses, /^actions\/upload-artifact@/);
     assert.equal(request.with["github-artifact-id"], "${{ steps." + upload.id + ".outputs.artifact-id }}");
-    assert.match(steps[steps.indexOf(request) + 1].run, /verify-authenticode\.ps1/);
+    assert.match(steps[steps.indexOf(request) + 1].run, /verify-authenticode\.ps1 .* -ExpectedSubject \$env:RELEASE_SUBJECT -ExpectedThumbprint \$env:RELEASE_THUMBPRINT/);
   }
+});
+
+test("SignPath preserves symbols matched to the signed app and update verifier", () => {
+  const { jobs } = YAML.parse(readFileSync(join(WORKFLOWS, "windows-signpath.yml"), "utf8"));
+  const { steps } = jobs.sign;
+  const pack = steps.findIndex((step) => step.run?.includes("app-symbols.mjs pack"));
+  assert.ok(pack > steps.findIndex((step) => step.id === "sign-binaries"));
+  assert.match(steps[pack].run, /ArdiaApp\.dll.*ardia_app_host\.pdb.*ardia-update-verify\.exe.*ardia_update_verify\.pdb/);
+  const upload = steps.find((step) => step.with?.name === "windows-signpath-symbols-${{ matrix.cpu }}");
+  assert.ok(steps.indexOf(upload) > pack);
+  assert.match(upload.uses, /^actions\/upload-artifact@/);
+  assert.equal(upload.with["if-no-files-found"], "error");
+  assert.equal(upload.with.path, "${{ runner.temp }}/${{ env.SYMBOLS }}");
+  assert.ok(steps[pack].run.includes('"$env:RUNNER_TEMP/$env:SYMBOLS"'));
+});
+
+test("Windows PR checks run the Authenticode tests", () => {
+  const { jobs } = YAML.parse(readFileSync(join(WORKFLOWS, "windows.yml"), "utf8"));
+  const prep = jobs["gpui-x64"].steps.find((step) => step.id === "prep");
+  assert.match(prep.run, /"scripts\/windows\/verify-authenticode\.test\.ps1"/);
 });
 
 test("a release job that reads a secret runs only on GitHub's runners", () => {
