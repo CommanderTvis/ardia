@@ -289,7 +289,8 @@ pub fn restart_reason(
     if !unchanged {
         return Some(RestartReason::FilesChanged);
     }
-    (created.asked != asked_by(payload)).then_some(RestartReason::ReportChanged)
+    (!created.asked.is_null() && created.asked != asked_by(payload))
+        .then_some(RestartReason::ReportChanged)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -606,11 +607,12 @@ mod tests {
         };
         assert_eq!(up.progress_text(), "Uploading… 25%");
         assert!(up.busy());
-        let failed = UploadState::Failed {
+        let failed_after = |asked: Value| UploadState::Failed {
             stage: FailedStage::Upload,
             message: String::new(),
             created: Some(Created {
                 declared: BTreeMap::from([("a".into(), 3)]),
+                asked,
                 ..Created::default()
             }),
             class: FailureClass::Server,
@@ -622,15 +624,23 @@ mod tests {
             bytes: 3,
             ..ReportFile::default()
         }];
-        let payload = Value::Null;
+        let payload = serde_json::json!({"title": "t"});
+        let failed = failed_after(asked_by(&payload));
         assert_eq!(restart_reason(&failed, &same, &payload), None);
         assert_eq!(
             restart_reason(&failed, &[], &payload),
             Some(RestartReason::FilesChanged)
         );
+        let changed = serde_json::json!({"title": "u"});
         assert_eq!(
-            restart_reason(&failed, &same, &serde_json::json!({"title": "t"})),
+            restart_reason(&failed, &same, &changed),
             Some(RestartReason::ReportChanged)
+        );
+        let unrecorded = failed_after(Value::Null);
+        assert_eq!(restart_reason(&unrecorded, &same, &changed), None);
+        assert_eq!(
+            restart_reason(&unrecorded, &[], &changed),
+            Some(RestartReason::FilesChanged)
         );
         let on = |page: &str| asked_by(&serde_json::json!({ "page_address": page }));
         assert!(!on("https://a.test/private").to_string().contains("a.test"));

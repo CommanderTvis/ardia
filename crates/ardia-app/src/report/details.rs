@@ -74,7 +74,9 @@ impl ReportHub {
         let read = self.details.read.lock().clone();
         let read = read.unwrap_or_else(|| self.details_now());
         let posted = match upload {
-            UploadState::Failed {
+            UploadState::Uploading { created, .. }
+            | UploadState::Completing { created }
+            | UploadState::Failed {
                 created: Some(created),
                 ..
             } if created.asked["app_version"] == json!(crate::cli::current_app_version()) => {
@@ -311,6 +313,53 @@ mod tests {
             assert_eq!(bodies.len(), sent + 2, "{what} was never sent");
             let preview: Value = serde_json::from_str(&hub.preview_payload()).expect("json");
             assert_eq!(bodies.last(), Some(&preview), "after {what}");
+        }
+    }
+
+    #[test]
+    fn try_again_resumes_a_report_saved_without_what_it_asked_for() {
+        let failing = Failing::new("report-saved-earlier");
+        assert_eq!(failing.send().len(), 1);
+        failing.hub.set(|v| {
+            if let UploadState::Failed {
+                created: Some(created),
+                ..
+            } = &mut v.upload
+            {
+                created.asked = Value::Null;
+            }
+        });
+        assert_eq!(failing.send().len(), 1, "it was posted a second time");
+    }
+
+    #[test]
+    fn preview_keeps_the_posted_details_while_the_report_is_resumed() {
+        let failing = Failing::new("report-resuming");
+        let posted = failing.send()[0]["diagnostics"].clone();
+        open_tab(&failing.store, &failing.window);
+        failing.hub.command(ReportCommand::Close);
+        failing.hub.command(ReportCommand::Open {
+            window: failing.window.clone(),
+            source: ReportSource::Menu,
+        });
+        let UploadState::Failed {
+            created: Some(created),
+            ..
+        } = failing.hub.view().upload.clone()
+        else {
+            panic!("the send didn't fail");
+        };
+        for upload in [
+            UploadState::Uploading {
+                created: created.clone(),
+                file: "recording.mp4".into(),
+                sent: 0,
+                total: 3,
+            },
+            UploadState::Completing { created },
+        ] {
+            failing.hub.set(|v| v.upload = upload.clone());
+            assert_eq!(failing.previewed(), posted, "during {upload:?}");
         }
     }
 

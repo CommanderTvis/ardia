@@ -151,7 +151,8 @@ Record Performance Issue; Copy Diagnostics stays.
   what every Windows report on the React Native shell hit and was shown as offline (#4419); then `storage`,
   `server`, `rate_limited`, `expired` and `rejected` from the server's answer.
 - System info and Settings are read when the sheet opens. Try Again resumes the report already created only while
-  the sheet still says the same; after any change it creates a new one.
+  the sheet still says the same; after any change it creates a new one. A failed send saved by a version that
+  kept no record of what it posted is resumed as before, while its files are the same (#19212).
 - Windows and Linux hosts without the native sender open the repo's bug form with the details filled instead of the
   sheet (`scripts/linux/linux-port.md` › Report a Problem).
 
