@@ -12,23 +12,8 @@ pub use page_update::PageUpdate;
 mod profile_patch;
 pub use profile_patch::ProfilePatch;
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct NewTab {
-    pub url: Option<String>,
-    pub profile: Option<ProfileId>,
-    pub opener: Option<TabId>,
-    pub background: bool,
-    pub index: Option<usize>,
-    pub after: Option<TabId>,
-    pub pin: Option<TabPin>,
-    pub group: Option<GroupId>,
-    pub pinned_url: Option<String>,
-    pub snapshot: Option<Box<TabSnapshot>>,
-    pub require_profile: Option<ProfileId>,
-    pub opens_split: bool,
-    pub container: Option<ContainerId>,
-    pub by_page: bool,
-}
+mod new_tab;
+pub use new_tab::NewTab;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProfileLane {
@@ -74,6 +59,9 @@ pub enum Action {
     },
     ToggleSidebar {
         window: WindowId,
+    },
+    SetAutoHideTabs {
+        hides: bool,
     },
     SetSidebarPeeking {
         window: WindowId,
@@ -150,6 +138,11 @@ pub enum Action {
         index: usize,
     },
     MoveTabs {
+        tabs: Vec<TabId>,
+        window: WindowId,
+        before: Option<TabId>,
+    },
+    MoveTabsBehind {
         tabs: Vec<TabId>,
         window: WindowId,
         before: Option<TabId>,
@@ -257,6 +250,10 @@ pub enum Action {
     ReturnToPinnedUrl {
         tab: TabId,
     },
+    KeepPinnedUrl {
+        tab: TabId,
+        url: String,
+    },
     SetPinnedUrl {
         tab: TabId,
         url: Option<String>,
@@ -318,6 +315,11 @@ pub enum Action {
     DropIntoGroup {
         group: GroupId,
         tabs: Vec<TabId>,
+    },
+    MoveIntoFolder {
+        tab: TabId,
+        group: GroupId,
+        before: Option<TabId>,
     },
     RemoveFromGroups {
         tabs: Vec<TabId>,
@@ -561,6 +563,9 @@ pub enum Action {
     RemoveDownload {
         id: String,
     },
+    RemoveDownloads {
+        ids: Vec<crate::ids::DownloadId>,
+    },
     NoteEngineDownloadsListed(crate::downloads::EngineListing),
     ForgetEngineRemovals {
         ids: Vec<String>,
@@ -568,6 +573,13 @@ pub enum Action {
     ClearDownloads {
         window: Option<WindowId>,
     },
+    ClearDownloadAddresses {
+        engine_profile: String,
+        since: Option<Millis>,
+        until: Option<Millis>,
+    },
+    KeepDownloadAddresses(String, Option<Millis>),
+    SettleDownloadAddresses(Vec<String>),
     RecordVisit {
         profile: ProfileId,
         url: String,

@@ -144,7 +144,7 @@ phones a build that isn't a release says Dev.
   makes the App Store version for the build's version, attaches the build, sets What's New, checks the listing and
   the App Review contact and notes, and submits for App Review. The release stays manual: the owner presses Release
   in App Store Connect once Apple approves it.
-- **Android.** The Expo app's release version is its versionName, and its versionCode is major × 100,000,000 + minor ×
+- **Android.** The app's release version is its versionName, and its versionCode is major × 100,000,000 + minor ×
   1,000,000 + patch × 1,000 plus the nightly number, or 999 for a stable (0.2.47-nightly.2 is 2047002, 0.2.47 is
   2047999; `apps/android/scripts/android-version.ts`). A build without one is Dev. It ships as an APK on GitHub Releases
   through `android-release.yml`, as a draft prerelease `android-v<version>` that only the owner publishes
@@ -301,7 +301,8 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
    through, so an agent cutting a release deploys too; a site deploy outside a release needs the owner's OK.
 
 Before publishing, `.claude/skills/release/scripts/gpui-smoke.sh dist/<version> <version>` must pass.
-CI splits the checks across `gpui-smoke` and `gpui-update-smoke`. The `release` skill runs the whole flow.
+CI splits the checks across `gpui-smoke` (data from the previous GPUI build), `gpui-smoke-rn` (data from a React Native
+build) and `gpui-update-smoke`. The `release` skill runs the whole flow.
 The script checks the update against the newest published build of the release's channel. It verifies the
 appcast item's channel, the identity Sparkle, the keychain and TCC compare (bundle id, feed, key, the previous build's
 designated requirement, every entitlement, a higher build number), the published zip's EdDSA signature, Sparkle
@@ -392,7 +393,8 @@ Engine CI has published the engine and merged its `engine-tables/*` PR if `engin
 - **checks** reuses the Ubuntu checks only when a successful main push of the exact dispatched commit ran
   typecheck and all four repository shards successfully. Missing coverage or an API error runs the full suite.
   **checks-macos** runs on Ubuntu and requires the **macos-tests** matrix to pass unless preflight reuses main
-  coverage. The matrix runs native sync and four root test shards on separate Macs. Preflight recognizes a
+  coverage. The matrix runs native sync and four root test suites on Blacksmith Macs, and the signed carry-over tests on
+  a GitHub Mac, the only machine they accept. Preflight recognizes a
   successful native sync step in either the matrix or the previous combined job. A reuse verdict alone never
   proves native sync ran.
 - **build** and **intel-build** compile in parallel on Blacksmith without signing credentials. Each hashes the
@@ -411,7 +413,7 @@ Engine CI has published the engine and merged its `engine-tables/*` PR if `engin
   Only these two jobs receive Developer ID and notary credentials. They pack symbols in
   parallel with DMG creation and notarization, submit the signed DMG once, staple the DMG and exported app, then remove
   credentials and check the DMG while creating and checking the ZIP. `sign-package` uploads `release-zip`, `release-dmg`, `release-symbols` and `release-meta` immediately so
-  `gpui-invariants`, `gpui-smoke` and `appcast-deltas` start in parallel. Only dry runs may omit notary credentials.
+  `gpui-invariants`, `gpui-smoke`, `gpui-smoke-rn` and `appcast-deltas` start in parallel. Only dry runs may omit notary credentials.
 - **appcast-deltas** and **intel-appcast-deltas** use each target's signed ZIP, base feed and notes on
   `macos-26`. Only these jobs receive `SPARKLE_ED_PRIVATE_KEY`. The Intel job runs alongside `intel-launch`
   and carries the checked DMG from `intel-release-meta` into `intel-release` with the verified feed,
@@ -419,11 +421,11 @@ Engine CI has published the engine and merged its `engine-tables/*` PR if `engin
   `signing.sh cleanup` runs even on failure, before uploads. Package checks verify the layout, signatures and
   tickets on the DMG and ZIP app for notarized builds. Sparkle checks verify the ZIP and every delta against
   the public key in the app. Signed release artifacts stay available for 14 days.
-- **gpui-invariants** and **gpui-smoke** start right after **sign-package** on the signed Apple Silicon ZIP, while
+- **gpui-invariants**, **gpui-smoke** and **gpui-smoke-rn** start right after **sign-package** on the signed Apple Silicon ZIP, while
   **gpui-update-smoke** runs once **appcast-deltas** finishes `appcast.xml` and deltas. **intel-launch** checks the
   Intel build under Rosetta or verifies its slice when unavailable.
-- **publish** requires the Apple Silicon packages, **appcast-deltas**, all three smoke and invariant jobs and both checks, or a verified
-  promotion. It publishes Intel assets after Apple Silicon when **intel-sign-package**, **intel-appcast-deltas** and **intel-launch** passed
+- **publish** requires the Apple Silicon packages, **appcast-deltas**, all four smoke and invariant jobs and both checks, or a verified
+  promotion. It uploads the Intel app beside the Apple Silicon one and publishes the Intel feed after it when **intel-sign-package**, **intel-appcast-deltas** and **intel-launch** passed
   or the promoted run includes Intel. An invalid Intel artifact fails dry-run validation. A failed Intel upload leaves the
   Apple Silicon release live. Before creating anything, `publish.sh` refuses a build that isn't
   above every other build in the merged feed, and a stable whose version isn't above the
@@ -661,7 +663,7 @@ updates a React Native copy in place, and macOS keeps its permissions, keychain 
 **Cutting one.** Dispatch the Release workflow with the version (a nightly, `<next stable>-nightly.<n>`, or a stable,
 `<major>.<minor>.<patch>`, with its notes and `version.env` bumped) and `dry_run`. `gpui_ref` defaults to the dispatched commit. The preflight
 requires a successful GPUI run from a push to main or a release tag. A main push run never builds the
-bundle and covers only what changed since the push before it, so it may have skipped Windows or the Mac (`testing.md#gpui-ci`). `gpui.yml` skips main pushes that touch none of its paths (a release
+bundle and covers only what changed since main's last green GPUI run, so it may have skipped Windows or the Mac (`testing.md#gpui-ci`). `gpui.yml` skips main pushes that touch none of its paths (a release
 notes or `version.env` bump), so for those the preflight takes the run of the newest main commit before it whose
 GPUI sources are the same. A failed or unfinished check on the commit blocks the release.
 Use the same tested commit for the dry run and release. Locally, run `scripts/release.sh <version>` with
@@ -697,7 +699,7 @@ engine table is that commit's (`git show`; a candidate doesn't skip it). `script
 checks. `verify.sh` skips the dock tile plug-in the GPUI app doesn't
 have and checks the feed and key match the React Native app's. Notarization, packaging, the appcast and deltas, the
 launch check and publishing are the React Native path unchanged, and the GitHub notes' Source section names the port
-commit. The workflow's two smoke jobs (bash with `pipefail`; an Apple Development certificate of the team (the
+commit. The workflow's three smoke jobs (bash with `pipefail`; an Apple Development certificate of the team (the
 `SMOKE_CERTIFICATE_P12` and `SMOKE_CERTIFICATE_PASSWORD` secrets, through `signing.sh identity`, which refuses a
 Developer ID one because the smoke runs the candidate while that keychain is unlocked) sign their test copies. Without
 those secrets the copies are signed ad hoc (`SMOKE_ADHOC_FALLBACK`): Sparkle's update and the carry-overs still run, with
@@ -729,7 +731,8 @@ with the newest nightly, a stable with the newest stable. A React Native release
   localStorage in its active tab, plus a made-up login in each of two profiles; this one restores that tab, reads them, fills in both passwords and adds its own cookies; that build again restores
   it and reads everything back, each keeping every tab in `session.json` and the persistent cookies in the engine
   profile (`gpui-update-carryover.mjs`, the same fake home and test bundle id), and neither crashes. `signed-carryover.sh`
-  then runs from that build too, after the React Native one because both change the runner's keychain list. It proves that
+  then runs from that build too, on its own runner in CI and otherwise after the React Native one, because both change
+  the keychain list. It proves that
   this build still gets its key from the keychain item the previous one made, under a test bundle id and a test signature,
   not from the item of someone who already uses Ardia. It only reports for now: `signed_update_must_pass` at the top of
   `gpui-smoke.sh` becomes `1` once it has passed in a real nightly's dry run.

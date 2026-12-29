@@ -70,6 +70,7 @@ public final class AppModel {
   @ObservationIgnored public var fetchArchivedTab: (String) async -> String? = { _ in nil }
   @ObservationIgnored public var restoreArchivedTab: (_ tabID: String, _ selecting: Bool) -> Bool = { _, _ in false }
   @ObservationIgnored public var airTraffic: AirTrafficStore?
+  @ObservationIgnored public var followSpace: (_ tabID: String?, _ atLaunch: Bool) -> Void = { _, _ in }
   @ObservationIgnored public var moveTabToSpace: (_ tabID: String, _ spaceID: String) -> Bool = { _, _ in false }
 
   public init(
@@ -170,6 +171,10 @@ public final class AppModel {
     send(.openSearch(session), by: mover)
   }
 
+  public func editAddress(_ url: String, from anchor: SearchAnchorID? = .address, incognito: Bool) {
+    send(.openSearch(SearchSession(anchor: anchor, query: core.readableUrl(url), incognito: incognito)))
+  }
+
   public func handOverSearch(to route: CoverRoute) {
     send(.presentCover(route))
     send(.closeSearch)
@@ -193,15 +198,21 @@ public final class AppModel {
   }
 
   private func followSelection(from previous: String?) {
-    if shell.surface == .browsing, tabs.selectedId != previous { followSelectedPage() }
+    guard shell.surface == .browsing, tabs.selectedId != previous else { return }
+    followSpace(tabs.selectedId, false)
+    followSelectedPage()
   }
 
   private func followSelectedPage() {
     guard let selected = tabs.selected, selected.hasPage else { return }
+    followMode(of: selected)
+  }
+
+  public func followMode(of tab: CoreTab) {
     if modeBeforeDetour == nil {
-      isIncognito = selected.isPrivate
+      isIncognito = tab.isPrivate
     } else {
-      modeBeforeDetour = selected.isPrivate
+      modeBeforeDetour = tab.isPrivate
     }
   }
 
@@ -258,6 +269,7 @@ public final class AppModel {
   public func selectTab(id: String?) -> Bool {
     do {
       tabs = try core.apply(.select(id: id), nowMs: wallClockMs())
+      followSpace(id, false)
       send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
       return true
     } catch {
@@ -267,8 +279,18 @@ public final class AppModel {
   }
 
   public func closeTab(id: String, by mover: Mover = .person) {
+    close(id, by: mover, after: nil)
+  }
+
+  public func closeTab(id: String, goingBackTo earlier: String?) {
+    let goesBack = tabs.selectedId == id && (earlier == nil || tabs.tabs.contains { $0.id == earlier })
+    close(id, by: .app, after: goesBack ? .select(id: earlier) : nil)
+  }
+
+  private func close(_ id: String, by mover: Mover, after first: CoreTabAction?) {
     let previous = tabs.selectedId
     do {
+      if let first { tabs = try core.apply(first, nowMs: wallClockMs()) }
       tabs = try core.apply(.close(id: id), nowMs: wallClockMs())
       send(.tabsChanged(selectedHasPage: tabs.selected?.hasPage == true), by: mover)
       followSelection(from: previous)
@@ -278,10 +300,26 @@ public final class AppModel {
   }
 
   @discardableResult
-  public func openPage(_ url: ValidatedUrl, isPrivate: Bool = false) -> Bool {
+  public func openPage(_ url: ValidatedUrl, isPrivate: Bool = false, openerId: String? = nil) -> Bool {
+    openPage(url, isPrivate: isPrivate, openerId: openerId, inBackground: false)
+  }
+
+  private func openPage(_ url: ValidatedUrl, isPrivate: Bool, openerId: String?, inBackground: Bool) -> Bool {
     do {
-      tabs = try core.apply(.open(url: url.url, isPrivate: isPrivate, fromAnotherApp: url.fromAnotherApp), nowMs: wallClockMs())
-      send(.showSelectedTab(hasPage: true))
+      let previous = selectedTab?.id
+      tabs = try core.apply(
+        .open(url: url.url, isPrivate: isPrivate, fromAnotherApp: url.fromAnotherApp, openerId: openerId), nowMs: wallClockMs())
+      if inBackground, let previous {
+        do {
+          tabs = try core.apply(.select(id: previous), nowMs: wallClockMs())
+        } catch {
+          reportStorage(error)
+          followSpace(tabs.selectedId, false)
+        }
+      } else {
+        followSpace(tabs.selectedId, false)
+      }
+      send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
       return true
     } catch {
       reportStorage(error)
@@ -289,11 +327,10 @@ public final class AppModel {
     }
   }
 
-  public func openPageInBackground(_ url: ValidatedUrl, isPrivate: Bool) {
+  public func openPageInBackground(_ url: ValidatedUrl, isPrivate: Bool, openerId: String? = nil) {
     let previous = tabs.selectedId
     let mode = modeBeforeDetour ?? isIncognito
-    openPage(url, isPrivate: isPrivate)
-    guard let previous, selectTab(id: previous) else { return }
+    guard openPage(url, isPrivate: isPrivate, openerId: openerId, inBackground: true), let previous, tabs.selectedId == previous else { return }
     isIncognito = mode
   }
 
@@ -468,6 +505,7 @@ public final class AppModel {
     isIncognito = false
     send(.dismissAll)
     refreshTabs()
+    followSpace(tabs.selectedId, false)
     send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
   }
 
@@ -563,6 +601,7 @@ public final class AppModel {
   private func hydrate() {
     let opening = core.isOpening
     reloadTabs()
+    if hydrationPending { followSpace(tabs.selectedId, true) }
     if !opening {
       stopAwaitingHydration()
       let links = launchLinks

@@ -6,7 +6,7 @@ import WebKit
 @testable import ArdiaRuntime
 @testable import ArdiaWeb
 
-@Suite("Stop ends a load that a redirect moved to another site", .serialized, .timeLimit(.minutes(2)))
+@Suite("Stop ends a load that a redirect moved to another site", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct StoppedRedirectTests {
   static func waitUntil(_ what: String, seconds: Double = 30, _ isTrue: () -> Bool) async throws {
     let deadline = Date.now.addingTimeInterval(seconds)
@@ -37,6 +37,9 @@ struct StoppedRedirectTests {
       withExtendedLifetime(session) { tab.discard() }
       server.stop()
     }
+    let window = try PageWindow()
+    defer { window.close() }
+    try window.show(tab)
     let home = try server.address("/untitled"), other = try server.address("/late", host: "localhost")
     tab.load(home)
     try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
@@ -55,6 +58,37 @@ struct StoppedRedirectTests {
     #expect(tab.state.url == other)
   }
 
+  @Test("Back within the page during the redirect ends the load and shows that step's address", arguments: [false, true])
+  func stepWithinThePage(stopsFirst: Bool) async throws {
+    let server = try await SiteServer()
+    let session = ClearOnLeavingTests.session(in: nil)
+    let tab = WebTab(id: "stepped", isPrivate: false, url: nil, title: "", session: session)
+    tab.makeLive()
+    defer {
+      withExtendedLifetime(session) { tab.discard() }
+      server.stop()
+    }
+    let window = try PageWindow()
+    defer { window.close() }
+    try window.show(tab)
+    let view = try #require(tab.webView)
+    let home = try server.address("/untitled"), moved = try server.address("/moved"), other = try server.address("/late", host: "localhost")
+    tab.load(home)
+    try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
+    _ = try await view.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
+    try await Self.waitUntil("the moved address") { tab.lastCommittedURL == moved }
+
+    server.redirects["/redirect"] = other
+    tab.load(try server.address("/redirect"))
+    try await Self.waitUntil("WebKit to hand the redirect over") { view.url == other && view.estimatedProgress == 1 }
+    if stopsFirst { tab.stopLoading() }
+    tab.goBack()
+    try await Task.sleep(for: .seconds(1))
+    #expect(!tab.state.isLoading)
+    #expect(tab.state.url == home)
+    #expect(StepWhileWaitingTests.history(view) == [[], [home], [moved]])
+  }
+
   @Test("Unloading the tab then keeps the page on screen and its Back history", arguments: [(false, false), (true, false), (true, true)])
   func unloadAfterStop(movesInPlace: Bool, isPrivate: Bool) async throws {
     let server = try await SiteServer()
@@ -67,6 +101,9 @@ struct StoppedRedirectTests {
       server.stop()
       scratch.remove()
     }
+    let window = try PageWindow()
+    defer { window.close() }
+    try window.show(tab)
     let home = try server.address("/untitled"), moved = try server.address("/moved")
     tab.load(home)
     try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
@@ -79,6 +116,7 @@ struct StoppedRedirectTests {
 
     tab.unload()
     tab.makeLive()
+    try window.show(tab)
     try await Self.waitUntil("the tab to come back", seconds: 5) {
       guard let list = tab.webView?.backForwardList, let current = list.currentItem else { return false }
       return (list.backList + [current]).map(\.url) == (movesInPlace ? [home, moved] : [home])
@@ -106,7 +144,9 @@ struct StoppedRedirectTests {
     let home = try server.address("/untitled")
     try runtime.apply(.open(url: home.absoluteString, isPrivate: false, fromAnotherApp: false), nowMs: 1)
     model.refreshTabs()
-    let tab = web.show(try #require(model.selectedTab))
+    let window = try PageWindow()
+    defer { window.close() }
+    let tab = try window.show(web.show(try #require(model.selectedTab)))
     try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
     try await Self.stopRedirect(from: home, to: try server.address("/late", host: "localhost"), in: tab, on: server)
 
