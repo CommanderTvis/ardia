@@ -172,12 +172,16 @@ pub fn present_popup_at_pointer(menu: &NSMenu) {
     let pointer = NSEvent::mouseLocation();
     let under_pointer =
         NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(pointer, 0, menu.mtm());
-    let anchor = anchor_window(
+    let window = anchor_window(
         app.windowWithWindowNumber(under_pointer),
         || app.keyWindow(),
         |window| window.isOnActiveSpace(),
-    )
-    .and_then(|window| {
+    );
+    present_popup_from_window(menu, window.as_deref(), pointer);
+}
+
+pub fn present_popup_from_window(menu: &NSMenu, window: Option<&NSWindow>, pointer: NSPoint) {
+    let anchor = window.and_then(|window| {
         let view = window.contentView()?;
         let location = view.convertPoint_fromView(window.convertPointFromScreen(pointer), None);
         Some((view, location))
