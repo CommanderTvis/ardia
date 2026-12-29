@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::content::toolbar::is_new_tab_page;
-use crate::content::web_slot::{PageSlots, SlotCorners, web_slot};
+use crate::content::web_slot::{PageSlots, web_slot};
 use crate::host::{HostCommand, UiHost};
 use crate::keybindings::{RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
@@ -42,6 +42,7 @@ mod page_focus;
 mod panel;
 pub mod small_chrome;
 mod swipes;
+mod toasts;
 
 pub use extensions::field_anchor;
 use extensions::{bar_profile, field_trailing};
@@ -92,7 +93,7 @@ pub(crate) fn handles_command_on(platform: crate::platform::Platform, id: &str) 
             | "searchWithLittleArdia"
             | "toggleKeepOnTop"
     ) || id.starts_with("switchProfile:")
-        || (matches!(id, "std:undo:" | "std:redo:")
+        || (matches!(id, "std:quit:" | "std:undo:" | "std:redo:")
             && home_of_on(platform, id) == Some(CommandHome::App))
         || ardia_state::commands::Command::parse_id(id).is_some_and(|(command, arg)| {
             crate::settings::SettingsDestination::from_command(command, arg, None).is_some()
@@ -110,6 +111,7 @@ pub struct LittleArdiaWindowView {
     pub(crate) find: find::LittleFind,
     pub(crate) site: crate::site::SiteUi,
     prompts_drawn: bool,
+    install_on_screen: Option<String>,
     focus: FocusHandle,
     rename: Entity<TextInput>,
     pub(crate) natives: NativeViews,
@@ -134,6 +136,7 @@ pub struct LittleArdiaWindowView {
     toast_timers: crate::popovers::toast::ToastTimers,
     toast_hold: crate::popovers::toast::ToastHold,
     toast_stack: crate::popovers::toast::ToastStack,
+    pub(crate) toast_focus: crate::popovers::toast::ToastFocus,
     _store: StoreLink,
     _host_link: crate::host_data::HostLink,
     full_screen_counts: crate::window::page_full_screen::EntryCounts,
@@ -162,7 +165,7 @@ impl LittleArdiaWindowView {
         let rename = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
         let little_find = find::LittleFind::new(cx);
         let focus = cx.focus_handle().leaves_keys_to_pointer();
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.on_focus(&focus, window, |_, window, cx| {
                 cx.defer_in(window, |this, window, cx| {
                     this.return_focus_to_page(window, cx)
@@ -190,6 +193,8 @@ impl LittleArdiaWindowView {
             }),
             cx.on_release(|this, cx| this.release(cx)),
         ];
+        let toast_focus = crate::popovers::toast::ToastFocus::new(cx);
+        subscriptions.extend(toast_focus.watch(window, cx, Self::toast_focus_changed));
         let store = StoreLink::new(
             host.store(),
             Interest::Topics(Topics::ALL),
@@ -227,6 +232,7 @@ impl LittleArdiaWindowView {
             find: little_find,
             site: crate::site::SiteUi::new(),
             prompts_drawn: false,
+            install_on_screen: None,
             focus,
             rename,
             natives: NativeViews::default(),
@@ -251,6 +257,7 @@ impl LittleArdiaWindowView {
             toast_timers: Default::default(),
             toast_hold: Default::default(),
             toast_stack: crate::popovers::toast::ToastStack::default(),
+            toast_focus,
             _store: store,
             _host_link: host_link,
             full_screen_counts: Default::default(),
@@ -319,6 +326,7 @@ impl LittleArdiaWindowView {
         };
         self.sync_find(&little, cx);
         self.drop_menu_without_target();
+        self.sync_toast_focus(window, cx);
         self.schedule_toasts(cx);
         let full_page = self
             .state
@@ -398,7 +406,16 @@ impl LittleArdiaWindowView {
         crate::sidebar::strip_drag::note_window_floating(&self.window_id, false);
         self.natives.release_all(self.gpui_window, cx);
         self.popup_natives.release_all(self.gpui_window, cx);
+        self.hold_page_for_install(None);
         self.host.unregister_gpui_window(self.window_id.clone());
+    }
+
+    fn hold_page_for_install(&mut self, request: Option<String>) {
+        let held = request.is_some();
+        if self.install_on_screen.is_some() != held {
+            self.host.set_page_inert(self.window_id.clone(), held);
+        }
+        self.install_on_screen = request;
     }
 
     fn show_panel(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -467,7 +484,8 @@ impl LittleArdiaWindowView {
     }
 
     fn submit(&mut self, kind: SubmitKind, window: &mut Window, cx: &mut Context<Self>) {
-        let engine = self.state.default_search_engine();
+        let engine =
+            crate::omnibox::provider_queries::window_search_engine(&self.state, &self.window_id);
         let outcome = self.panel.submit_in_place(kind, &engine, cx);
         self.run_panel_outcome(outcome, window, cx);
     }
@@ -476,7 +494,9 @@ impl LittleArdiaWindowView {
         match outcome {
             Outcome::Stay => {}
             Outcome::Close => self.dismiss_open_panel(window, cx),
-            Outcome::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Outcome::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
             Outcome::Remove(url) => {
                 if let Some(profile) = self
                     .state
@@ -648,7 +668,8 @@ impl LittleArdiaWindowView {
             return;
         }
         let state = Arc::clone(&self.state);
-        let engine = state.default_search_engine();
+        let engine =
+            crate::omnibox::provider_queries::window_search_engine(&state, &self.window_id);
         let now = ardia_state::store::now_ms();
         if let PanelMsg::Key(key) = &msg
             && self.panel.queue_key(*key)
@@ -728,7 +749,10 @@ impl LittleArdiaWindowView {
             Msg::OpenCommandPanel { .. } => self.open_panel(window, cx),
             Msg::SubmitPanel { .. } => self.submit(SubmitKind::Plain, window, cx),
             Msg::PickSuggestion(index) => {
-                let engine = self.state.default_search_engine();
+                let engine = crate::omnibox::provider_queries::window_search_engine(
+                    &self.state,
+                    &self.window_id,
+                );
                 let outcome = self
                     .panel
                     .choose(Some(index), Disposition::Current, &engine, cx);
@@ -795,6 +819,7 @@ impl LittleArdiaWindowView {
                 }
             }
             Msg::ToastAction { id, command } => {
+                self.toast_focus.leave(&self.focus, window, cx);
                 self.dismiss_toast(id);
                 match crate::popovers::toast::reveal_target(&command) {
                     Some(path) => self.host.send(HostCommand::RevealPath(path.to_owned())),
@@ -869,20 +894,24 @@ impl LittleArdiaWindowView {
             }
             "littleArdia:copyLink" => self.copy_link(cx),
             "littleArdia:profileMenu" => {}
-            "std:undo:" | "std:redo:" | "searchWithLittleArdia" | "toggleKeepOnTop" => {
-                self.host.run_app_command(self.window_id.clone(), id)
-            }
-            "copyUrl" => {
-                if let Some(toast) = self.panel.copy_highlighted_url(cx) {
+            "std:quit:"
+            | "std:undo:"
+            | "std:redo:"
+            | "searchWithLittleArdia"
+            | "toggleKeepOnTop" => self.host.run_app_command(self.window_id.clone(), id),
+            "copyUrl" => match self.panel.copy_highlighted_url(cx) {
+                Some(Ok(toast)) => {
                     ardia_telemetry::counts::count("little_ardia_url_copies");
                     self.host.dispatch(Action::PushToast {
                         window: self.window_id.clone(),
                         toast,
                     });
-                } else {
+                }
+                Some(Err(_)) => {}
+                None => {
                     self.copy_url(cx);
                 }
-            }
+            },
             "reload" | "forceReload" => {
                 if let Some(tab) = tab {
                     self.host
@@ -949,63 +978,6 @@ impl LittleArdiaWindowView {
             }
         }
         self.sync(Topics::ALL, window, cx);
-    }
-
-    fn schedule_toasts(&mut self, cx: &mut Context<Self>) {
-        let Some(little) = self.state.window(self.window_id.as_str()) else {
-            return;
-        };
-        let toasts = little.chrome.toasts.clone();
-        self.toast_timers.schedule(
-            &self.state,
-            &self.host,
-            &self.window_id,
-            &toasts,
-            &mut self.toast_hold,
-            &mut self.toast_stack,
-            Self::toast_deadline_reached,
-            cx,
-        );
-    }
-
-    fn toast_deadline_reached(&mut self, window: WindowId, id: u64, cx: &mut Context<Self>) {
-        self.toast_timers.deadline_reached(
-            &self.state,
-            &self.host,
-            window,
-            id,
-            &mut self.toast_hold,
-            &mut self.toast_stack,
-            Self::toast_deadline_reached,
-            Self::toast_left,
-            cx,
-        );
-    }
-
-    fn toast_left(&mut self, window: WindowId, id: u64, cx: &mut Context<Self>) {
-        self.toast_timers.left(
-            &self.state,
-            &self.host,
-            window,
-            id,
-            &mut self.toast_hold,
-            &mut self.toast_stack,
-            Self::toast_deadline_reached,
-            Self::toast_left,
-            cx,
-        );
-    }
-
-    #[cfg(test)]
-    pub(crate) fn toast_leaving_since(&self, id: u64) -> Option<i64> {
-        self.toast_stack.leaving_since(id)
-    }
-
-    fn dismiss_toast(&self, id: u64) {
-        self.host.dispatch(Action::DismissToast {
-            window: self.window_id.clone(),
-            id,
-        });
     }
 
     fn on_pinch(&mut self, event: &gpui::PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1191,6 +1163,8 @@ impl LittleArdiaWindowView {
         let Some(browser) = state.window(self.window_id.as_str()).cloned() else {
             return div().id("little-ardia").into_any_element();
         };
+        let install = self.host.extension_install(&self.window_id);
+        self.hold_page_for_install(install.as_ref().map(|install| install.request_id.clone()));
         let (width, height) = crate::scale::logical_size(window.viewport_size());
         let inset = state.settings.page_frame_inset(false, false);
         let (card, _) = little_ardia_layout(width, height, inset);
@@ -1246,14 +1220,9 @@ impl LittleArdiaWindowView {
             self.toast_stack
                 .finished_leaving(&shown_toasts, &self.toast_hold, toasts_now);
         if !finished_leaving.is_empty() {
-            let host = Arc::clone(&self.host);
-            let window = self.window_id.clone();
-            cx.defer(move |_| {
+            cx.defer_in(window, move |this, _, cx| {
                 for id in finished_leaving {
-                    host.dispatch(Action::DismissToast {
-                        window: window.clone(),
-                        id,
-                    });
+                    this.toast_left(this.window_id.clone(), id, cx);
                 }
             });
         }
@@ -1275,6 +1244,12 @@ impl LittleArdiaWindowView {
             .unwrap_or(0.0);
         let card_top_radius = radius.max(LITTLE_ARDIA_TOP_RADIUS).max(corner - headroom);
         let card_bottom_radius = radius.max(corner);
+        let card_corners = gpui::Corners {
+            top_left: card_top_radius,
+            top_right: card_top_radius,
+            bottom_right: card_bottom_radius,
+            bottom_left: card_bottom_radius,
+        };
         let base: ChromeLayout = chrome_layout(LayoutInput {
             width,
             height,
@@ -1338,11 +1313,7 @@ impl LittleArdiaWindowView {
                     window,
                     cx,
                 );
-                let shape = SlotCorners {
-                    top: card_top_radius,
-                    bottom: card_bottom_radius,
-                }
-                .native();
+                let shape = card_corners.map(|radius| px(*radius));
                 let scale = crate::scale::current();
                 let dt_size = [card.w * scale, card.h * scale];
                 let dt_layout = devtools
@@ -1423,7 +1394,7 @@ impl LittleArdiaWindowView {
             active: active.as_ref(),
             rename_input: &self.rename,
             sections: &sections,
-            toast_focus: None,
+            toast_focus: Some(&self.toast_focus),
         };
         if let Some((target, _)) = native_menu {
             crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
@@ -1465,10 +1436,7 @@ impl LittleArdiaWindowView {
                 page,
                 devtools,
                 dt_layout,
-                SlotCorners {
-                    top: card_top_radius,
-                    bottom: card_bottom_radius,
-                },
+                card_corners,
                 page_slots.as_ref(),
             ),
             None => div().into_any_element(),
@@ -1535,6 +1503,7 @@ impl LittleArdiaWindowView {
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved))
             .on_action(cx.listener(Self::on_dismiss))
+            .on_key_down(cx.listener(Self::tab_into_toast))
             .on_pinch(cx.listener(Self::on_pinch))
             .on_mouse_down(
                 MouseButton::Navigate(gpui::NavigationDirection::Back),
@@ -1594,7 +1563,7 @@ impl LittleArdiaWindowView {
                             emit.send(Msg::CloseOverlays, window, cx);
                         },
                     ))
-                    .with_priority(1),
+                    .with_priority(overlay_layers::OVERLAY_CATCHER_PRIORITY),
                 )
                 .child(crate::popovers::context_menu::context_menu(
                     &chrome, &target, at,
@@ -1639,6 +1608,14 @@ impl LittleArdiaWindowView {
             })
             .when_some(panel_layer, |this, layer| {
                 this.child(deferred(layer).with_priority(panel_priority))
+            })
+            .when_some(install, |this, install| {
+                this.child(
+                    deferred(crate::popovers::extension_dialogs::install_dialog(
+                        &chrome, &install,
+                    ))
+                    .with_priority(overlay_layers::MODAL_PRIORITY),
+                )
             })
             .map(|root| crate::window::client_frame::decorate(root, window))
             .into_any_element()

@@ -6,6 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::{EXPO_SCHEMA_VERSION, SETTLED_SHARES, STAGING_PREFIX};
 use crate::error::{StoreError, StoreResult};
 
+#[cfg_attr(unix, path = "files/unix.rs")]
+#[cfg_attr(not(unix), path = "files/non_unix.rs")]
+mod platform;
+
 pub(super) enum Entry {
     Missing,
     File,
@@ -94,16 +98,16 @@ pub(super) fn write_settled_shares(scratch: &Path, ids: &[String]) -> StoreResul
     write_durably(&scratch.join(SETTLED_SHARES), &json)
 }
 
-pub(super) fn read_settled_shares(scratch: &Path) -> Vec<String> {
+pub(super) fn read_settled_shares(scratch: &Path) -> StoreResult<Vec<String>> {
     let file = scratch.join(SETTLED_SHARES);
-    if !matches!(entry(&file), Ok(Entry::File)) {
-        return Vec::new();
+    if !matches!(entry(&file)?, Entry::File) {
+        return Ok(Vec::new());
     }
-    fs::read(&file)
-        .ok()
-        .filter(|bytes| bytes.len() <= 1024 * 1024)
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    let bytes = fs::read(&file)?;
+    if bytes.len() > 1024 * 1024 {
+        return Ok(Vec::new());
+    }
+    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
 fn since_epoch(time: SystemTime) -> Option<u128> {
@@ -116,17 +120,6 @@ pub(super) fn modified_ms(path: &Path) -> Option<i64> {
     let meta = fs::symlink_metadata(path).ok()?;
     let nanos = since_epoch(meta.modified().ok()?)?;
     i64::try_from(nanos / 1_000_000).ok()
-}
-
-#[cfg(unix)]
-fn identity(meta: &fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    meta.ino()
-}
-
-#[cfg(not(unix))]
-fn identity(_meta: &fs::Metadata) -> u64 {
-    0
 }
 
 fn content_stamp(path: &Path, mut remaining: u64) -> Option<u64> {
@@ -166,7 +159,7 @@ pub(super) fn family_stamp(source: &Path) -> Option<String> {
                     "{suffix}:{}:{}:{}{stamp}",
                     meta.len(),
                     since_epoch(meta.modified().ok()?)?,
-                    identity(&meta)
+                    platform::identity(&meta)
                 ));
             }
             Err(error) if error.kind() == ErrorKind::NotFound => parts.push(format!("{suffix}:-")),
