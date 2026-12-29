@@ -1139,6 +1139,64 @@ mod macos {
         close(drop_native);
     }
 
+    fn a_menu_at_the_pointer_opens_from_the_window_under_it(run: &mut Run) {
+        use objc2::runtime::NSObjectProtocol;
+        use objc2::{ClassType, MainThreadOnly, define_class};
+        use objc2_app_kit::{NSEvent, NSMenu, NSMenuItem, NSView};
+        use std::sync::atomic::{AtomicPtr, Ordering};
+
+        static OPENED_FROM: AtomicPtr<NSView> = AtomicPtr::new(std::ptr::null_mut());
+
+        define_class!(
+            #[unsafe(super(NSMenu))]
+            #[thread_kind = MainThreadOnly]
+            #[name = "ArdiaNativeTestViewNotingMenu"]
+            struct ViewNotingMenu;
+
+            impl ViewNotingMenu {
+                #[unsafe(method(popUpMenuPositioningItem:atLocation:inView:))]
+                fn open(&self, _: Option<&NSMenuItem>, _: NSPoint, view: Option<&NSView>) -> bool {
+                    let view = view.map_or(std::ptr::null(), std::ptr::from_ref);
+                    OPENED_FROM.store(view.cast_mut(), Ordering::Relaxed);
+                    false
+                }
+            }
+
+            unsafe impl NSObjectProtocol for ViewNotingMenu {}
+        );
+
+        let pointer = NSEvent::mouseLocation();
+        let under = window(pointer.x - 100.0, pointer.y - 100.0, 200.0, 200.0, 0);
+        unsafe {
+            let _: () = msg_send![under, setAlphaValue: 1.0f64];
+            let _: () = msg_send![under, setLevel: 25isize];
+            let _: () = msg_send![under, orderFrontRegardless];
+        }
+        let number: isize = unsafe { msg_send![under, windowNumber] };
+        run.check(
+            "a window appears under the pointer",
+            pump_until(5, || {
+                let at: isize = unsafe {
+                    msg_send![
+                        class!(NSWindow),
+                        windowNumberAtPoint: pointer,
+                        belowWindowWithWindowNumber: 0isize
+                    ]
+                };
+                at == number
+            }),
+        );
+        let menu: Retained<ViewNotingMenu> = unsafe { msg_send![ViewNotingMenu::class(), new] };
+        gpui_macos::present_popup_at_pointer(&menu);
+        let content: *mut NSView = unsafe { msg_send![under, contentView] };
+        run.check(
+            "a menu at the pointer opens from the view of the window under it",
+            OPENED_FROM.load(Ordering::Relaxed) == content,
+        );
+        close(under);
+        drain_main_queue();
+    }
+
     pub fn run() -> i32 {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -1343,6 +1401,7 @@ mod macos {
         window_frames_released_on_close(&mut run);
         intro_cover(&mut run);
         hidden_page_shelves(&mut run);
+        a_menu_at_the_pointer_opens_from_the_window_under_it(&mut run);
 
         let _ = std::fs::remove_dir_all(&scratch);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
