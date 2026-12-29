@@ -180,7 +180,6 @@ pub struct Prepared {
 }
 
 pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<Prepared> {
-    let first_start = crate::earlier_config::is_first_start(config);
     let instance = match crate::instance::claim(&config.data_dir)? {
         crate::instance::Claim::Ours(lock) => lock,
         crate::instance::Claim::Taken { pid } => anyhow::bail!(
@@ -190,7 +189,7 @@ pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<Prepared> {
             config.data_dir.display()
         ),
     };
-    if first_start {
+    if crate::earlier_config::is_first_start(config, &instance) {
         crate::earlier_config::bring_over_for_start(config);
     }
     let env = |name: &str| std::env::var(name).ok();

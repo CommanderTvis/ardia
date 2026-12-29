@@ -220,13 +220,28 @@ fn only_the_first_start_of_an_everyday_ardia_counts() {
         data_dir_from_env,
         ..(*parsed).clone()
     };
-    assert!(is_first_start(&config(false, false)));
-    assert!(!is_first_start(&config(true, false)), "a test folder");
-    assert!(!is_first_start(&config(false, true)), "a named folder");
-    let claimed = crate::instance::claim(data.path()).unwrap();
-    assert!(!is_first_start(&config(false, false)), "it is open");
-    drop(claimed);
-    assert!(!is_first_start(&config(false, false)), "it was used");
+    let claim = || match crate::instance::claim(data.path()).unwrap() {
+        crate::instance::Claim::Ours(lock) => lock,
+        crate::instance::Claim::Taken { .. } => panic!("nothing else runs"),
+    };
+    std::fs::write(data.path().join(crate::instance::LOCK_FILE), "").unwrap();
+    let first = claim();
+    assert!(is_first_start(&config(false, false), &first));
+    assert!(
+        !is_first_start(&config(true, false), &first),
+        "a test folder"
+    );
+    assert!(
+        !is_first_start(&config(false, true), &first),
+        "a named folder"
+    );
+    drop(first);
+    assert!(
+        !is_first_start(&config(false, false), &claim()),
+        "it was used"
+    );
+    std::fs::remove_file(data.path().join(crate::instance::LOCK_FILE)).unwrap();
+    assert!(is_first_start(&config(false, false), &claim()));
 }
 
 #[cfg(unix)]
@@ -247,4 +262,23 @@ fn links_are_never_followed() {
     link("", at.earlier[1].clone());
     assert!(bring_over(&at.earlier, &at.today).is_empty());
     assert!(!at.today.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_themes_folder_never_hides_the_real_one() {
+    let at = folders();
+    write(&at.earlier[1], "themes/nord.json", "real");
+    let older = SystemTime::now() - Duration::from_secs(3600);
+    let real = std::fs::File::options()
+        .write(true)
+        .open(at.earlier[1].join("themes/nord.json"))
+        .unwrap();
+    real.set_modified(older).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "nord.json", "linked");
+    std::fs::create_dir_all(&at.earlier[0]).unwrap();
+    std::os::unix::fs::symlink(outside.path(), at.earlier[0].join("themes")).unwrap();
+    assert_eq!(bring_over(&at.earlier, &at.today), ["themes/nord.json"]);
+    assert_eq!(read(&at.today, "themes/nord.json").as_deref(), Some("real"));
 }

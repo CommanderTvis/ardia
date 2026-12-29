@@ -135,11 +135,16 @@ pub(crate) fn deliver_queued_in(
 pub struct InstanceLock {
     file: File,
     path: PathBuf,
+    never_opened: bool,
 }
 
 impl InstanceLock {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn never_opened(&self) -> bool {
+        self.never_opened
     }
 }
 
@@ -172,12 +177,17 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
     platform::verify_lock_metadata(&path, &meta)?;
     match file.try_lock() {
         Ok(()) => {
+            let never_opened = file.metadata()?.len() == 0;
             file.set_len(0)?;
             file.seek(SeekFrom::Start(0))?;
             writeln!(file, "{}", std::process::id())?;
             file.flush()?;
             platform::record_lock_pid(&path);
-            Ok(Claim::Ours(InstanceLock { file, path }))
+            Ok(Claim::Ours(InstanceLock {
+                file,
+                path,
+                never_opened,
+            }))
         }
         Err(TryLockError::WouldBlock) => Ok(Claim::Taken {
             pid: platform::read_lock_pid(&path, &mut file),

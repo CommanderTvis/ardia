@@ -12,11 +12,8 @@ use crate::config_theme::CONFIG_FILE;
 const THEMES: &str = "themes";
 const MAX_THEMES: usize = 200;
 
-pub fn is_first_start(config: &LaunchConfig) -> bool {
-    let lock = config.data_dir.join(crate::instance::LOCK_FILE);
-    let never_opened = std::fs::symlink_metadata(lock)
-        .is_err_and(|problem| problem.kind() == io::ErrorKind::NotFound);
-    never_opened && !config.scratch && !config.data_dir_from_env
+pub fn is_first_start(config: &LaunchConfig, instance: &crate::instance::InstanceLock) -> bool {
+    instance.never_opened() && !config.scratch && !config.data_dir_from_env
 }
 
 pub fn bring_over_for_start(config: &LaunchConfig) {
@@ -68,7 +65,11 @@ fn newest<'a>(earlier: &'a [PathBuf], name: &str) -> io::Result<Option<&'a PathB
     let mut newest: Option<(SystemTime, &PathBuf)> = None;
     for folder in earlier {
         let path = folder.join(name);
-        if crate::adopt::real_dir(folder)? && crate::adopt::regular_file(&path)? {
+        let inside = path.parent().unwrap_or(folder);
+        if crate::adopt::real_dir(folder)?
+            && crate::adopt::real_dir(inside)?
+            && crate::adopt::regular_file(&path)?
+        {
             let changed = std::fs::symlink_metadata(&path)?.modified()?;
             if newest.is_none_or(|(so_far, _)| changed > so_far) {
                 newest = Some((changed, folder));
