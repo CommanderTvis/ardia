@@ -433,7 +433,7 @@ impl AppCoordinator {
         bridge.webkit.reported_urls.remove(tab);
         bridge.webkit.webkit_sites.remove(tab);
         bridge.clear_tab_icon(tab);
-        bridge.take_theme_stale(tab);
+        bridge.leave_page_theme(tab);
         drop(bridge);
         self.clear_recorded_visit(tab);
         self.mark_dirty();
@@ -468,7 +468,6 @@ impl AppCoordinator {
             super::content_rules::start(self.config().data_dir.as_deref(), None);
             self.install_webkit_services();
             self.load_webkit_policies();
-            super::telemetry::set_allowed(ardia_ui::UiHost::sharing(self));
         }
         let live: Vec<TabId> = state
             .tabs
@@ -491,7 +490,8 @@ impl AppCoordinator {
                 .collect()
         };
         for tab in gone {
-            self.close_webkit_page(&tab);
+            self.forget_webkit_page(&tab);
+            self.leave_webkit_page(&tab);
             let mut bridge = self.bridge.lock();
             bridge.webkit.offers.remove(&tab);
             bridge.webkit.pending_moves.remove(&tab);
