@@ -99,6 +99,8 @@ pub const OWNED_KINDS: &[&str] = &[
     "mediaFault",
     "scroll",
     "typed",
+    "status",
+    "selection",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -227,13 +229,23 @@ mod tests {
 
     #[test]
     fn the_notification_script_gives_one_answer_everywhere() {
-        let tests =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/notify_page.test.mjs");
+        node_tests_pass("notify_page.test.mjs");
+    }
+
+    #[test]
+    fn a_protected_videos_key_status_reaches_the_app_by_a_fixed_name() {
+        node_tests_pass("key_statuses.test.mjs");
+    }
+
+    fn node_tests_pass(file: &str) {
+        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join(file);
         let ran = std::process::Command::new("node")
             .arg("--test")
             .arg(&tests)
             .output()
-            .expect("node runs the notification script tests");
+            .expect("node runs the page script tests");
         assert!(
             ran.status.success(),
             "{}{}",
@@ -244,15 +256,13 @@ mod tests {
 
     #[test]
     fn every_message_a_page_script_sends_has_a_receiver() {
-        const DROPPED_UNTIL_17173: [&str; 9] = [
+        const DROPPED_UNTIL_17173: [&str; 7] = [
             "appBadge",
             "fieldFocus",
             "fieldProvider",
             "fieldProviderHello",
             "fieldProviderHint",
             "linkDrop",
-            "selection",
-            "status",
             "verificationCode",
         ];
         let mut unheard: Vec<&str> = [
