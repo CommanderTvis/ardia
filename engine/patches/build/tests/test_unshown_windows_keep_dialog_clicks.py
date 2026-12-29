@@ -10,9 +10,8 @@ PATCHES = REPO / 'engine/patches'
 MONITOR = 'ui/views/input_protection/widget_stationarity_monitor'
 
 RAW_PTR = """
-template <class T, int Traits = 0>
+template <class T>
 using raw_ptr = T*;
-constexpr int SetExperimental = 0;
 """
 
 UPSTREAM = r"""
@@ -70,30 +69,66 @@ void WidgetStationarityMonitor::TrackWidget(Widget& widget) {
   if (widget_observations_.IsObservingSource(&widget)) {
 @CODE@
 
+enum Action { kTrack, kShow, kHide, kMove, kDestroy, kActions };
+struct History {
+  bool tracked = false;
+  bool counts = false;
+};
+constexpr int kWindows = 2;
+constexpr int kChoices = kWindows * kActions;
+constexpr int kSteps = 6;
+
+int Step(WidgetStationarityMonitor& monitor, Widget& widget, History& history, int action) {
+  const bool observed = monitor.widget_observations_.IsObservingSource(&widget);
+  int restarts = history.counts && (action == kMove || action == kDestroy);
+  switch (action) {
+    case kTrack:
+      monitor.TrackWidget(widget);
+      if (!history.tracked) history = {true, widget.visible};
+      break;
+    case kShow:
+      widget.visible = true;
+      if (observed) monitor.OnWidgetVisibilityChanged(&widget, true);
+      restarts = history.tracked && !history.counts;
+      history.counts = history.tracked;
+      break;
+    case kHide:
+      widget.visible = false;
+      if (observed) monitor.OnWidgetVisibilityChanged(&widget, false);
+      break;
+    case kMove:
+      if (observed) monitor.OnWidgetBoundsChanged(&widget, {});
+      break;
+    case kDestroy:
+      if (observed) monitor.OnWidgetDestroying(&widget);
+      widget = {};
+      history = {};
+      break;
+  }
+  return restarts;
+}
+
 int main() {
-  WidgetStationarityMonitor monitor;
+  WidgetStationarityMonitor first;
   Widget unshown;
-  monitor.TrackWidget(unshown);
-  monitor.OnWidgetBoundsChanged(&unshown, {});
-  monitor.OnWidgetVisibilityChanged(&unshown, false);
-  monitor.OnWidgetDestroying(&unshown);
-  assert(monitor.waits == 0 && "a window that was never shown restarted a dialog's click wait");
+  first.TrackWidget(unshown);
+  first.OnWidgetBoundsChanged(&unshown, {});
+  first.OnWidgetDestroying(&unshown);
+  assert(first.waits == 0 && "a window that was never shown restarted a dialog's click wait");
 
-  Widget page;
-  monitor.TrackWidget(page);
-  monitor.OnWidgetVisibilityChanged(&page, true);
-  assert(monitor.waits == 1);
-  monitor.OnWidgetBoundsChanged(&page, {});
-  assert(monitor.waits == 2);
-  monitor.OnWidgetVisibilityChanged(&page, false);
-  monitor.OnWidgetDestroying(&page);
-  assert(monitor.waits == 3);
-
-  Widget shown{true};
-  monitor.TrackWidget(shown);
-  monitor.OnWidgetBoundsChanged(&shown, {});
-  monitor.OnWidgetDestroying(&shown);
-  assert(monitor.waits == 5);
+  int sequences = 1;
+  for (int step = 0; step < kSteps; ++step) sequences *= kChoices;
+  for (int sequence = 0; sequence < sequences; ++sequence) {
+    WidgetStationarityMonitor monitor;
+    Widget widgets[kWindows];
+    History histories[kWindows];
+    int expected = 0;
+    for (int step = 0, rest = sequence; step < kSteps; ++step, rest /= kChoices) {
+      const int window = rest % kWindows;
+      expected += Step(monitor, widgets[window], histories[window], rest % kChoices / kWindows);
+      assert(monitor.waits == expected && "only a window that has been on screen may restart a dialog's click wait");
+    }
+  }
 }
 """
 
@@ -130,7 +165,7 @@ def program_source():
 
 class UnshownWindowsKeepDialogClicksTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('clang++') or shutil.which('g++'), 'no C++ compiler')
-    def test_only_a_window_that_was_shown_restarts_the_wait(self):
+    def test_every_short_run_of_two_windows_restarts_the_wait_only_once_shown(self):
         with tempfile.TemporaryDirectory() as folder:
             source, program = Path(folder) / 'monitor.cc', Path(folder) / 'monitor'
             source.write_text(program_source())

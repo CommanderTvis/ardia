@@ -74,25 +74,27 @@ Removable when Chromium's monitor ignores windows that were never shown.
    void NotifyStationaryStateChanged();
  
    StationarityChangedCallbackList stationarity_changed_callbacks_;
-+  std::set<raw_ptr<Widget, SetExperimental>> never_shown_widgets_;
++  std::set<raw_ptr<Widget>> never_shown_widgets_;
    base::ScopedMultiSourceObservation<Widget, WidgetObserver>
        widget_observations_{this};
  };
 --- a/ui/views/window/dialog_client_view_unittest.cc
 +++ b/ui/views/window/dialog_client_view_unittest.cc
-@@ -719,6 +719,7 @@
+@@ -719,6 +719,8 @@
    // old widget should be ignored.
    auto* widget1 = CreateTopLevelNativeWidget();
    WidgetStationarityMonitor::GetInstance().TrackWidget(*widget1);
 +  widget1->Show();
++  task_environment()->FastForwardBy(GetDoubleClickInterval() * 2);
    widget1->SetBounds(gfx::Rect(50, 50, 100, 100));
    ui::MouseEvent mouse_event(ui::EventType::kMousePressed, gfx::Point(),
                               gfx::Point(), ui::EventTimeForNow(), ui::EF_NONE,
-@@ -750,6 +751,7 @@
+@@ -750,6 +752,8 @@
    // widget should be ignored.
    auto* widget1 = CreateTopLevelNativeWidget();
    WidgetStationarityMonitor::GetInstance().TrackWidget(*widget1);
 +  widget1->ShowInactive();
++  task_environment()->FastForwardBy(GetDoubleClickInterval() * 2);
    widget1->CloseNow();
    ui::MouseEvent mouse_event(ui::EventType::kMousePressed, gfx::Point(),
                               gfx::Point(), ui::EventTimeForNow(), ui::EF_NONE,
