@@ -1,10 +1,33 @@
-use ardia_state::TabId;
 use ardia_state::actions::Action;
+use ardia_state::groups;
 use ardia_state::model::TabPin;
+use ardia_state::{GroupId, TabId};
 
 use super::{Placement, Runner, Space};
 
 impl Runner<'_> {
+    pub(super) fn lift_tabs(&self, tabs: &[TabId], parent: Option<&GroupId>) {
+        for _ in 0..=groups::MAX_GROUP_DEPTH {
+            let state = self.s();
+            let leaving: Vec<_> = tabs
+                .iter()
+                .filter(|id| {
+                    state
+                        .group_of(id.as_str())
+                        .is_some_and(|g| Some(&g.id) != parent)
+                })
+                .cloned()
+                .collect();
+            if leaving.is_empty()
+                || self
+                    .act(Action::RemoveFromGroups { tabs: leaving })
+                    .is_none()
+            {
+                break;
+            }
+        }
+    }
+
     pub(super) fn top_placement(&self, ids: &[TabId], to: &Space) -> Placement {
         let state = self.s();
         let section = |id: &TabId| {
