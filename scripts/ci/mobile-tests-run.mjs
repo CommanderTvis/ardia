@@ -23,7 +23,6 @@ export function repository(root = REPO) {
 }
 
 export const isKotlinTest = (path) => /\/src\/(?:test|androidTest)\w*\/.*\.kt$/.test(path);
-export const isDeviceTest = (path) => /\/src\/androidTest\w*\//.test(path);
 export const isSwiftTest = (path) => /\/Tests\/[^/]+\/.*\.swift$|^packages\/sync\/tests\/[^/]+\.swift$/.test(path);
 
 const matcher = (glob) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\0/g, ".*")}$`);
@@ -109,8 +108,8 @@ function rustTest(path, symbol, read) {
 
 function rustTestRuns(path, attributes, { read }) {
   if (/#\[ignore\b/.test(attributes)) return false;
-  const crate = path.match(/^(crates\/[^/]+)\//)?.[1];
-  if (crate) return read("Cargo.toml").includes(`"${crate}"`);
+  const crate = path.match(/^(crates\/[^/]+|third_party\/gpui\/[^/]+)\//)?.[1];
+  if (crate) return (read("Cargo.toml").match(/^members = \[([^\]]*)\]/m)?.[1] ?? "").includes(`"${crate}"`);
   return path.startsWith("packages/core-rs/crates/") && /cargo nextest run[^\n]*--all-features/.test(read(".github/workflows/rust.yml"));
 }
 

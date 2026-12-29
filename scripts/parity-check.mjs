@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { checkDesktopStubs, scanDesktopStubs } from "./desktop-stubs.mjs";
@@ -36,6 +36,7 @@ export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
   "desktop-windowing",
   "desktop-windowing-and-splits",
   "desktop-workflow-command",
+  "iphone-bars-are-always-liquid-glass",
   "liquid-glass-apple-only",
   "macos-picture-in-picture-overlay",
   "macos-standard-responder",
@@ -169,6 +170,7 @@ const PHONE_ACTION_CALLS = {
   },
   android: {
     folder: "apps/android/app/src/main",
+    shareSheet: "kotlin/com/ardia/android/share",
     extension: ".kt",
     call: (action) => new RegExp(`\\bapply\\(.*\\bTabAction\\.${action}\\b`),
   },
@@ -182,10 +184,11 @@ export function uncalledActionErrors(commands, sources) {
   );
 }
 
-function readPhoneSources(repoRoot) {
+export function readPhoneSources(repoRoot) {
   return Object.fromEntries(
-    Object.entries(PHONE_ACTION_CALLS).map(([phone, { folder, extension }]) => {
-      const files = readdirSync(resolve(repoRoot, folder), { recursive: true }).filter((file) => file.endsWith(extension));
+    Object.entries(PHONE_ACTION_CALLS).map(([phone, { folder, shareSheet, extension }]) => {
+      const excluded = shareSheet ? readdirSync(resolve(repoRoot, folder, shareSheet), { recursive: true }).map((file) => join(shareSheet, file)) : [];
+      const files = readdirSync(resolve(repoRoot, folder), { recursive: true }).filter((file) => file.endsWith(extension) && !excluded.includes(file));
       return [phone, files.map((file) => readFileSync(resolve(repoRoot, folder, file), "utf8")).join("\n")];
     }),
   );
@@ -587,8 +590,9 @@ export function collectUnmetNeeds({ unsupportedOps, stubModules }) {
       known.add(`op:${op}`);
       unmet[os].add(`op:${op}`);
     }
-    for (const [key, { stubs }] of stubModules) {
+    for (const [key, { stubs, stubbedOn }] of stubModules) {
       for (const symbol of stubs.keys()) {
+        if (stubbedOn && !stubbedOn.get(symbol).has(os)) continue;
         known.add(`stub:${key}#${symbol}`);
         unmet[os].add(`stub:${key}#${symbol}`);
       }

@@ -158,19 +158,35 @@ USER = pwd.getpwnam(options.account)
 BUILD_ID = re.compile(r"[0-9a-f]{40}")
 OFFSET = re.compile(r"0x[0-9a-f]{1,13}")
 OPEN_PAGE = """
-import json, socket, sys
+import itertools, json, socket, sys, time
+end = time.monotonic() + 30
 control = socket.socket(socket.AF_UNIX)
-control.settimeout(20)
+control.settimeout(10)
 control.connect(sys.argv[1])
 replies = control.makefile()
-for number, (method, params) in enumerate([("hello", {"protocol": 4}), ("new_tab", {"url": sys.argv[2]})], 1):
+numbers = itertools.count(1)
+def ask(method, params):
+    number = next(numbers)
     control.sendall((json.dumps({"id": number, "method": method, "params": params}) + "\\n").encode())
     while True:
         reply = json.loads(replies.readline())
         if reply.get("id") == number:
-            break
-    if reply.get("error"):
-        sys.exit(1)
+            return reply.get("error"), reply.get("result")
+def wait_until(method, params, ready):
+    while time.monotonic() < end:
+        error, result = ask(method, params)
+        if error and method == "debug.windows" and error.get("code") == "unknown_method":
+            return
+        if error and "Ardia didn't answer in time" not in error.get("message", ""):
+            sys.exit(1)
+        if not error and ready(result):
+            return
+        time.sleep(0.1)
+    sys.exit(3)
+wait_until("hello", {"protocol": 4}, lambda hello: True)
+wait_until("debug.windows", {}, lambda seen: any(row["category"] == "main" and row["first_frame_drawn"] for row in seen["windows"]))
+error, _ = ask("new_tab", {"url": sys.argv[2]})
+sys.exit(1 if error else 0)
 """
 
 DAILY_COUNT = {"event", "uuid", "distinct_id", "$lib", "$lib_version", "$app_name", "$app_version", "$os", "os_major", "arch", "channel", "$environment",
@@ -367,12 +383,10 @@ class App:
         self.child = lab.spawn(command, env)
 
     def tree(self):
-        everything, inside = processes(), {self.child.pid}
-        while True:
-            more = {pid for pid, (parent, _, _) in everything.items() if parent in inside} - inside
-            if not more:
-                return {pid: everything[pid][2] for pid in inside if pid in everything and everything[pid][1] != "Z"}
-            inside |= more
+        everything, topmost_first = processes(), [self.child.pid]
+        for above in topmost_first:
+            topmost_first += [pid for pid, (parent, _, _) in everything.items() if parent == above and pid not in topmost_first]
+        return {pid: everything[pid][2] for pid in topmost_first if pid in everything and everything[pid][1] != "Z"}
 
     def browser(self):
         for pid, line in self.tree().items():
@@ -398,6 +412,7 @@ class Lab:
     def __init__(self, name, number):
         self.home = os.path.join(options.home, f"{name}-{number}")
         self.receiver, self.children, self.problems, self.installs, self.notes, self.choices = Receiver(), [], [], [], {}, {}
+        self.dumpless = False
         for part in ("", "run", "config", "data", "cache"):
             self.make(os.path.join(self.home, part))
         read, write = os.pipe()
@@ -475,6 +490,8 @@ class Lab:
             address = f"http://127.0.0.1:{self.receiver.port}/{self.receiver.token}"
             opened = subprocess.run(["python3", "-c", OPEN_PAGE, control, address], env={"PATH": "/usr/bin:/bin"}, cwd=self.home, timeout=60, check=False,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, user=USER.pw_uid, group=USER.pw_gid, extra_groups=[])
+            if opened.returncode == 3:
+                raise Blocked("the app didn't answer and draw its first frame in time")
             if opened.returncode:
                 raise Blocked("the app refused to open the test page")
             wait_for(lambda: self.receiver.asked, options.patience, "the app didn't ask for the test page")
@@ -491,6 +508,7 @@ class Lab:
         before = self.dumps(app.folder)
         app.stop(number)
         made = wait_for(lambda: self.dumps(app.folder) - before, 15) or 0
+        self.dumpless = made == 0
         self.check(made == 1, f"{made} dumps after {signal.Signals(number).name}, expected 1")
 
     def quit(self, app):
@@ -503,7 +521,7 @@ class Lab:
             self.problems.append(problem)
 
     def expect(self, count, when):
-        if count:
+        if count and not self.dumpless:
             wait_for(lambda: self.receiver.crashes(), options.patience)
         time.sleep(options.settle)
         reports = self.receiver.crashes()
@@ -570,6 +588,7 @@ def case_page(lab):
     lab.check(ended, "the page's process was still there 60 s after it crashed")
     lab.notes["page_ended_after_s"] = round(time.monotonic() - crashed + 2) if ended else None
     made = wait_for(lambda: lab.dumps(path) - before, 15) or 0
+    lab.dumpless = made == 0
     lab.check(made == 1, f"{made} dumps after the page crashed, expected 1")
     lab.check(app.browser() == browser, "the browser went down with its page")
     lab.quit(app)
@@ -582,9 +601,9 @@ def case_off(lab):
     path = lab.folder("a", False)
     lab.crash(lab.start_silent(path))
     lab.start_silent(path)
+    lab.check(wait_for(lambda: lab.receiver.named("daily_active"), options.patience), "the anonymous daily count never arrived")
     lab.expect(0, "with sharing off")
     lab.local_launches(path)
-    lab.check(wait_for(lambda: lab.receiver.named("daily_active"), options.patience), "the anonymous daily count never arrived")
     sent = sorted({str(event.get("event")) for event in lab.receiver.events} - {"daily_active"})
     lab.check(not sent, f"sent with sharing off: {', '.join(sent)}")
     daily = lab.receiver.named("daily_active")

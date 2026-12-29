@@ -18,6 +18,7 @@ use crate::primitives::favicon::{Favicon, FaviconInker, render_favicon, resolve_
 use crate::primitives::text_input::TextInput;
 use crate::sidebar::model::Sections;
 use crate::window::layout::ChromeLayout;
+pub use crate::window::outside_drop::OutsideDrop;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChromeUi {
@@ -136,7 +137,7 @@ pub struct Chrome<'a> {
     pub active: Option<&'a Arc<Tab>>,
     pub rename_input: &'a Entity<TextInput>,
     pub sections: &'a std::rc::Rc<Sections>,
-    pub toast_focus: Option<&'a [gpui::FocusHandle; 2]>,
+    pub toast_focus: Option<&'a crate::popovers::toast::ToastFocus>,
 }
 
 impl<'a> Chrome<'a> {
@@ -364,7 +365,14 @@ fn pinned_line(url: &str) -> String {
 }
 
 impl TabHoverCard {
-    pub fn new(tab: &Tab, favicon: Favicon, icon_side: f32, full_url: bool, p: &Palette) -> Self {
+    pub fn new(
+        tab: &Tab,
+        favicon: Favicon,
+        icon_side: f32,
+        full_url: bool,
+        p: &Palette,
+        state: &BrowserState,
+    ) -> Self {
         TabHoverCard {
             title: tab_title(tab),
             away: crate::sidebar::away_title::away_title(tab),
@@ -374,7 +382,8 @@ impl TabHoverCard {
                 .flatten()
                 .map(pinned_line),
             full_url,
-            sleeping: tab.page.is_asleep(),
+            sleeping: tab.page.is_asleep()
+                && ardia_state::pin_share::is_page_unloaded(state, &tab.id),
             favicon,
             icon_side,
             p: *p,
@@ -531,14 +540,17 @@ mod tests {
     use super::*;
     use ardia_state::{ProfileId, WindowId};
 
-    fn palette() -> Palette {
-        let state = BrowserState::from_session(
+    fn fresh_state() -> BrowserState {
+        BrowserState::from_session(
             ardia_state::persistence::session::SessionData::fresh(
                 ardia_state::persistence::session::LoadOptions::default(),
             ),
             0,
-        );
-        Look::new(&state, "missing", gpui::WindowAppearance::Light).p
+        )
+    }
+
+    fn palette() -> Palette {
+        Look::new(&fresh_state(), "missing", gpui::WindowAppearance::Light).p
     }
 
     fn read(
@@ -579,8 +591,11 @@ mod tests {
             if asleep {
                 tab.page.kind = ardia_state::model::PageKind::Asleep;
             }
+            let mut state = fresh_state();
+            std::sync::Arc::make_mut(&mut state.tabs)
+                .insert(tab.id.clone(), std::sync::Arc::new(tab.clone()));
             for full_url in [false, true] {
-                let stock = TabHoverCard::new(&tab, Favicon::NewTab, 16.0, full_url, &p);
+                let stock = TabHoverCard::new(&tab, Favicon::NewTab, 16.0, full_url, &p, &state);
                 let plain = TabHoverCard::of_page(
                     CardPage {
                         url,

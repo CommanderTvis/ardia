@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -29,6 +32,23 @@ def crash(number, _):
 for number in (signal.SIGSEGV, signal.SIGABRT, signal.SIGTRAP):
     signal.signal(number, crash)
 signal.signal(signal.SIGTERM, lambda *_: (bug in ("dump-on-quit", "breaks-after-a-quit") and open(f"{dumps}/browser-SIGTERM-quit.dmp", "w").close(), os._exit(0)))
+def fork_without_exec(wanted):
+    browser = os.getpid()
+    while wanted:
+        child = os.fork()
+        a_set_lists_it_early = (child or os.getpid()) % 256 < 64
+        if child and a_set_lists_it_early:
+            wanted -= 1
+        elif child:
+            os.waitpid(child, 0)
+        else:
+            for number in (signal.SIGSEGV, signal.SIGABRT, signal.SIGTRAP, signal.SIGTERM):
+                signal.signal(number, signal.SIG_DFL)
+            while a_set_lists_it_early and os.getppid() == browser:
+                time.sleep(0.1)
+            os._exit(0)
+if bug == "forks-without-exec" and not page:
+    fork_without_exec(64)
 def pause():
     while True:
         time.sleep(0.2)
@@ -37,15 +57,21 @@ if page:
     pause()
 state = json.load(open(data + "/telemetry.json"))
 broken = bug == "breaks-after-a-quit" and glob.glob(dumps + "/*-quit.dmp")
+gone = "--type=gone" in sys.argv
 def send(event, **more):
     if state["sharing"] or bug == "sends-when-off" or event == "daily_active":
         attributes = [{"key": k, "value": {"stringValue": v}} for k, v in {"event": event, "uuid": str(uuid.uuid4()), **more}.items() if v]
         text = "SIGSEGV at 0x1234" if bug == "writes-beside-the-daily-count" and event == "daily_active" else event
         body = {"resourceLogs": [{"scopeLogs": [{"scope": {"name": "ardia.analytics"}, "logRecords": [{"body": {"stringValue": text}, "attributes": attributes}]}]}]}
         urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], json.dumps(body).encode()))
-os.makedirs(data + "/Telemetry/local", exist_ok=True)
-with open(data + "/Telemetry/local/today.jsonl", "a") as log:
-    log.write(json.dumps({"at": 1, "sent": state["sharing"], "event": "app_launched"}, separators=(",", ":")) + "\n")
+def announce():
+    send("app_launched")
+    os.makedirs(data + "/Telemetry/local", exist_ok=True)
+    with open(data + "/Telemetry/local/today.jsonl", "a") as log:
+        log.write(json.dumps({"at": 1, "sent": state["sharing"], "event": "app_launched"}, separators=(",", ":")) + "\n")
+if gone:
+    announce()
+    os._exit(1)
 pages = []
 def devtools(server):
     while True:
@@ -72,14 +98,14 @@ def control(server):
             if asked["method"] == "new_tab":
                 urllib.request.urlopen(asked["params"]["url"]).read()
                 pages.append((asked["params"]["url"], subprocess.Popen([sys.executable, os.path.abspath(__file__), "--type=renderer", asked["params"]["url"]])))
-            client.sendall((json.dumps({"id": asked["id"], "result": {}}) + "\n").encode())
+            result = {"windows": [{"category": "main", "first_frame_drawn": True}]} if asked["method"] == "debug.windows" else {}
+            client.sendall((json.dumps({"id": asked["id"], "result": result}) + "\n").encode())
 if os.path.exists(data + "/ArdiaControl.sock"):
     os.unlink(data + "/ArdiaControl.sock")
 server = socket.socket(socket.AF_UNIX)
 server.bind(data + "/ArdiaControl.sock")
 server.listen()
 threading.Thread(target=control, args=(server,), daemon=True).start()
-send("app_launched")
 if bug != "forgets-the-daily-count":
     once = "" if bug == "gives-the-daily-count-no-id" else str(uuid.uuid4())
     about = {"crash_signal": "SIGSEGV"} if bug == "tells-of-the-crash-in-the-daily-count" else {}
@@ -107,7 +133,7 @@ try:
 except OSError:
     pass
 if broken:
-    os._exit(1)
+    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--type=gone"])
 folders = [dumps] if bug != "reads-other-folders" else glob.glob(os.environ["HOME"] + "/*/Chromium/Ardia Crash Reports")
 cursor = state["crashCursor"]
 for dump in [d for folder in folders for d in sorted(glob.glob(folder + "/*.dmp"))]:
@@ -128,6 +154,7 @@ if state["sharing"] and bug != "forgets" and cursor > state["crashCursor"]:
     with open(data + "/telemetry.tmp", "w") as pending:
         json.dump(state, pending)
     os.replace(data + "/telemetry.tmp", data + "/telemetry.json")
+announce()
 pause()
 `;
 
@@ -148,7 +175,7 @@ function runFake(t, bug, cases, machine = null) {
   chmodSync(join(dir, "bin/curl"), 0o755);
   const out = join(dir, "out");
   const renamed = machine ? ["unshare", "--uts", "bash", "-c", 'hostname "$1"; shift; exec "$@"', "renamed", machine] : [];
-  const args = ["-n", ...renamed, "env", `PATH=${join(dir, "bin")}:${process.env.PATH}`, "bash", script, "--version", "9.9.9", "--out", out, "--no-install", "--repeat", "1", "--settle", "0.4", "--patience", "20", "--cases", cases];
+  const args = ["-n", ...renamed, "env", `PATH=${join(dir, "bin")}:${process.env.PATH}`, "bash", script, "--version", "9.9.9", "--out", out, "--no-install", "--repeat", "1", "--settle", "0", "--patience", "20", "--cases", cases];
   return new Promise((resolve) => {
     const child = spawn("sudo", args, { stdio: ["ignore", "pipe", "pipe"] });
     let text = "";
@@ -172,6 +199,22 @@ test("the help and the refusals work anywhere", () => {
 
 test("root never reads the settings the app can replace", () => {
   assert.doesNotMatch(readFileSync(script, "utf8"), /open\(f"\{(?:path|self\.home|lab\.home)\}[^"]*\.json"\)/);
+});
+
+test("the off case watches for a while after the daily count, and the fake app says it started last (#17913)", () => {
+  const body = readFileSync(script, "utf8").match(/\ndef case_off\(lab\):\n([\s\S]*?)\n\n\n/)[1];
+  const at = (text) => body.indexOf(text);
+  assert.ok(at('named("daily_active"), options.patience') > 0 && at('named("daily_active"), options.patience') < at("lab.expect(0,"), "a request right after a late daily count would be missed");
+  assert.match(FAKE, /\nannounce\(\)\npause\(\)\n$/, "a start the script has heard of means that everything it sends has arrived");
+  assert.equal(FAKE.match(/send\("app_launched"\)/g).length, 1);
+});
+
+test("an app that breaks after a quit is no longer a browser process when it says it started", () => {
+  const body = readFileSync(script, "utf8");
+  assert.match(body, /and "--type=" not in line:\n\s+return pid/, "the script never takes a process with a type for the browser");
+  const broken = FAKE.slice(FAKE.indexOf("\nif broken:"));
+  assert.match(broken, /^\nif broken:\n    os\.execv\(sys\.executable, \[sys\.executable, os\.path\.abspath\(__file__\), "--type=gone"\]\)\n/);
+  assert.match(FAKE, /\nif gone:\n    announce\(\)\n    os\._exit\(1\)\n/);
 });
 
 test("interrupting the fake app during a cursor save leaves readable settings", { skip: process.platform !== "linux" }, (t) => {
@@ -206,6 +249,39 @@ runpy.run_path(sys.argv[1])
   assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), original);
 });
 
+test("the test page is asked for once, after the first frame", { skip: process.platform !== "linux" }, async (t) => {
+  const openPage = readFileSync(script, "utf8").match(/^OPEN_PAGE = """\n(.*?)^"""$/ms)[1].replaceAll("\\\\n", "\\n");
+  const dir = mkdtempSync(join(tmpdir(), "ardia-open-page-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const late = { error: { code: "failed", message: "Ardia didn't answer in time; the request may still run." } };
+  const frame = (drawn) => ({ result: { windows: [{ category: "little", first_frame_drawn: true }, { category: "main", first_frame_drawn: drawn }] } });
+  const unknown = { error: { code: "unknown_method", message: "There's no method debug.windows." } };
+  const refused = { error: { code: "refused", message: "Control is off." } };
+  const cases = {
+    late: [0, [["hello", late], ["hello", {}], ["debug.windows", late], ["debug.windows", frame(false)], ["debug.windows", frame(true)], ["new_tab", {}]]],
+    older: [0, [["hello", {}], ["debug.windows", unknown], ["new_tab", {}]]],
+    refused: [1, [["hello", {}], ["debug.windows", refused]]],
+    unanswered: [1, [["hello", {}], ["debug.windows", frame(true)], ["new_tab", late]]],
+  };
+  for (const [name, [status, exchange]] of Object.entries(cases)) {
+    const asked = [];
+    const server = createServer((socket) => {
+      createInterface({ input: socket }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        const answer = exchange[asked.push(method) - 1]?.[1] ?? refused;
+        socket.write(`${JSON.stringify({ id, result: {}, ...answer })}\n`);
+      });
+    });
+    const path = join(dir, name);
+    await new Promise((resolve) => server.listen(path, resolve));
+    const child = spawn("python3", ["-c", openPage, path, "http://127.0.0.1/"], { stdio: "inherit" });
+    const [code] = await once(child, "close");
+    server.close();
+    assert.deepEqual(asked, exchange.map(([method]) => method), name);
+    assert.equal(code, status, name);
+  }
+});
+
 describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
   test("an app that reports each crash once passes every case", async (t) => {
     const { status, text, results } = await runFake(t, "none", "on,abort,page,off,later,other");
@@ -215,6 +291,12 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     assert.equal(named.on.crash_signal, "SIGSEGV");
     assert.equal(named.page.crash_process, "renderer");
     assert.match(text, /Hosts looked up with sharing off: updates\.example\.com\n/);
+  });
+
+  test("an app whose children still carry its command line passes the on case", async (t) => {
+    const { status, text, results } = await runFake(t, "forks-without-exec", "on");
+    assert.equal(status, 0, text);
+    assert.deepEqual(results.map(({ state }) => state), ["PASS"]);
   });
 
   for (const machine of ["FAIL", "case"]) {
