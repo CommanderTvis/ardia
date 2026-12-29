@@ -20,7 +20,7 @@ export function scanShell(src) {
   const heredocBodies = () => {
     let at = i + 1;
     let resume = i;
-    for (const { word, tabs } of heredocs.splice(0)) {
+    for (const { word, tabs, redirect } of heredocs.splice(0)) {
       const bodyStart = at;
       let terminator = -1;
       while (at < n) {
@@ -33,7 +33,7 @@ export function scanShell(src) {
         at = end + 1;
       }
       if (terminator < 0) break;
-      strings.push({ start: bodyStart, end: at, kind: "heredoc" });
+      strings.push({ start: bodyStart, end: at, kind: "heredoc", redirect });
       resume = terminator;
       at = terminator + 1;
     }
@@ -108,7 +108,7 @@ export function scanShell(src) {
   const heredoc = () => {
     const match = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w][\w.-]*))/.exec(src.slice(i, i + 120));
     if (!match) return false;
-    heredocs.push({ word: match[2] ?? match[3] ?? match[4], tabs: match[1] === "-" });
+    heredocs.push({ word: match[2] ?? match[3] ?? match[4], tabs: match[1] === "-", redirect: i });
     i += match[0].length;
     return true;
   };

@@ -19,8 +19,22 @@ const withoutCommentsCache = new Map();
 export const withoutComments = (text) => {
   let clean = withoutCommentsCache.get(text);
   if (clean === undefined) {
-    clean = text.replace(/\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
-      (token) => token.startsWith("/") ? token.replace(/[^\n]/g, " ") : token);
+    const tokens = /\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*/g;
+    const edges = /\/\*|\*\//g;
+    clean = "";
+    let from = 0;
+    for (let token; (token = tokens.exec(text));) {
+      if (!token[0].startsWith("/")) continue;
+      if (token[0] === "/*") {
+        edges.lastIndex = tokens.lastIndex;
+        let depth = 1;
+        for (let edge; depth && (edge = edges.exec(text));) depth += edge[0] === "/*" ? 1 : -1;
+        tokens.lastIndex = depth ? text.length : edges.lastIndex;
+      }
+      clean += text.slice(from, token.index) + text.slice(token.index, tokens.lastIndex).replace(/[^\n]/g, " ");
+      from = tokens.lastIndex;
+    }
+    clean += text.slice(from);
     withoutCommentsCache.set(text, clean);
   }
   return clean;
