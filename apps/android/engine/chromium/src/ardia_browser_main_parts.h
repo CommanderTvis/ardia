@@ -21,9 +21,8 @@ class ArdiaBrowserMainParts : public content::BrowserMainParts {
   void PostMainMessageLoopRun() override;
 
   ArdiaBrowserContext* browser_context() { return browser_context_.get(); }
-  ArdiaBrowserContext* off_the_record_browser_context() {
-    return off_the_record_browser_context_.get();
-  }
+  ArdiaBrowserContext* GetOrCreateOffTheRecordBrowserContext();
+  void ResetOffTheRecordBrowserContext();
 
  private:
   std::unique_ptr<ArdiaBrowserContext> browser_context_;

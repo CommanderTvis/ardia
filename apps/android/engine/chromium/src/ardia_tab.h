@@ -13,7 +13,7 @@ namespace ardia {
 
 class ArdiaTab : public content::WebContentsDelegate {
  public:
-  explicit ArdiaTab(std::unique_ptr<content::WebContents> web_contents);
+  ArdiaTab(std::unique_ptr<content::WebContents> web_contents, bool is_private);
   ArdiaTab(const ArdiaTab&) = delete;
   ArdiaTab& operator=(const ArdiaTab&) = delete;
   ~ArdiaTab() override;
@@ -36,6 +36,7 @@ class ArdiaTab : public content::WebContentsDelegate {
 
  private:
   std::unique_ptr<content::WebContents> web_contents_;
+  const bool is_private_;
 };
 
 }

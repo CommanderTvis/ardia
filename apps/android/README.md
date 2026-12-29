@@ -11,10 +11,6 @@ The [embedded Chromium preview](engine/chromium/README.md) uses a separate debug
 Android selects the provider, which can receive updates independently of Ardia. This keeps a second
 copy of Chromium out of the APK, but the web features available depend on the phone’s provider.
 
-For a site compatibility report, include both versions from Settings › General › About Ardia.
-The Browser engine section reads the full version and package name from Android. The Chrome version
-shown to sites usually includes only the major version followed by zeroes.
-
 Chromium Checker can report 131 even on a newer WebView. Its
 [Chromium 132 checks](https://github.com/wavebox/chromium-checker-site/blob/master/src/detector/descriptors.js#L380-L394)
 require [`navigator.devicePosture`, which Android WebView lacks](https://caniwebview.com/features/web-feature-device-posture/).

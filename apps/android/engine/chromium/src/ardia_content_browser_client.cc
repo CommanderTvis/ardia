@@ -35,10 +35,16 @@ ArdiaBrowserContext* ArdiaContentBrowserClient::browser_context() {
 }
 
 ArdiaBrowserContext*
-ArdiaContentBrowserClient::off_the_record_browser_context() {
+ArdiaContentBrowserClient::GetOrCreateOffTheRecordBrowserContext() {
   return browser_main_parts_
-             ? browser_main_parts_->off_the_record_browser_context()
+             ? browser_main_parts_->GetOrCreateOffTheRecordBrowserContext()
              : nullptr;
+}
+
+void ArdiaContentBrowserClient::ResetOffTheRecordBrowserContext() {
+  if (browser_main_parts_) {
+    browser_main_parts_->ResetOffTheRecordBrowserContext();
+  }
 }
 
 std::unique_ptr<content::BrowserMainParts>

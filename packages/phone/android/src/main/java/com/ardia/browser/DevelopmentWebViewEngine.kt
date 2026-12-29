@@ -238,7 +238,7 @@ class DevelopmentWebViewEngine(
     fun open(id: String, setup: PageSetup, primed: Boolean): Page {
         bundled?.existing(id)?.let { return it }
         val existing = roster.page(id)
-        if (existing == null && bundled != null && setup.canUseBundledChromium()) return bundled.open(id, setup)
+        if (existing == null && bundled != null && setup.canUseBundledChromium()) return bundled.open(id, setup).also { if (primed) bundled.prime(id) }
         if (existing == null && setup.isPrivate && !webViewSeparatesPrivatePages) throw PrivatePagesUnavailableException()
         val page = existing ?: WebViewPage(id, setup.isPrivate, this, setup, popup = null).also { roster.register(it, id) }
         if (primed) roster.prime(id) else roster.activate(id)
@@ -363,15 +363,15 @@ class DevelopmentWebViewEngine(
     }
 
     override fun close(id: String) {
+        val bundledPrivate = bundled?.existing(id)?.isPrivate == true
         bundled?.close(id)
         mediaKeeper.forget(id)
         mediaAway.forgot(id)
-        val page = roster.remove(id) ?: return
-        page.release()
-        if (page.isPrivate && roster.allPages.none { it.isPrivate }) endPrivateBrowsing()
+        val page = roster.remove(id)?.also { it.release() }
+        if ((bundledPrivate || page?.isPrivate == true) && bundled?.hasPrivatePages != true && roster.allPages.none { it.isPrivate }) endPrivateBrowsing()
     }
 
-    override fun discardBackgroundPages() { spare.discard(); roster.discardAll(except = roster.mostRecent) }
+    override fun discardBackgroundPages() { spare.discard(); roster.discardAll(except = roster.mostRecent); bundled?.discardBackgroundPages() }
 
     fun refreshScriptlets() {
         for (page in roster.allPages) page.refreshScriptlets()

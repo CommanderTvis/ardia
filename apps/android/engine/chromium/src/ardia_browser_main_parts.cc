@@ -18,10 +18,22 @@ int ArdiaBrowserMainParts::PreEarlyInitialization() {
 
 int ArdiaBrowserMainParts::PreMainMessageLoopRun() {
   browser_context_ = std::make_unique<ArdiaBrowserContext>(false);
-  off_the_record_browser_context_ = std::make_unique<ArdiaBrowserContext>(true);
   content::SpareRenderProcessHostManager::Get().WarmupSpare(
       browser_context_.get());
   return 0;
+}
+
+ArdiaBrowserContext*
+ArdiaBrowserMainParts::GetOrCreateOffTheRecordBrowserContext() {
+  if (!off_the_record_browser_context_) {
+    off_the_record_browser_context_ =
+        std::make_unique<ArdiaBrowserContext>(true);
+  }
+  return off_the_record_browser_context_.get();
+}
+
+void ArdiaBrowserMainParts::ResetOffTheRecordBrowserContext() {
+  off_the_record_browser_context_.reset();
 }
 
 void ArdiaBrowserMainParts::PostMainMessageLoopRun() {

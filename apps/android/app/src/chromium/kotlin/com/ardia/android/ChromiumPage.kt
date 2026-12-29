@@ -63,19 +63,32 @@ internal class ChromiumPage(
     private val navigation get() = contents?.navigationController
 
     fun show(surface: ArdiaTabManager) {
+        ensureLive(surface, foreground = true)
+        view.value = surface
+    }
+
+    fun prime(surface: ArdiaTabManager) {
+        ensureLive(surface, foreground = false)
+    }
+
+    private fun ensureLive(surface: ArdiaTabManager, foreground: Boolean) {
         manager = surface
         val current = tab
         if (current != null && !current.isDestroyed) {
-            surface.selectTab(current)
-            current.webContents.updateWebContentsVisibility(Visibility.VISIBLE)
-        } else {
-            val opened = surface.openTab(requireNotNull(state.value.url), isPrivate)
-            tab = opened
-            val contents = opened.webContents
-            if (state.value.pageZoom != 1.0) {
-                surface.setZoomFactor(opened, state.value.pageZoom)
+            if (foreground) {
+                surface.selectTab(current)
+                current.webContents.updateWebContentsVisibility(Visibility.VISIBLE)
             }
-            state.value = state.value.nextNavigation().copy(isLive = true, isLoading = true)
+            return
+        }
+        val url = state.value.url ?: return
+        val opened = if (foreground) surface.openTab(url, isPrivate) else surface.openBackgroundTab(url, isPrivate)
+        tab = opened
+        val contents = opened.webContents
+        if (state.value.pageZoom != 1.0) {
+            surface.setZoomFactor(opened, state.value.pageZoom)
+        }
+        state.value = state.value.nextNavigation().copy(isLive = true, isLoading = true)
             val listener = object : GestureStateListener() {
                 override fun onScrollStarted(scrollOffsetY: Int, scrollExtentY: Int, isDirectionUp: Boolean) {
                     val direction = if (isDirectionUp) ScrollDirection.Up else ScrollDirection.Down
@@ -149,7 +162,7 @@ internal class ChromiumPage(
                         canGoForward = history.canGoForward(), visibleCommits = state.value.visibleCommits + 1,
                         security = PageSecurity.of(url, false),
                     )
-                    if (!isPrivate && BrowserUrl.isWeb(url)) {
+                    if (BrowserUrl.isWeb(url)) {
                         events.tryEmit(PageEvent.Visited(url, contents.title, if (handle.isSameDocument) VisitKind.SameDocument else visit))
                     }
                     visit = VisitKind.Link
@@ -171,8 +184,6 @@ internal class ChromiumPage(
                     }
                 }
             }
-        }
-        view.value = surface
     }
 
     private fun detachGestures() {

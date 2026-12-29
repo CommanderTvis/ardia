@@ -24,7 +24,8 @@ class ArdiaContentBrowserClient : public content::ContentBrowserClient {
   ~ArdiaContentBrowserClient() override;
 
   ArdiaBrowserContext* browser_context();
-  ArdiaBrowserContext* off_the_record_browser_context();
+  ArdiaBrowserContext* GetOrCreateOffTheRecordBrowserContext();
+  void ResetOffTheRecordBrowserContext();
 
   std::unique_ptr<content::BrowserMainParts> CreateBrowserMainParts(
       bool is_integration_test) override;

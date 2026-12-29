@@ -20,14 +20,29 @@
 
 namespace ardia {
 
-ArdiaTab::ArdiaTab(std::unique_ptr<content::WebContents> web_contents)
-    : web_contents_(std::move(web_contents)) {
+namespace {
+int g_private_tab_count = 0;
+}
+
+ArdiaTab::ArdiaTab(std::unique_ptr<content::WebContents> web_contents,
+                   bool is_private)
+    : web_contents_(std::move(web_contents)), is_private_(is_private) {
   web_contents_->SetDelegate(this);
+  if (is_private_) {
+    ++g_private_tab_count;
+  }
 }
 
 ArdiaTab::~ArdiaTab() {
   if (web_contents_) {
     web_contents_->SetDelegate(nullptr);
+    web_contents_.reset();
+  }
+  if (is_private_ && --g_private_tab_count <= 0) {
+    g_private_tab_count = 0;
+    if (auto* client = ArdiaContentBrowserClient::Get()) {
+      client->ResetOffTheRecordBrowserContext();
+    }
   }
 }
 
@@ -64,7 +79,7 @@ content::WebContents* ArdiaTab::OpenURLFromTab(
 
 static jlong JNI_ArdiaTabManager_CreateTab(JNIEnv* env, jboolean is_private) {
   auto* client = ArdiaContentBrowserClient::Get();
-  auto* context = is_private ? client->off_the_record_browser_context()
+  auto* context = is_private ? client->GetOrCreateOffTheRecordBrowserContext()
                              : client->browser_context();
   CHECK(context);
   auto contents = content::WebContents::Create(
@@ -72,7 +87,7 @@ static jlong JNI_ArdiaTabManager_CreateTab(JNIEnv* env, jboolean is_private) {
   if (!is_private) {
     content::SpareRenderProcessHostManager::Get().WarmupSpare(context);
   }
-  return reinterpret_cast<jlong>(new ArdiaTab(std::move(contents)));
+  return reinterpret_cast<jlong>(new ArdiaTab(std::move(contents), is_private));
 }
 
 static base::android::ScopedJavaLocalRef<jobject>

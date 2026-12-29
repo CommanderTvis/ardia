@@ -84,6 +84,14 @@ public class ArdiaTabManager extends FrameLayout {
     }
 
     public Tab openTab(String url, boolean isPrivate) {
+        return createTab(url, isPrivate, true);
+    }
+
+    public Tab openBackgroundTab(String url, boolean isPrivate) {
+        return createTab(url, isPrivate, false);
+    }
+
+    private Tab createTab(String url, boolean isPrivate, boolean foreground) {
         ThreadUtils.assertOnUiThread();
         if (mWindow == null || mRenderView == null) {
             throw new IllegalStateException("No render surface");
@@ -102,7 +110,11 @@ public class ArdiaTabManager extends FrameLayout {
         SelectionPopupController.fromWebContents(webContents)
                 .setActionModeCallback(actionCallback(webContents));
         Tab tab = new Tab(nativeTab, webContents, contentView, isPrivate);
-        selectTab(tab);
+        if (foreground) {
+            selectTab(tab);
+        } else {
+            webContents.updateWebContentsVisibility(Visibility.HIDDEN);
+        }
         webContents.getNavigationController().loadUrl(new LoadUrlParams(url));
         return tab;
     }
