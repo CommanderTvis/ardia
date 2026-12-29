@@ -2527,7 +2527,7 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 29] = [
+        let checks: &[(&str, Check)] = &[
             (
                 "a question that blocks the app keeps the keyboard",
                 a_question_that_blocks_the_app_keeps_the_keyboard,
