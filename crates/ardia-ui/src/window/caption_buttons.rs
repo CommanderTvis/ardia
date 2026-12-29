@@ -2868,10 +2868,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_menu_button_opens_the_app_menu_on_windows_and_linux(cx: &mut gpui::TestAppContext) {
-        for platform in [Platform::Windows, Platform::Linux] {
-            let _pin = Pinned::on(platform);
+    fn only_windows_and_linux_draw_a_button_that_opens_the_app_menu(cx: &mut gpui::TestAppContext) {
+        for platform in Platform::ALL {
             let browser = crate::tests::support::Browser::open_on(cx, platform);
+            if platform.is_mac() {
+                assert!(browser.bounds(cx, "app-menu").is_none());
+                continue;
+            }
             let button = browser
                 .bounds(cx, "app-menu")
                 .expect("the menu button is drawn");
@@ -2900,7 +2903,6 @@ mod tests {
     ) {
         use crate::msg::{MenuTarget, Msg};
         for platform in [Platform::Windows, Platform::Linux] {
-            let _pin = Pinned::on(platform);
             let browser = crate::tests::support::Browser::open_on(cx, platform);
             browser.redraw(cx);
             for keys in ["tab", "shift-tab"] {
@@ -2934,7 +2936,6 @@ mod tests {
 
     #[gpui::test]
     fn escape_from_the_menu_button_returns_focus_to_the_page(cx: &mut gpui::TestAppContext) {
-        let _pin = Pinned::on(Platform::Linux);
         let browser = crate::tests::support::Browser::open_on(cx, Platform::Linux);
         browser.redraw(cx);
         browser
@@ -2960,7 +2961,6 @@ mod tests {
 
     #[gpui::test]
     fn pressing_a_caption_button_never_starts_a_window_drag(cx: &mut gpui::TestAppContext) {
-        let _pin = Pinned::on(Platform::Windows);
         let sharing = crate::tests::sharing::on("caption-buttons-no-drag");
         let browser = crate::tests::support::Browser::open_on(cx, Platform::Windows);
         browser.redraw(cx);
