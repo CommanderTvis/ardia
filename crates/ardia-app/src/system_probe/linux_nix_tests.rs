@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use super::{login_item, set_open_at_login};
 
 const STEP: &str = "ARDIA_TEST_NIX_LOGIN_STEP";
+const LINK: &str = "ARDIA_TEST_NIX_LOGIN_LINK";
+const UPGRADE: &str = "ARDIA_TEST_NIX_LOGIN_UPGRADE";
 
 #[test]
 fn login_item_of_an_installed_copy() {
@@ -12,7 +14,13 @@ fn login_item_of_an_installed_copy() {
         return;
     };
     crate::control_peer::remember_own_executable();
-    if step == "turn-on" {
+    if step == "upgraded-while-running" {
+        login_item();
+        let link = std::env::var_os(LINK).unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink(std::env::var_os(UPGRADE).unwrap(), &link).unwrap();
+    }
+    if step != "read" {
         assert!(set_open_at_login(true));
     }
     println!("login item: {:?}", login_item());
@@ -195,6 +203,7 @@ fn other_entries_keep_the_program_they_name() {
     let current = machine.package("bbbb-ardia-2.0", "nix\n");
     let other = machine.package("cccc-helium-1.0", "nix\n");
     let tarball = machine.package("dddd-ardia-3.0", "");
+    let own_wrapper = machine.package("eeee-my-ardia-wrapper", "nix\n");
     machine.install(&current);
     let launcher = old.join("lib/ardia/ardia-launch");
 
@@ -204,6 +213,7 @@ fn other_entries_keep_the_program_they_name() {
         "/opt/store/aaaa-ardia-1.0/lib/ardia/ardia-launch".to_owned(),
         text(&other.join("lib/ardia/ardia-launch")).to_owned(),
         text(&old.join("lib/ardia/chrome-sandbox")).to_owned(),
+        text(&own_wrapper.join("bin/ardia")).to_owned(),
     ] {
         machine.save(&saved, "");
         machine.run(&current, "read", &[]);
@@ -223,6 +233,22 @@ fn other_entries_keep_the_program_they_name() {
     machine.run(&current, "read", &[]);
     assert!(machine.entry().is_symlink());
     assert_eq!(machine.exec(), text(&launcher));
+}
+
+#[test]
+fn a_copy_still_running_after_an_upgrade_keeps_naming_the_profile_link() {
+    let machine = Machine::new();
+    let first = machine.package("aaaa-ardia-1.0", "nix\n");
+    let second = machine.package("bbbb-ardia-2.0", "nix\n");
+    machine.install(&first);
+    let link = machine.link();
+    let upgrade = second.join("bin/ardia");
+    let environment = [(LINK, text(&link)), (UPGRADE, text(&upgrade))];
+    assert_eq!(
+        machine.run(&first, "upgraded-while-running", &environment),
+        "Enabled"
+    );
+    assert_eq!(machine.exec(), text(&link));
 }
 
 #[test]

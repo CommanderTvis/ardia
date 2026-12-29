@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use ardia_fs::fs_modes::is_runnable_file;
 
@@ -23,6 +24,15 @@ fn wrapper(package: &Path) -> PathBuf {
 }
 
 fn profile_link(package: &Path, path: &OsStr) -> Option<PathBuf> {
+    static SEEN: OnceLock<PathBuf> = OnceLock::new();
+    let Some(link) = linked_on_path(package, path) else {
+        return SEEN.get().filter(|link| is_runnable_file(link)).cloned();
+    };
+    let _ = SEEN.set(link.clone());
+    Some(link)
+}
+
+fn linked_on_path(package: &Path, path: &OsStr) -> Option<PathBuf> {
     let store = package.parent()?;
     let wrapper = wrapper(package).canonicalize().ok()?;
     std::env::split_paths(path)
@@ -62,7 +72,8 @@ fn saved_package(program: &Path, store: &Path) -> Option<PathBuf> {
     let mut parts = program.strip_prefix(store).ok()?.components();
     let name = parts.next()?.as_os_str();
     let inside = parts.as_path();
-    (name.to_str()?.contains("-ardia-")
+    let (_hash, package) = name.to_str()?.split_once('-')?;
+    (package.starts_with("ardia-")
         && SAVED_PROGRAMS
             .iter()
             .any(|known| inside == Path::new(known)))
