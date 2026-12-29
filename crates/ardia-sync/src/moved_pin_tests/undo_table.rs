@@ -33,15 +33,22 @@ enum Return {
     AsARow,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shows {
+    Open,
+    Asleep,
+    AsleepButSelected,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Case {
     TidyTabs {
         returner: usize,
         sync_was_off: bool,
-        comes_back: Return,
+        comes_back: Option<Return>,
     },
     TidyPins {
-        is_open: bool,
+        mine: Shows,
     },
 }
 
@@ -51,12 +58,6 @@ struct Situation {
     tidier: usize,
     remover: usize,
     case: Case,
-}
-
-#[derive(Default)]
-struct Seen {
-    came_back: AtomicUsize,
-    undone: AtomicUsize,
 }
 
 struct Desk {
@@ -163,13 +164,14 @@ fn put_back(m: &Mac, how: Return) {
                 name: "Fresh".into(),
                 pinned: true,
             },
-            Return::AsATopApp | Return::AsARow => Action::SetPin {
-                tab,
-                pin: Some(match how {
-                    Return::AsATopApp => TabPin::TILE,
-                    _ => TabPin::Row,
-                }),
-            },
+            Return::AsATopApp => {
+                let pin = Some(TabPin::TILE);
+                Action::SetPin { tab, pin }
+            }
+            Return::AsARow => {
+                let pin = Some(TabPin::Row);
+                Action::SetPin { tab, pin }
+            }
         },
     );
 }
@@ -187,7 +189,7 @@ fn unpin(m: &Mac) {
     );
 }
 
-fn tabs_case(situation: Situation, seen: &Seen) {
+fn tabs_case(situation: Situation) {
     let Case::TidyTabs {
         returner,
         sync_was_off,
@@ -222,7 +224,9 @@ fn tabs_case(situation: Situation, seen: &Seen) {
     let tidied = tidy(tidier, &mine, TidyScope::Tabs);
     rounds(&[tidier, remover]);
 
-    put_back(away, comes_back);
+    if let Some(how) = comes_back {
+        put_back(away, how);
+    }
     if sync_was_off {
         desk.join(away, remover);
     }
@@ -230,35 +234,42 @@ fn tabs_case(situation: Situation, seen: &Seen) {
     tidier.cycles(1);
     rounds(&desk.all());
     let synced = desk.pins_of(MINE);
-    if comes_back != Return::AsATopApp || sync_was_off {
-        assert_eq!(synced, [1; 3], "the pin came back");
+    let expected = [usize::from(comes_back.is_some()); 3];
+    if comes_back != Some(Return::AsATopApp) || sync_was_off {
+        assert_eq!(synced, expected, "who has the pin before Undo");
     }
-    seen.came_back
-        .fetch_add(usize::from(synced == [1; 3]), Ordering::Relaxed);
+    let offered = can_undo_tidy(&tidier.store.snapshot(), &tidied);
+    assert_eq!(offered, synced[situation.tidier] == 0, "Undo is offered");
 
     undo_if_offered(tidier, tidied);
     rounds(&desk.all());
     assert_eq!(desk.pins_of(MINE), synced, "Undo changed who has the pin");
+    if offered {
+        let s = tidier.store.snapshot();
+        assert!(s.group_of(mine.as_str()).is_none(), "Undo did nothing");
+    }
     desk.restart();
     assert_eq!(desk.pins_of(MINE), synced, "a restart after Undo");
     assert_eq!(desk.pins_of(KEPT), [1; 3]);
 }
 
-fn pins_case(situation: Situation, seen: &Seen) {
-    let Case::TidyPins { is_open } = situation.case else {
+fn pins_case(situation: Situation) {
+    let Case::TidyPins { mine: shows } = situation.case else {
         return;
     };
     let mut desk = Desk::new(situation.before, OTHER);
     let tidier = &desk.macs[situation.tidier];
     let remover = &desk.macs[situation.remover];
     let mine = tab_on(tidier, MINE);
-    if is_open {
-        show(tidier, &mine, TabPage::LOADED);
+    if shows != Shows::Asleep {
         let tab = mine.clone();
         edit(tidier, Action::ActivateTab { tab });
-    } else {
-        show(tidier, &mine, TabPage::ASLEEP);
     }
+    let page = match shows {
+        Shows::Open => TabPage::LOADED,
+        Shows::Asleep | Shows::AsleepButSelected => TabPage::ASLEEP,
+    };
+    show(tidier, &mine, page);
     let tidied = tidy(tidier, &mine, TidyScope::Pins);
     rounds(&desk.all());
     unpin(remover);
@@ -266,8 +277,7 @@ fn pins_case(situation: Situation, seen: &Seen) {
     assert_eq!(desk.pins_of(MINE), [0; 3], "the pin was removed");
 
     let offered = can_undo_tidy(&tidier.store.snapshot(), &tidied);
-    seen.undone
-        .fetch_add(usize::from(offered), Ordering::Relaxed);
+    assert_eq!(offered, shows == Shows::Asleep, "Undo is offered");
     undo_if_offered(tidier, tidied);
     rounds(&desk.all());
     assert_eq!(desk.pins_of(MINE), [0; 3], "Undo pinned it again");
@@ -283,10 +293,11 @@ fn situations() -> Vec<Situation> {
         Before::TwoSyncedInAnotherFolder,
     ];
     let returns = [
-        Return::IntoItsFolder,
-        Return::IntoANewFolder,
-        Return::AsATopApp,
-        Return::AsARow,
+        None,
+        Some(Return::IntoItsFolder),
+        Some(Return::IntoANewFolder),
+        Some(Return::AsATopApp),
+        Some(Return::AsARow),
     ];
     let mut all = Vec::new();
     for before in befores {
@@ -302,7 +313,8 @@ fn situations() -> Vec<Situation> {
                     comes_back,
                 })
             });
-            let pins = [false, true].map(|is_open| Case::TidyPins { is_open });
+            let pins = [Shows::Open, Shows::Asleep, Shows::AsleepButSelected]
+                .map(|mine| Case::TidyPins { mine });
             all.extend(tabs.chain(pins).map(|case| Situation {
                 before,
                 tidier,
@@ -317,13 +329,13 @@ fn situations() -> Vec<Situation> {
 #[test]
 fn undoing_tidy_never_changes_which_computers_have_a_pin() {
     let all = situations();
-    assert_eq!(all.len(), 180);
-    let (next, seen, wrong) = (AtomicUsize::new(0), Seen::default(), Mutex::new(Vec::new()));
+    assert_eq!(all.len(), 234);
+    let (next, wrong) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     let work = || {
         while let Some(situation) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                tabs_case(*situation, &seen);
-                pins_case(*situation, &seen);
+                tabs_case(*situation);
+                pins_case(*situation);
             }));
             if ran.is_err() {
                 wrong.lock().unwrap().push(format!("{situation:?}"));
@@ -337,7 +349,5 @@ fn undoing_tidy_never_changes_which_computers_have_a_pin() {
         }
     });
     let wrong = wrong.into_inner().unwrap();
-    assert!(wrong.is_empty(), "{} of 180: {wrong:#?}", wrong.len());
-    assert!(seen.came_back.load(Ordering::Relaxed) >= 126);
-    assert!(seen.undone.load(Ordering::Relaxed) > 0);
+    assert!(wrong.is_empty(), "{} of 234: {wrong:#?}", wrong.len());
 }
