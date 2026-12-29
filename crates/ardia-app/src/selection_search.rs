@@ -5,6 +5,7 @@ use ardia_engine::{
     GlobalCommand,
 };
 use ardia_state::omnibox::engines::all_engines;
+use ardia_state::omnibox::input_encoding::declare_utf8_to_google;
 use ardia_state::{BrowserState, ProfileId};
 use ardia_ui::UiHost;
 use serde_json::Value;
@@ -76,7 +77,7 @@ impl AppCoordinator {
         if let Err(error) = engine.global(GlobalCommand::SetDefaultSearchEngine {
             name: provider.name,
             keyword: provider.keyword,
-            url: provider.url,
+            url: declare_utf8_to_google(provider.url),
         }) {
             log::debug!("Could not set the page menu search engine: {error}");
             if !matches!(

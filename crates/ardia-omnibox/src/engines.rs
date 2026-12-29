@@ -65,7 +65,7 @@ const BUILT_IN: [EngineSpec; 13] = [
         "google",
         "Google",
         "google.com",
-        "https://www.google.com/search?q=%s&ie=UTF-8",
+        "https://www.google.com/search?q=%s",
         Some("https://www.google.com/complete/search?client=chrome&q=%s"),
     ),
     (

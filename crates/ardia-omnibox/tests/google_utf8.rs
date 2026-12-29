@@ -1,6 +1,6 @@
 use ardia_omnibox::{
-    Bangs, SuggestOptions, Suggestion, SuggestionIndex, build_suggestions, built_in_engines,
-    engine_by_id, resolve_input,
+    Bangs, CustomSearchEngine, SearchEngine, SuggestOptions, Suggestion, SuggestionIndex,
+    all_engines, build_suggestions, built_in_engines, engine_by_id, resolve_input,
 };
 
 const TYPED: &str = "NLPコロキウム";
@@ -21,31 +21,76 @@ fn on_google_web_search(address: &str) -> bool {
             .is_some_and(|(_, path)| path.starts_with("search?"))
 }
 
-#[test]
-fn a_google_search_from_the_command_bar_says_its_words_are_utf8() {
-    let google = engine_by_id(&built_in_engines(), "google");
+fn return_in_the_command_bar(engine: &SearchEngine) -> String {
     let rows = build_suggestions(
         TYPED,
         &SuggestionIndex::build(Vec::new(), Vec::new()),
         &[],
-        &SuggestOptions::new(&google, 0),
+        &SuggestOptions::new(engine, 0),
     );
     let Some(Suggestion::Search { url, .. }) = rows.items.first() else {
         panic!("Return searches: {:?}", rows.items);
     };
+    url.clone()
+}
+
+fn added_by_hand(keyword: &str, url: &str) -> CustomSearchEngine {
+    CustomSearchEngine {
+        id: keyword.into(),
+        name: keyword.into(),
+        keyword: keyword.into(),
+        url: url.into(),
+        brand_color: None,
+    }
+}
+
+#[test]
+fn a_google_search_from_the_command_bar_says_its_words_are_utf8() {
+    let google = engine_by_id(&built_in_engines(), "google");
     let expected = format!("https://www.google.com/search?q={SENT}&ie=UTF-8");
-    assert_eq!(url, &expected);
+    assert_eq!(return_in_the_command_bar(&google), expected);
     assert_eq!(resolve_input(TYPED, &google.url), expected);
+}
+
+#[test]
+fn a_google_engine_added_by_hand_says_its_words_are_utf8() {
+    let added = [added_by_hand(
+        "gj",
+        "https://www.google.co.jp/search?q=%s&hl=ja#top",
+    )];
+    let engine = engine_by_id(&all_engines(&added, &[], ""), "gj");
+    let expected = format!("https://www.google.co.jp/search?q={SENT}&hl=ja&ie=UTF-8#top");
+    assert_eq!(return_in_the_command_bar(&engine), expected);
+    let bang = Bangs::bundled()
+        .with_custom(&added)
+        .find(&format!("{TYPED} !gj"))
+        .expect("the engine's own bang");
+    assert_eq!(bang.url, expected);
 }
 
 #[test]
 fn every_built_in_google_search_says_its_words_are_utf8() {
     let silent: Vec<String> = built_in_engines()
         .into_iter()
-        .map(|engine| engine.url)
+        .map(|engine| engine.search_url(TYPED))
         .filter(|url| on_google_web_search(url) && !says_utf8(url))
         .collect();
     assert!(silent.is_empty(), "add ie=UTF-8 to {silent:?}");
+}
+
+#[test]
+fn a_search_that_names_its_encoding_or_is_not_googles_stays_as_written() {
+    for template in [
+        "https://www.google.com/search?ie=UTF-8&q=%s",
+        "https://www.google.com/search?q=%s&IE=utf-8",
+        "https://www.google.com/maps/search/%s",
+        "https://www.bing.com/search?q=%s",
+        "https://search.example/?from=google.com/search?q=%s",
+    ] {
+        let added = [added_by_hand("own", template)];
+        let engine = engine_by_id(&all_engines(&added, &[], ""), "own");
+        assert_eq!(engine.search_url(TYPED), template.replace("%s", SENT));
+    }
 }
 
 #[test]

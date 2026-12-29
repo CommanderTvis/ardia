@@ -1,4 +1,5 @@
 use crate::engines::CustomSearchEngine;
+use crate::input_encoding::declare_utf8_to_google;
 use crate::url::encode_uri_component;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -76,22 +77,7 @@ fn expand(stored: &str) -> String {
     } else {
         format!("https://{stored}")
     };
-    declare_utf8_to_google(full.replace(STORED_PLACEHOLDER, PLACEHOLDER))
-}
-
-fn declare_utf8_to_google(mut template: String) -> String {
-    let lower = template.to_ascii_lowercase();
-    let rest = lower.split_once("://").map_or("", |(_, rest)| rest);
-    let rest = rest.strip_prefix("www.").unwrap_or(rest);
-    let web_search = rest.starts_with("google.")
-        && rest
-            .split_once('/')
-            .is_some_and(|(_, path)| path.starts_with("search?"));
-    if web_search && !lower.split(['?', '&']).any(|pair| pair.starts_with("ie=")) {
-        let end = template.find('#').unwrap_or(template.len());
-        template.insert_str(end, "&ie=UTF-8");
-    }
-    template
+    full.replace(STORED_PLACEHOLDER, PLACEHOLDER)
 }
 
 fn home_of(template: &str) -> String {
@@ -318,7 +304,7 @@ impl Bangs {
             let url = if query.is_empty() {
                 bang.home.clone()
             } else {
-                fill_template(&bang.template, &query)
+                declare_utf8_to_google(fill_template(&bang.template, &query))
             };
             if stays_on_site(&url, &bang.template) {
                 return Some(BangMatch { bang, query, url });

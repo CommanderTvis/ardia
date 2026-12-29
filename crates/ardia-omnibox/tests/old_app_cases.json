@@ -813,7 +813,7 @@
 "keyword mode: the provider's keyword is a scope, and Tab offers it ahead of a completion": [
   ["findScope",["go",{"engines":["built-in"],"providers":[{"id":"config:go","title":"Linear","keyword":"go","host":"linear.app","url":"https://linear.app/team/issue/%s"}]}],{"kind":"provider","name":"Linear","host":"linear.app","url":"https://linear.app/team/issue/%s","providerId":"config:go"}],
   ["offeredSiteSearch",["go","ogle.com",{"engines":["built-in"],"providers":[{"id":"config:go","title":"Linear","keyword":"go","host":"linear.app","url":"https://linear.app/team/issue/%s"}]}],{"kind":"provider","name":"Linear","host":"linear.app","url":"https://linear.app/team/issue/%s","providerId":"config:go"}],
-  ["offeredSiteSearch",["goo","gle.com",{"engines":["built-in"],"providers":[{"id":"config:go","title":"Linear","keyword":"go","host":"linear.app","url":"https://linear.app/team/issue/%s"}]}],{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s&ie=UTF-8","engineId":"google"}],
+  ["offeredSiteSearch",["goo","gle.com",{"engines":["built-in"],"providers":[{"id":"config:go","title":"Linear","keyword":"go","host":"linear.app","url":"https://linear.app/team/issue/%s"}]}],{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s","engineId":"google"}],
   ["scopedSearchUrl",[{"kind":"provider","name":"Linear","host":"linear.app","url":"https://linear.app/team/issue/%s","providerId":"config:go"},"ENG-1","built-in:google"],"https://linear.app/team/issue/ENG-1"]
 ],
 "keyword mode shows only that provider's rows, the URL template first": [
@@ -884,12 +884,12 @@
   ["providerApprovalKey",[{"title":"Docs","suggest":"https://b.com/{query}","global":true}],"omnibox-provider:a07b97d663e6ae65ffcc7ed21caefc8a4102bcd4a193623e5feef92a5770ca29"]
 ],
 "Tab enters site search while inline completion is showing: 'google' + '.com'": [
-  ["offeredSiteSearch",["google",".com",{"engines":["built-in"]}],{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s&ie=UTF-8","engineId":"google"}],
-  ["siteSearchKey",["Tab",{},{"typed":"google","completion":".com","offered":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s&ie=UTF-8","engineId":"google"},"scopeFrom":""}],{"kind":"enter","scope":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s&ie=UTF-8","engineId":"google"},"from":"google.com"}]
+  ["offeredSiteSearch",["google",".com",{"engines":["built-in"]}],{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s","engineId":"google"}],
+  ["siteSearchKey",["Tab",{},{"typed":"google","completion":".com","offered":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s","engineId":"google"},"scopeFrom":""}],{"kind":"enter","scope":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s","engineId":"google"},"from":"google.com"}]
 ],
 "Tab enters site search from a short prefix the completion finishes: 'goo' + 'gle.com'": [
-  ["offeredSiteSearch",["goo","gle.com",{"engines":["built-in"]}],{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s&ie=UTF-8","engineId":"google"}],
-  ["siteSearchKey",["Tab",{},{"typed":"goo","completion":"gle.com","offered":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s&ie=UTF-8","engineId":"google"},"scopeFrom":""}],{"kind":"enter","scope":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s&ie=UTF-8","engineId":"google"},"from":"google.com"}]
+  ["offeredSiteSearch",["goo","gle.com",{"engines":["built-in"]}],{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s","engineId":"google"}],
+  ["siteSearchKey",["Tab",{},{"typed":"goo","completion":"gle.com","offered":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s","engineId":"google"},"scopeFrom":""}],{"kind":"enter","scope":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s","engineId":"google"},"from":"google.com"}]
 ],
 "Tab enters site search for a typed site with no completion: 'x.com'": [
   ["offeredSiteSearch",["x.com","",{"engines":["built-in"]}],{"kind":"site","name":"X","host":"x.com","url":"https://x.com/search?q=%s"}],
@@ -920,10 +920,10 @@
   ["siteSearchKey",["Tab",{},{"typed":"","completion":"","scopeFrom":""}],null]
 ],
 "Shift+Tab never enters site search": [
-  ["siteSearchKey",["Tab",{"shiftKey":true},{"typed":"google","completion":".com","offered":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s&ie=UTF-8","engineId":"google"},"scopeFrom":""}],null]
+  ["siteSearchKey",["Tab",{"shiftKey":true},{"typed":"google","completion":".com","offered":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s","engineId":"google"},"scopeFrom":""}],null]
 ],
 "Tab inside site search does not enter it again": [
-  ["siteSearchKey",["Tab",{},{"typed":"","completion":"","scope":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s&ie=UTF-8","engineId":"google"},"scopeFrom":"google.com"}],null]
+  ["siteSearchKey",["Tab",{},{"typed":"","completion":"","scope":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s","engineId":"google"},"scopeFrom":"google.com"}],null]
 ],
 "Backspace in an empty site search field leaves it and restores the text that was there": [
   ["siteSearchKey",["Backspace",{},{"typed":"","completion":"","scope":{"kind":"site","name":"X","host":"x.com","url":"https://x.com/search?q=%s"},"scopeFrom":"x.com"}],{"kind":"leave","text":"x.com"}]
@@ -955,7 +955,7 @@
   ["siteSearchKey",["Backspace",{},{"typed":"","completion":"","scopeFrom":""}],null]
 ],
 "Ctrl+Tab is left to the tab switcher": [
-  ["siteSearchKey",["Tab",{"ctrlKey":true},{"typed":"google","completion":".com","offered":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s&ie=UTF-8","engineId":"google"},"scopeFrom":""}],null]
+  ["siteSearchKey",["Tab",{"ctrlKey":true},{"typed":"google","completion":".com","offered":{"kind":"engine","name":"Google","host":"google.com","url":"https://www.google.com/search?q=%s","engineId":"google"},"scopeFrom":""}],null]
 ],
 "no site search is offered for text with spaces": [
   ["offeredSiteSearch",["google maps","",{"engines":["built-in"]}],null],
@@ -1406,8 +1406,8 @@
   ["resolveInput",["192.168.1.1/admin","https://www.google.com/search?q="],"http://192.168.1.1/admin"],
   ["resolveInput",["https://x.com/home","https://www.google.com/search?q="],"https://x.com/home"],
   ["resolveInput",["about:blank","https://www.google.com/search?q="],"about:blank"],
-  ["resolveInput",["how to cook rice","https://www.google.com/search?q="],"https://www.google.com/search?q=how%20to%20cook%20rice"],
-  ["resolveInput",["react","https://www.google.com/search?q="],"https://www.google.com/search?q=react"],
+  ["resolveInput",["how to cook rice","https://www.google.com/search?q="],"https://www.google.com/search?q=how%20to%20cook%20rice&ie=UTF-8"],
+  ["resolveInput",["react","https://www.google.com/search?q="],"https://www.google.com/search?q=react&ie=UTF-8"],
   ["resolveInput",["   ","https://www.google.com/search?q="],""]
 ],
 "fixupUrl: ports, IPv6, local names, schemes and file paths": [
@@ -1758,12 +1758,12 @@
 ],
 "javascript: never comes out of typed or pasted address bar text": [
   ["fixupUrl",["javascript://x%0Aalert(document.domain)"],null],
-  ["resolveInput",["javascript://x%0Aalert(document.domain)","https://www.google.com/search?q="],"https://www.google.com/search?q=javascript%3A%2F%2Fx%250Aalert(document.domain)"],
+  ["resolveInput",["javascript://x%0Aalert(document.domain)","https://www.google.com/search?q="],"https://www.google.com/search?q=javascript%3A%2F%2Fx%250Aalert(document.domain)&ie=UTF-8"],
   ["fixupUrl",["JAVASCRIPT://x"],null],
-  ["resolveInput",["JAVASCRIPT://x","https://www.google.com/search?q="],"https://www.google.com/search?q=JAVASCRIPT%3A%2F%2Fx"],
+  ["resolveInput",["JAVASCRIPT://x","https://www.google.com/search?q="],"https://www.google.com/search?q=JAVASCRIPT%3A%2F%2Fx&ie=UTF-8"],
   ["fixupUrl",["view-source:javascript:alert(1)"],null],
-  ["resolveInput",["view-source:javascript:alert(1)","https://www.google.com/search?q="],"https://www.google.com/search?q=view-source%3Ajavascript%3Aalert(1)"],
-  ["resolveInput",["javascript:alert(1)","https://www.google.com/search?q="],"https://www.google.com/search?q=javascript%3Aalert(1)"],
+  ["resolveInput",["view-source:javascript:alert(1)","https://www.google.com/search?q="],"https://www.google.com/search?q=view-source%3Ajavascript%3Aalert(1)&ie=UTF-8"],
+  ["resolveInput",["javascript:alert(1)","https://www.google.com/search?q="],"https://www.google.com/search?q=javascript%3Aalert(1)&ie=UTF-8"],
   ["classifyPaste",["javascript://x%0Aalert(document.domain)"],{"kind":"search","query":"//x%0Aalert(document.domain)"}],
   ["classifyPaste",[" javascript:javascript:alert(1)"],{"kind":"search","query":"alert(1)"}],
   ["classifyPaste",["javascript:"],null],
