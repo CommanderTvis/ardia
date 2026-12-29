@@ -97,9 +97,11 @@ impl ConfigTheme {
         }
         let mut found = Vec::new();
         for dir in self.own_dirs() {
-            if !dir.is_dir() {
-                found.extend(links_and_end(dir));
+            let mut links = links_and_end(dir);
+            if dir.is_dir() {
+                links.pop();
             }
+            found.extend(links);
             let dir = real(dir);
             found.extend(files.iter().flat_map(|file| links_and_end(&dir.join(file))));
         }

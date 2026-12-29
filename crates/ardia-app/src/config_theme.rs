@@ -119,6 +119,8 @@ pub struct ConfigTheme {
     meanwhile: Mutex<Option<watching::Meanwhile>>,
     #[cfg(test)]
     at_each_step: Mutex<Option<watching::AtStep>>,
+    #[cfg(test)]
+    applied: Mutex<Option<ThemeRoles>>,
     problems_hook: Mutex<Option<ProblemsHook>>,
     width_hook: Mutex<Option<WidthHook>>,
     settings_hook: Mutex<Option<SettingsHook>>,
@@ -148,6 +150,8 @@ impl ConfigTheme {
             meanwhile: Mutex::new(None),
             #[cfg(test)]
             at_each_step: Mutex::new(None),
+            #[cfg(test)]
+            applied: Mutex::new(None),
             problems_hook: Mutex::new(None),
             data_dir: None,
             width_hook: Mutex::new(None),
@@ -332,11 +336,11 @@ impl ConfigTheme {
         let mut problems = Vec::new();
         let mut settings = None;
         let named = self.named(&mut problems, &mut settings);
-        #[cfg(test)]
-        self.at_step(watching::Step::ConfigRead);
         if self.stopped() {
             return false;
         }
+        #[cfg(test)]
+        self.at_step(watching::Step::ConfigRead);
         if let Some(doc) = &settings {
             problems.extend(self.read_settings(doc));
         }
@@ -379,6 +383,8 @@ impl ConfigTheme {
         let (changed, next_sidebar_width) = {
             #[cfg(test)]
             let _base_theme_lock = lock_base_theme();
+            #[cfg(test)]
+            self.applied.lock().clone_from(&roles);
             let width_before = ardia_theme::theme_look::configured_width();
             let restyled = theme_file::set_base_theme(roles);
             let relooked = ardia_theme::theme_look::set_active_look(look.clone());

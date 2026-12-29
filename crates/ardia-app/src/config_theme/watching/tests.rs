@@ -275,7 +275,7 @@ fn a_change_behind_the_apps_own_linked_hooks_file_is_told_on_every_system() {
 #[cfg(unix)]
 #[test]
 fn every_way_to_save_in_the_other_hooks_folder_is_told() {
-    let setups = [
+    let mut setups = vec![
         "plain",
         "missing",
         "linked folder",
@@ -287,6 +287,9 @@ fn every_way_to_save_in_the_other_hooks_folder_is_told() {
         "own linked config",
         "own theme",
     ];
+    if FolderWatcher::WATCHES_ONE_FOLDER_ALONE {
+        setups.push("command's linked folder");
+    }
     std::thread::scope(|scope| {
         for setup in setups {
             scope.spawn(move || save_every_way(setup));
@@ -304,6 +307,8 @@ fn save_every_way(setup: &str) {
     let home = root.join("home");
     let hooks = if setup.starts_with("own") {
         root.join("own/ardia")
+    } else if setup == "command's linked folder" {
+        root.join("own/ardia/config")
     } else {
         home.join("ardia")
     };
@@ -327,7 +332,7 @@ fn save_every_way(setup: &str) {
     };
     match setup {
         "plain" => std::fs::create_dir_all(&hooks).unwrap(),
-        "linked folder" => {
+        "linked folder" | "command's linked folder" => {
             std::fs::create_dir(&home).unwrap();
             relink(&root.join("a/ardia"), &hooks);
         }
@@ -383,7 +388,7 @@ fn save_every_way(setup: &str) {
     seen("an edit of the replaced file", &in_place);
     std::fs::write(root.join("b/ardia/hooks.json"), "{}").unwrap();
     match setup {
-        "linked folder" => {
+        "linked folder" | "command's linked folder" => {
             seen("a folder link to another folder", &|_| {
                 relink(&root.join("b/ardia"), &hooks);
             });

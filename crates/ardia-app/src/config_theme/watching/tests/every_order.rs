@@ -76,6 +76,18 @@ impl World {
         (at.to_owned(), new)
     }
 
+    fn config_text(&self, theme: &str) -> String {
+        format!("{{\"theme\":{theme},\"save\":{}}}", self.saves)
+    }
+
+    fn theme_text(&self) -> String {
+        let color = format!("\"#0000{:02x}\"", self.saves);
+        format!(
+            "{{\"dark\":{{\"accent\":{color}}},\"save{}\":1}}",
+            self.saves
+        )
+    }
+
     fn remove(&self, at: &Path) -> (PathBuf, bool) {
         (at.to_owned(), std::fs::remove_file(at).is_ok())
     }
@@ -86,20 +98,17 @@ impl World {
         self.saves += 1;
         match change {
             Change::NoConfig => self.remove(&config),
-            Change::OwnTheme => self.write(&config, r#"{"theme":null}"#),
-            Change::ThemeFile => self.write(&config, r#"{"theme":"dusk"}"#),
+            Change::OwnTheme => self.write(&config, &self.config_text("null")),
+            Change::ThemeFile => self.write(&config, &self.config_text("\"dusk\"")),
             Change::NoThemeFile => self.remove(&theme),
-            Change::ThemeSaved => self.write(&theme, &format!("{{\"save{}\":1}}", self.saves)),
+            Change::ThemeSaved => self.write(&theme, &self.theme_text()),
             #[cfg(unix)]
             Change::ThemesRelinked => {
                 let themes = self.config.join("themes");
                 let root = self.config.ancestors().nth(2).unwrap();
                 let target = root.join(format!("themes-{}", self.saves));
                 std::fs::create_dir(&target).unwrap();
-                self.write(
-                    &target.join("dusk.json"),
-                    &format!("{{\"link{}\":1}}", self.saves),
-                );
+                self.write(&target.join("dusk.json"), &self.theme_text());
                 if !themes.is_symlink() {
                     std::fs::rename(&themes, root.join("themes-before")).unwrap();
                 }
@@ -128,13 +137,40 @@ impl World {
     }
 }
 
-fn shows(theme: &ConfigTheme) -> (Option<ThemeName>, Vec<String>) {
-    (theme.shown_name(), theme.problems())
+type Settings = Arc<Mutex<Option<serde_json::Value>>>;
+
+fn open(root: &Path) -> (ConfigTheme, Settings) {
+    let theme = ConfigTheme::new(root.join("own/ardia"), || {});
+    let settings = Settings::default();
+    let read = Arc::clone(&settings);
+    theme.on_settings(move |doc| {
+        *read.lock() = Some(serde_json::Value::Object(doc.clone()));
+        Vec::new()
+    });
+    (theme, settings)
+}
+
+type Shows = (
+    Option<ThemeName>,
+    Vec<String>,
+    Option<crate::config_theme::ThemeRoles>,
+    Option<serde_json::Value>,
+);
+
+fn shows((theme, settings): &(ConfigTheme, Settings)) -> Shows {
+    let there = theme.config_dir.join(CONFIG_FILE).exists();
+    (
+        theme.shown_name(),
+        theme.problems(),
+        theme.applied.lock().clone(),
+        settings.lock().clone().filter(|_| there),
+    )
 }
 
 fn walk(start: Start, plan: &Plan) -> usize {
     let (_dir, root) = scratch();
-    let theme = ConfigTheme::new(root.join("own/ardia"), || {});
+    let opened = open(&root);
+    let theme = &opened.0;
     let watcher = Arc::new(FolderWatcher::new(Box::new(|_| {})));
     *theme.watch.lock() = Watch::Live(watcher);
     let world = Arc::new(Mutex::new(World::new(&root, start, plan.clone())));
@@ -152,13 +188,13 @@ fn walk(start: Start, plan: &Plan) -> usize {
         world.lock().waiting = false;
         theme.reconcile();
         let mut world = world.lock();
-        world.point(&theme);
-        let fresh = ConfigTheme::new(root.join("own/ardia"), || {});
-        fresh.reconcile();
+        world.point(theme);
+        let fresh = open(&root);
+        fresh.0.reconcile();
         assert!(
-            world.waiting || shows(&theme) == shows(&fresh),
+            world.waiting || shows(&opened) == shows(&fresh),
             "{start:?} {plan:?}: shows {:?}, the files say {:?}",
-            shows(&theme),
+            shows(&opened),
             shows(&fresh)
         );
         if !world.waiting {
@@ -208,7 +244,8 @@ fn no_order_of_reads_saves_and_new_watches_ends_with_a_stale_config() {
 fn a_read_goes_on_for_as_long_as_each_new_watch_is_followed_by_a_change() {
     let changes = [Change::OwnTheme, Change::ThemeFile];
     let (_dir, root) = scratch();
-    let theme = ConfigTheme::new(root.join("own/ardia"), || {});
+    let opened = open(&root);
+    let theme = &opened.0;
     *theme.watch.lock() = Watch::Live(Arc::new(FolderWatcher::new(Box::new(|_| {}))));
     let mut world = World::new(&root, Start::Themed, Vec::new());
     let mut left = 3 * MAX_LINKS + 1;
@@ -220,7 +257,7 @@ fn a_read_goes_on_for_as_long_as_each_new_watch_is_followed_by_a_change() {
     }));
     theme.reconcile();
     assert_eq!(theme.shown_name(), Some(ThemeName::Own));
-    let fresh = ConfigTheme::new(root.join("own/ardia"), || {});
-    fresh.reconcile();
-    assert_eq!(shows(&theme), shows(&fresh));
+    let fresh = open(&root);
+    fresh.0.reconcile();
+    assert_eq!(shows(&opened), shows(&fresh));
 }
