@@ -93,7 +93,7 @@ class ArdiaRustApp : EngineApplication(), SyncOwner {
         scope.launch {
             val browser = try {
                 val (store, pictures, blocking) = withContext(Dispatchers.IO) {
-                    scope.launch(Dispatchers.IO) { SettingsFiles.load(this@ArdiaRustApp) }
+                    this.launch { SettingsFiles.load(this@ArdiaRustApp) }
                     val picturesDeferred = async { TabPictures(this@ArdiaRustApp) }
                     val opened = CoreStore.open(this@ArdiaRustApp, scope)
                     opened.start()
