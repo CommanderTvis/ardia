@@ -361,6 +361,8 @@ class Browser(
         engine.show(page.id)
     }
 
+    private var deckEntryToken = 0L
+
     fun showDeck() {
         endPeek(lingers = false)
         val page = shownPageState.value
@@ -369,6 +371,7 @@ class Browser(
         frozenSwipeState.value = null
         expandGroupOf(store.snapshot.value.selectedId)
         surfaceState.value = Surface.Deck
+        val token = ++deckEntryToken
         if (page == null) {
             engine.show(null)
             return
@@ -376,7 +379,7 @@ class Browser(
         val snap = capture(page)
         scope.launch {
             withTimeoutOrNull(LONGEST_PICTURE_WAIT_MS) { snap.join() }
-            if (surfaceState.value == Surface.Deck) engine.show(null)
+            if (deckEntryToken == token && surfaceState.value == Surface.Deck) engine.show(null)
             saveState(page)
         }
     }
