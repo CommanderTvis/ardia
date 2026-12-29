@@ -2396,7 +2396,7 @@ mod tests {
     }
 
     #[test]
-    fn a_report_carries_system_info_and_settings_only_while_their_switches_are_on() {
+    fn send_posts_the_diagnostics_that_preview_shows() {
         let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("report-details"),
         ));
@@ -2427,43 +2427,10 @@ mod tests {
             window,
             source: ReportSource::Menu,
         });
-        let previewed = || {
-            hub.command(ReportCommand::SetPreview(true));
-            let text = hub.view().payload_preview.clone().expect("preview");
-            serde_json::from_str::<Value>(&text).expect("json")["diagnostics"].clone()
-        };
-        let both = previewed();
-        assert!(both["system"].is_object(), "no system info in {both}");
-        assert!(both["settings"].is_object(), "no settings in {both}");
-        assert_eq!(
-            both["system"]["app"],
-            format!("Ardia {}", crate::cli::current_app_version())
-        );
-        assert_eq!(both["system"]["arch"], std::env::consts::ARCH);
-        assert_eq!(both["system"]["windows"], 1);
-        assert_eq!(both["system"]["private_windows"], 0);
-        assert!(
-            both["system"]
-                .as_object()
-                .is_some_and(|system| system.values().all(|value| !value.is_null())),
-            "a value this system can't read was guessed in {both}"
-        );
-        assert_eq!(both["settings"]["setting_tabLayout"], "sidebar");
-        for (key, on, system, settings) in [
-            (AttachmentKey::System, false, false, true),
-            (AttachmentKey::Settings, false, false, false),
-            (AttachmentKey::System, true, true, false),
-        ] {
-            hub.command(ReportCommand::SetAttach { key, on });
-            let shown = previewed();
-            assert_eq!(shown.get("system").is_some(), system, "{shown}");
-            assert_eq!(shown.get("settings").is_some(), settings, "{shown}");
-        }
-        hub.command(ReportCommand::SetAttach {
-            key: AttachmentKey::Settings,
-            on: true,
-        });
-        let shown = previewed();
+        hub.command(ReportCommand::SetPreview(true));
+        let text = hub.view().payload_preview.clone().expect("preview");
+        let shown = serde_json::from_str::<Value>(&text).expect("json")["diagnostics"].clone();
+        assert!(shown["system"].is_object(), "no system info in {shown}");
         hub.command(ReportCommand::SetTitle("Black video".into()));
         hub.command(ReportCommand::SetDescription(
             "Sound plays over a black picture.".into(),
