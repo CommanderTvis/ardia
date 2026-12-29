@@ -382,13 +382,13 @@ fn a_pin_the_command_moves_into_a_folder_keeps_its_own_address() {
                 moved.push(partner);
             }
             let mut expected = moved.clone();
-            if elsewhere {
-                expected.insert(0, other);
-            } else if from == "row" {
+            if from == "row" {
                 expected.push(other);
             } else {
                 expected.insert(0, other);
-                expected.push(mate);
+                if !elsewhere {
+                    expected.push(mate);
+                }
             }
             let order: Vec<TabId> = state.windows[&window]
                 .tab_ids
