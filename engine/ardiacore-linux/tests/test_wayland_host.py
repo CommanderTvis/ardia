@@ -148,10 +148,24 @@ bool shares_display = true;
 void* ArdiaWaylandDisplay() { return shares_display ? &shares_display : nullptr; }
 
 ardiacore::linux_app::ClaimedKeys claims;
-bool (*g_ardia_wayland_hosted_key_claimed)(uint32_t, uint32_t) =
-    [](uint32_t time, uint32_t key) { return claims.Take(time, key); };
+const struct {
+  explicit operator bool() const { return true; }
+  template <class... Serial>
+  bool operator()(uint32_t time, uint32_t key, Serial... serial) const {
+    return claims.Take(time, key, serial...);
+  }
+} g_ardia_wayland_hosted_key_claimed;
 
-std::vector<uint32_t> page_codes;
+template <class Claims>
+void AppClaims(Claims& app_claims, uint32_t code, uint32_t serial) {
+  if constexpr (requires { app_claims.Claim(0u, code, serial); }) {
+    app_claims.Claim(0u, code, serial);
+  } else {
+    app_claims.Claim(0u, code);
+  }
+}
+
+std::vector<uint32_t> page_serials;
 
 enum class KeyEventKind { kKey };
 struct WaylandKeyboard {
@@ -170,13 +184,13 @@ struct WaylandKeyboard {
                     uint32_t key, uint32_t state);
   static void OnModifiers(void*, wl_keyboard*, uint32_t, uint32_t, uint32_t,
                           uint32_t, uint32_t) {}
-  void ProcessKey(uint32_t, uint32_t, uint32_t key, uint32_t state, KeyEventKind) {
+  void ProcessKey(uint32_t serial, uint32_t, uint32_t key, uint32_t state, KeyEventKind) {
     if (!connection_->keyboard_focus) {
       return;
     }
     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
       page_text += keymap[key];
-      page_codes.push_back(key);
+      page_serials.push_back(serial);
       page_down.insert(key);
     } else {
       assert(page_down.erase(key) == 1);
@@ -239,8 +253,9 @@ struct Desktop {
 
   void FocusPage() { connection.keyboard_focus = &page; }
 
-  void Engine(uint32_t key, uint32_t state) {
-    WaylandKeyboard::OnKey(&keyboard, nullptr, 0, 0, key, state);
+  uint32_t Engine(uint32_t key, uint32_t state) {
+    WaylandKeyboard::OnKey(&keyboard, nullptr, ++serial, 0, key, state);
+    return serial;
   }
 
   void AfterAppDispatch() {
@@ -255,9 +270,9 @@ struct Desktop {
       codes.emplace(letter, static_cast<uint32_t>(codes.size() + 1));
       const uint32_t code = codes[letter];
       keyboard.keymap[code] = letter;
-      Engine(code, WL_KEYBOARD_KEY_STATE_PRESSED);
+      const uint32_t press = Engine(code, WL_KEYBOARD_KEY_STATE_PRESSED);
       if (app_takes) {
-        claims.Claim(0, code);
+        AppClaims(claims, code, press);
       }
       if (!one_batch) {
         AfterAppDispatch();
@@ -279,6 +294,7 @@ struct Desktop {
   WaylandKeyboard::Delegate delegate;
   WaylandKeyboard keyboard;
   WaylandHostedWindow page;
+  uint32_t serial = 0;
 };
 
 int main() {
@@ -307,7 +323,7 @@ int main() {
     desktop.Engine(1, WL_KEYBOARD_KEY_STATE_PRESSED);
     desktop.Engine(1, WL_KEYBOARD_KEY_STATE_RELEASED);
     ArdiaForgetKeyboard(&desktop.keyboard);
-    claims.Claim(0, 1);
+    AppClaims(claims, 1, 1);
     desktop.AfterAppDispatch();
     desktop.FocusPage();
     desktop.VirtualKeyboard("next", false);
@@ -339,6 +355,93 @@ int main() {
             'on an unshared display no key waits for the app:k',
         ])
 
+    def test_a_claim_is_never_spent_by_another_press_of_the_same_key(self):
+        harness = claimed_key_harness(PATCH.read_text(), r'''
+struct Page {
+  Page() {
+    claims.Clear();
+    page_serials.clear();
+    page.connection_ = &connection;
+    connection.keyboard_focus = &page;
+    keyboard.connection_ = &connection;
+    keyboard.delegate_ = &delegate;
+    keyboard.keymap[1] = 'l';
+  }
+  ~Page() { ArdiaForgetKeyboard(&keyboard); }
+
+  void Tap(uint32_t press, uint32_t release) {
+    WaylandKeyboard::OnKey(&keyboard, nullptr, press, 0, 1, WL_KEYBOARD_KEY_STATE_PRESSED);
+    WaylandKeyboard::OnKey(&keyboard, nullptr, release, 0, 1, WL_KEYBOARD_KEY_STATE_RELEASED);
+  }
+
+  void AfterAppDispatch() {
+    if (auto replay = std::exchange(held_replay, nullptr)) {
+      replay();
+    }
+  }
+
+  void Report(const char* what) {
+    assert(keyboard.page_down.empty());
+    std::printf("%s:", what);
+    for (uint32_t serial : page_serials) {
+      std::printf(" %u", serial);
+    }
+    std::printf("\n");
+  }
+
+  WaylandConnection connection;
+  WaylandKeyboard::Delegate delegate;
+  WaylandKeyboard keyboard;
+  WaylandHostedWindow page;
+};
+
+int main() {
+  {
+    Page page;
+    page.Tap(10, 11);
+    page.Tap(12, 13);
+    AppClaims(claims, 1, 12);
+    page.AfterAppDispatch();
+    page.Report("both keyboards get the same serial");
+  }
+  {
+    Page page;
+    page.Tap(20, 22);
+    page.Tap(24, 26);
+    AppClaims(claims, 1, 25);
+    page.AfterAppDispatch();
+    page.Report("the engine's keyboard gets its serial first");
+  }
+  {
+    Page page;
+    page.Tap(31, 33);
+    page.Tap(35, 37);
+    AppClaims(claims, 1, 34);
+    page.AfterAppDispatch();
+    page.Report("the app's keyboard gets its serial first");
+  }
+  {
+    Page page;
+    page.Tap(40, 41);
+    AppClaims(claims, 1, 42);
+    page.AfterAppDispatch();
+    page.Tap(42, 43);
+    page.AfterAppDispatch();
+    page.Report("the app reads a press before the engine does");
+  }
+}
+''')
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'wayland_claim_owner_test.cc'
+            source.write_text(harness)
+            output = compile_and_run(self, 'wayland-claim-owner', [source, '-Wno-missing-field-initializers'])
+        self.assertEqual(output.splitlines(), [
+            'both keyboards get the same serial: 10',
+            "the engine's keyboard gets its serial first: 20",
+            "the app's keyboard gets its serial first: 31",
+            'the app reads a press before the engine does: 40',
+        ])
+
     def test_every_order_of_keys_focus_moves_and_app_turns_leaves_no_claim_behind(self):
         harness = claimed_key_harness(PATCH.read_text(), r'''
 enum Action { kAway, kPagesWindow, kPlainWindow, kKey, kShortcut, kGivePage, kTakePage, kDispatch, kKeyboardGone, kActions };
@@ -347,6 +450,8 @@ wl_surface pages_window;
 wl_surface plain_window;
 std::vector<int> trace;
 bool one_key_code = false;
+enum Serials { kSharedByBothKeyboards, kEngineFirst, kAppFirst };
+Serials serials = kSharedByBothKeyboards;
 
 void Fail(const char* what) {
   std::printf("%s after ", what);
@@ -359,6 +464,8 @@ void Fail(const char* what) {
 
 struct Press {
   uint32_t code;
+  uint32_t engine_serial;
+  uint32_t app_serial;
   bool expected_in_page;
   bool held;
   bool taken = false;
@@ -382,6 +489,19 @@ struct World {
     keyboard = std::make_unique<WaylandKeyboard>();
     keyboard->connection_ = &connection;
     keyboard->delegate_ = &delegate;
+  }
+
+  std::pair<uint32_t, uint32_t> Event() {
+    const uint32_t first = next_serial;
+    next_serial += serials == kSharedByBothKeyboards ? 1 : 2;
+    switch (serials) {
+      case kEngineFirst:
+        return {first, first + 1};
+      case kAppFirst:
+        return {first + 1, first};
+      default:
+        return {first, first};
+    }
   }
 
   static wl_surface* Surface(int window) {
@@ -413,9 +533,10 @@ struct World {
         const uint32_t code = one_key_code ? 1 : static_cast<uint32_t>(presses.size() + 1);
         const bool for_page = where == kPagesWindow && page.wants_keyboard();
         keyboard->keymap[code] = 'k';
-        WaylandKeyboard::OnKey(keyboard.get(), nullptr, 0, 0, code, WL_KEYBOARD_KEY_STATE_PRESSED);
-        WaylandKeyboard::OnKey(keyboard.get(), nullptr, 0, 0, code, WL_KEYBOARD_KEY_STATE_RELEASED);
-        presses.push_back({code, for_page, ArdiaHolds(keyboard.get())});
+        const auto [engine_press, app_press] = Event();
+        WaylandKeyboard::OnKey(keyboard.get(), nullptr, engine_press, 0, code, WL_KEYBOARD_KEY_STATE_PRESSED);
+        WaylandKeyboard::OnKey(keyboard.get(), nullptr, Event().first, 0, code, WL_KEYBOARD_KEY_STATE_RELEASED);
+        presses.push_back({code, engine_press, app_press, for_page, ArdiaHolds(keyboard.get())});
         app.emplace_back(action, presses.size() - 1);
         return true;
       }
@@ -459,7 +580,7 @@ struct World {
         const bool pages = app_window == kPagesWindow;
         const bool taken = pages && app_page ? action == kShortcut || moved : pages || moved;
         if (taken) {
-          claims.Claim(0, presses[index].code);
+          AppClaims(claims, presses[index].code, presses[index].app_serial);
           presses[index].taken = true;
         }
       } else if (action == kGivePage || action == kTakePage) {
@@ -494,29 +615,11 @@ struct World {
     if (!keyboard->page_down.empty()) {
       Fail("a key stayed down in the page");
     }
-    if (one_key_code) {
-      CheckCount();
-      return;
-    }
     for (const Press& press : presses) {
-      const bool got = std::count(page_codes.begin(), page_codes.end(), press.code) != 0;
+      const bool got = std::count(page_serials.begin(), page_serials.end(), press.engine_serial) != 0;
       if (got != (press.expected_in_page && !press.taken)) {
         Fail(got ? "the page got a key that was not for it" : "the page lost a key");
       }
-    }
-  }
-
-  void CheckCount() const {
-    const size_t wanted = std::count_if(presses.begin(), presses.end(), [](const Press& press) {
-      return press.expected_in_page;
-    });
-    const size_t taken = std::count_if(presses.begin(), presses.end(), [](const Press& press) {
-      return press.taken;
-    });
-    const size_t others = presses.size() - wanted;
-    const size_t got = page_codes.size();
-    if (got + taken < wanted || got + (taken > others ? taken - others : 0) > wanted) {
-      Fail("the page lost or gained a repeated key");
     }
   }
 
@@ -530,11 +633,12 @@ struct World {
   int app_window = kAway;
   bool app_page = false;
   bool page_requested = false;
+  uint32_t next_serial = 0xFFFFFFF8u;
 };
 
 void Explore() {
   for (int action = 0; action < kActions; ++action) {
-    page_codes.clear();
+    page_serials.clear();
     World world;
     for (int earlier : trace) {
       world.Apply(earlier);
@@ -554,7 +658,10 @@ void Explore() {
 int main() {
   Explore();
   one_key_code = true;
-  Explore();
+  for (Serials style : {kSharedByBothKeyboards, kEngineFirst, kAppFirst}) {
+    serials = style;
+    Explore();
+  }
   std::printf("ok\n");
 }
 ''')

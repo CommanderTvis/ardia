@@ -3682,7 +3682,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             .is_some_and(|h| h.host.cancel_tab_drag()))
                 {
                     if let Some(host) = &state.host {
-                        host.host.claim_native_key(time, key);
+                        host.host.claim_native_key(time, key, serial);
                     }
                     return;
                 }
@@ -3719,7 +3719,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             used,
                             this.keyboard_moved_in_batch(),
                         ) {
-                            focused_window.claim_native_key(time, key);
+                            focused_window.claim_native_key(time, key, serial);
                         }
                         if repeat_continues(
                             RepeatTarget::Page,
@@ -3798,7 +3798,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             false,
                             this.keyboard_moved_in_batch(),
                         ) {
-                            focused_window.claim_native_key(time, key);
+                            focused_window.claim_native_key(time, key, serial);
                         }
                         let key = gpui::NativeKey {
                             code: keycode.raw(),
