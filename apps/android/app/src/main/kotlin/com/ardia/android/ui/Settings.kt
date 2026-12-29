@@ -83,6 +83,11 @@ internal object SettingsNav {
         target.value = null
         return next
     }
+
+    fun pathTo(pane: SettingsPane) = when (pane) {
+        SettingsPane.About -> listOf(SettingsPane.Root, SettingsPane.General, pane)
+        else -> listOf(SettingsPane.Root, pane)
+    }
 }
 
 internal fun MutableList<SettingsPane>.selectCategory(category: SettingsPane): Boolean {
@@ -110,14 +115,14 @@ fun SettingsScreen(browser: Browser) {
     LaunchedEffect(aboutPending) {
         if (aboutPending && AppUpdates.takeAboutRequest()) {
             stack.clear()
-            stack.addAll(listOf(SettingsPane.Root, SettingsPane.General, SettingsPane.About))
+            stack.addAll(SettingsNav.pathTo(SettingsPane.About))
         }
     }
     val navPending by SettingsNav.pending.collectAsState()
     LaunchedEffect(navPending) {
         val next = SettingsNav.take() ?: return@LaunchedEffect
         stack.clear()
-        stack.addAll(listOf(SettingsPane.Root, next))
+        stack.addAll(SettingsNav.pathTo(next))
     }
     val directive = calculatePaneScaffoldDirective(currentWindowAdaptiveInfoV2())
     val strategy = rememberListDetailSceneStrategy<SettingsPane>(
