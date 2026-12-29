@@ -76,7 +76,22 @@ fn expand(stored: &str) -> String {
     } else {
         format!("https://{stored}")
     };
-    full.replace(STORED_PLACEHOLDER, PLACEHOLDER)
+    declare_utf8_to_google(full.replace(STORED_PLACEHOLDER, PLACEHOLDER))
+}
+
+fn declare_utf8_to_google(mut template: String) -> String {
+    let lower = template.to_ascii_lowercase();
+    let rest = lower.split_once("://").map_or("", |(_, rest)| rest);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    let web_search = rest.starts_with("google.")
+        && rest
+            .split_once('/')
+            .is_some_and(|(_, path)| path.starts_with("search?"));
+    if web_search && !lower.split(['?', '&']).any(|pair| pair.starts_with("ie=")) {
+        let end = template.find('#').unwrap_or(template.len());
+        template.insert_str(end, "&ie=UTF-8");
+    }
+    template
 }
 
 fn home_of(template: &str) -> String {

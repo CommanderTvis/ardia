@@ -65,7 +65,7 @@ const BUILT_IN: [EngineSpec; 13] = [
         "google",
         "Google",
         "google.com",
-        "https://www.google.com/search?q=%s",
+        "https://www.google.com/search?q=%s&ie=UTF-8",
         Some("https://www.google.com/complete/search?client=chrome&q=%s"),
     ),
     (
@@ -507,7 +507,7 @@ mod tests {
         assert_eq!(engine_by_id(&engines, "missing").id, "google");
         assert_eq!(
             engine_by_id(&engines, "google").search_url("a b"),
-            "https://www.google.com/search?q=a%20b"
+            "https://www.google.com/search?q=a%20b&ie=UTF-8"
         );
         assert_eq!(
             engine_by_id(&engines, "duckduckgo").host(),

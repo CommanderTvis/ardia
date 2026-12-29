@@ -163,7 +163,9 @@ fn comparable(url: &str) -> String {
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let host = rest[..end].to_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
-    format!("{}://{host}{}", scheme.to_lowercase(), &rest[end..])
+    let after = &rest[end..];
+    let after = after.strip_suffix("&ie=UTF-8").unwrap_or(after);
+    format!("{}://{host}{after}", scheme.to_lowercase())
 }
 
 fn on_host(host: &str, engine: &SearchEngine) -> bool {
@@ -259,6 +261,13 @@ mod tests {
         );
         let engines = built_in_engines();
         assert_eq!(match_engine(&google(), &engines), known("google"));
+        let plain = ImportedSearchEngine {
+            name: "G".into(),
+            keyword: "g".into(),
+            url: "https://www.google.com/search?q={searchTerms}".into(),
+            prepopulate_id: None,
+        };
+        assert_eq!(match_engine(&plain, &engines), known("google"));
         assert_eq!(match_engine(&duckduckgo(), &engines), known("duckduckgo"));
         let yahoo = ImportedSearchEngine {
             name: "Yahoo! UK".into(),
