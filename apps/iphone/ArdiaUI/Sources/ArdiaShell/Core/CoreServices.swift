@@ -3,6 +3,7 @@ import Foundation
 public nonisolated protocol CoreServices: AnyObject, Sendable {
   func validateExternalUrl(_ text: String, source: UrlSource) throws(CoreError) -> ValidatedUrl
   func displayUrl(_ url: String) -> DisplayUrl
+  func readableUrl(_ url: String) -> String
   func cleanUrl(_ url: String) -> String
   func markdownLink(title: String, url: String) -> String
   func cleanLinkTitle(_ title: String, url: String) -> String
@@ -22,6 +23,7 @@ public nonisolated protocol CoreServices: AnyObject, Sendable {
 
 extension CoreServices {
   nonisolated public var isOpening: Bool { false }
+  nonisolated public func readableUrl(_ url: String) -> String { url }
   nonisolated public func cleanUrl(_ url: String) -> String { url }
   nonisolated public func markdownLink(title: String, url: String) -> String { cleanUrl(url) }
   nonisolated public func cleanLinkTitle(_ title: String, url: String) -> String { title }

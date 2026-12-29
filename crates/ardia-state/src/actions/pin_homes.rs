@@ -10,8 +10,15 @@ fn fragment_of(url: &str) -> &str {
     url.split_once('#').map_or("", |(_, fragment)| fragment)
 }
 
+pub type AddressForm<'a> = (bool, std::borrow::Cow<'a, str>, &'a str, &'a str);
+
+pub fn address_form(url: &str) -> AddressForm<'_> {
+    let (is_app, path, query) = crate::tabs::page_form(url);
+    (is_app, path, query, fragment_of(url))
+}
+
 pub fn same_address(a: &str, b: &str) -> bool {
-    crate::tabs::same_page_key(a, b) && fragment_of(a) == fragment_of(b)
+    address_form(a) == address_form(b)
 }
 
 pub fn reopens_at_pinned_url(settings: &crate::settings::Settings, tab: &Tab) -> bool {
@@ -52,6 +59,16 @@ pub fn away_from_home(tab: &Tab) -> bool {
     tab.pinned_url.as_deref().is_some_and(|home| {
         !crate::tabs::is_blank_address(home) && !tab.url.is_empty() && !same_address(&tab.url, home)
     })
+}
+
+pub fn went_on_in(tab: &Tab) -> bool {
+    away_from_home(tab) && super::pin_mirror::dropped_copies::was_opened(tab)
+}
+
+pub(super) fn is_new_home(tab: &Tab, home: &str) -> bool {
+    tab.pinned_url
+        .as_deref()
+        .is_some_and(|was| !crate::tabs::is_blank_address(was) && !same_address(was, home))
 }
 
 pub fn keeps_last_page(settings: &crate::settings::Settings, tab: &Tab) -> bool {
@@ -178,26 +195,32 @@ impl Tx<'_> {
             && crate::pin_share::holder_of(self.s, &tab.id).is_none()
     }
 
-    pub(super) fn list_closed_pins(&mut self, entries: Vec<ClosedTab>, had_page: &HashSet<TabId>) {
+    pub(super) fn list_closed_pins(
+        &mut self,
+        entries: Vec<ClosedTab>,
+        had_page: &HashSet<TabId>,
+        mut left: Vec<Arc<Tab>>,
+    ) {
         let from_a_page = |entry: &ClosedTab| {
             entry
                 .tab_id
                 .as_ref()
                 .is_some_and(|id| had_page.contains(id))
         };
-        if entries.is_empty() {
-            return;
-        }
-
         let mut kept: Vec<ClosedTab> = Vec::new();
         for entry in entries {
             kept.retain(|other| from_a_page(other) || !same_pin_page(other, &entry));
             kept.push(entry);
         }
-        self.closed_mut().push_tabs(kept);
+        if !kept.is_empty() {
+            self.closed_mut().push_tabs(kept);
+        }
+        self.keep_given_up_pages(&mut left);
+        self.record_left_pages(left);
     }
 
     pub(super) fn close_asked_tabs(&mut self, ids: &[TabId], last_closes_window: bool) {
+        let mut left = self.pages_behind_another(ids);
         for (copy, holder) in idle_pages_elsewhere(self.s, ids) {
             if let Some(listed) = self.tab_mut(&copy) {
                 let icon = listed.pinned_favicon.take();
@@ -211,7 +234,18 @@ impl Tx<'_> {
                 }
             }
         }
+        self.keep_given_up_pages(&mut left);
         self.close_tabs(ids, last_closes_window);
+        self.record_left_pages(left);
+    }
+
+    pub(super) fn pages_behind_another(&self, closing: &[TabId]) -> Vec<Arc<Tab>> {
+        let tabs = closing.iter().filter_map(|id| self.s.tabs.get(id));
+        tabs.filter(|t| self.s.in_pinned_container(t.id.as_str()))
+            .filter(|t| crate::pin_share::holder_of_page(Some(t)).is_none())
+            .filter(|t| crate::pin_share::holder_of(self.s, &t.id).is_some())
+            .cloned()
+            .collect()
     }
 
     pub(super) fn update_shared_tile_icons(&mut self, id: &TabId) {
