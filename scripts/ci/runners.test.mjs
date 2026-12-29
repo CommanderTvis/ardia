@@ -217,6 +217,33 @@ test("Mac release signing and packaging stay on free GitHub macOS runners", () =
   for (const id of ["sign-package", "intel-sign-package", "appcast-deltas", "intel-appcast-deltas"]) assert.deepEqual(runnerLabels(jobs[id]), ["macos-26"]);
 });
 
+test("SignPath builds and signs exclusively on GitHub-hosted Windows runners", () => {
+  const doc = YAML.parse(readFileSync(join(WORKFLOWS, "windows-signpath.yml"), "utf8"));
+  assert.deepEqual(Object.keys(doc.on), ["workflow_dispatch"]);
+  assert.equal(doc.on.workflow_dispatch.inputs.signing_policy.default, "test-signing");
+  assert.equal(doc.on.workflow_dispatch.inputs.cpu.default, "x64");
+  for (const [id, job] of jobsOf(doc)) {
+    assert.deepEqual(runnerLabels(job).sort(), ["windows-11-arm", "windows-latest"], id);
+    for (const step of job.steps) {
+      if (step.uses && !step.uses.startsWith("./")) assert.match(step.uses, /@[a-f0-9]{40}$/);
+      if (step.uses?.startsWith("actions/checkout@")) assert.equal(step.with["persist-credentials"], false);
+    }
+  }
+  const { steps } = doc.jobs.sign;
+  const requests = steps.filter((step) => step.uses?.startsWith("signpath/github-action-submit-signing-request@"));
+  assert.deepEqual(requests.map((step) => step.with["artifact-configuration-slug"]), ["windows-binaries", "windows-installer"]);
+  assert.equal(JSON.stringify(doc).match(/SIGNPATH_API_TOKEN/g)?.length, 2);
+  for (const request of requests) {
+    assert.equal(request.with["api-token"], "${{ secrets.SIGNPATH_API_TOKEN }}");
+    assert.equal(request.with["signing-policy-slug"], "${{ inputs.signing_policy }}");
+    assert.equal(request.with["wait-for-completion"], true);
+    const upload = steps[steps.indexOf(request) - 1];
+    assert.match(upload.uses, /^actions\/upload-artifact@/);
+    assert.equal(request.with["github-artifact-id"], "${{ steps." + upload.id + ".outputs.artifact-id }}");
+    assert.match(steps[steps.indexOf(request) + 1].run, /verify-authenticode\.ps1/);
+  }
+});
+
 test("a release job that reads a secret runs only on GitHub's runners", () => {
   const readers = [];
   for (const name of ["release.yml", "linux.yml", "windows.yml"]) {
