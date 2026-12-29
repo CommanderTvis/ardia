@@ -8,6 +8,7 @@ type Outcome = Option<Result<Imported, Failure>>;
 
 const GONE: &str = "/gone/with/the/earlier/app";
 const STAMP: u128 = 31;
+const POWER_LOSS: &str = "the machine lost power";
 
 #[derive(Clone, Copy, Debug)]
 enum Start {
@@ -28,7 +29,7 @@ impl Start {
             Start::FailsThenCrashes(step, crash) => (at == step, at == crash),
         };
         if crashes {
-            std::panic::resume_unwind(Box::new("the machine lost power"));
+            std::panic::resume_unwind(Box::new(POWER_LOSS));
         }
         match fails {
             true => Err(std::io::Error::other("the disk filled")),
@@ -39,7 +40,11 @@ impl Start {
     fn run(self, earlier: &Earlier, root: &Path, data: &Path) -> Outcome {
         let hook = |at| self.step(at);
         let import = || import_with(earlier, root, data, STAMP, &hook);
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(import)).ok()
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(import)) {
+            Ok(outcome) => Some(outcome),
+            Err(stop) if stop.downcast_ref() == Some(&POWER_LOSS) => None,
+            Err(bug) => std::panic::resume_unwind(bug),
+        }
     }
 }
 
