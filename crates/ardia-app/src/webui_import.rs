@@ -278,6 +278,7 @@ pub fn import_with(
         in_the_way,
         undoable: !interrupted,
         originals_aside: false,
+        unsaved: false,
     };
     if let Err(problem) = moves.save(earlier, data_dir) {
         if !interrupted {

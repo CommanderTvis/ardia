@@ -431,7 +431,7 @@ fn fresh_nightly_start() -> tempfile::TempDir {
 
 const ASIDE_MOVES: usize = 2;
 const MOVES_IN: usize = 3;
-const FIRST_MOVE_IN: usize = ASIDE_MOVES + 2;
+const FIRST_MOVE_IN: usize = ASIDE_MOVES + 3;
 const MARKER_STEP: usize = FIRST_MOVE_IN + MOVES_IN;
 const AFTER_MARKER: usize = MARKER_STEP + 1;
 

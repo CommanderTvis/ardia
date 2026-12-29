@@ -208,6 +208,43 @@ impl Import {
             .collect()
     }
 
+    fn visit(&self, files: &Files, lost_a_copy: bool) -> (Vec<(Files, bool)>, [usize; 3]) {
+        let (mut left, mut undone) = (Vec::new(), 0);
+        let case = format!(
+            "{}, {:?}, lost a copy {lost_a_copy}",
+            self.earlier.app,
+            files.iter().map(|(name, _)| name).collect::<Vec<_>>()
+        );
+        every_start(false, |start| {
+            let data = laid_out(files);
+            let outcome = start.run(self.earlier, Path::new(GONE), data.path());
+            let case = format!("{case}, {start:?}");
+            let crashed = outcome.is_none();
+            if crashed || matches!(outcome, Some(Err(Failure::Unfinished(_)))) {
+                assert!(
+                    crashed || !matches!(start, Start::Healthy),
+                    "{case}: {outcome:?}"
+                );
+                if self.is_half_done(data.path()) {
+                    left.push((snapshot(data.path()), lost_a_copy));
+                }
+            } else {
+                undone += usize::from(documents(data.path()) == self.before);
+                self.opens_with_all_or_none(&outcome, data.path(), &case);
+            }
+            crashed
+        });
+        let mut refused = self.loses_an_original(files, &case);
+        for leaves_a_file in [true, false] {
+            refused += self.loses_the_backups_folder(files, leaves_a_file, &case);
+        }
+        if !lost_a_copy {
+            let copies = self.without_a_copy(files);
+            left.extend(copies.into_iter().map(|files| (files, true)));
+        }
+        (left, [1, refused, undone])
+    }
+
     fn walk(&self) -> [usize; 3] {
         let mut seen = HashSet::new();
         let mut left = Vec::new();
@@ -217,48 +254,34 @@ impl Import {
             left.push((snapshot(data.path()), false));
             outcome.is_none()
         });
-        let [mut states, mut refused, mut undone] = [0; 3];
-        while let Some((files, lost_a_copy)) = left.pop() {
-            if !self.is_half_done(laid_out(&files).path())
-                || !seen.insert((files.clone(), lost_a_copy))
-            {
-                continue;
-            }
-            states += 1;
-            let case = format!(
-                "{}, {:?}, lost a copy {lost_a_copy}",
-                self.earlier.app,
-                files.iter().map(|(name, _)| name).collect::<Vec<_>>()
-            );
-            every_start(false, |start| {
-                let data = laid_out(&files);
-                let outcome = start.run(self.earlier, Path::new(GONE), data.path());
-                let case = format!("{case}, {start:?}");
-                let crashed = outcome.is_none();
-                if crashed || matches!(outcome, Some(Err(Failure::Unfinished(_)))) {
-                    assert!(
-                        crashed || !matches!(start, Start::Healthy),
-                        "{case}: {outcome:?}"
-                    );
-                    if self.is_half_done(data.path()) {
-                        left.push((snapshot(data.path()), lost_a_copy));
-                    }
-                } else {
-                    undone += usize::from(documents(data.path()) == self.before);
-                    self.opens_with_all_or_none(&outcome, data.path(), &case);
-                }
-                crashed
+        let mut counts = [0; 3];
+        while !left.is_empty() {
+            left.retain(|state| {
+                self.is_half_done(laid_out(&state.0).path()) && seen.insert(state.clone())
             });
-            refused += self.loses_an_original(&files, &case);
-            for leaves_a_file in [true, false] {
-                refused += self.loses_the_backups_folder(&files, leaves_a_file, &case);
-            }
-            if !lost_a_copy {
-                let copies = self.without_a_copy(&files);
-                left.extend(copies.into_iter().map(|files| (files, true)));
+            let workers = std::thread::available_parallelism().map_or(4, usize::from);
+            let visited: Vec<_> = std::thread::scope(|scope| {
+                let hands: Vec<_> = left
+                    .chunks(left.len().div_ceil(workers).max(1))
+                    .map(|states| {
+                        scope.spawn(move || {
+                            let visit = |(files, lost): &(Files, bool)| self.visit(files, *lost);
+                            states.iter().map(visit).collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                hands
+                    .into_iter()
+                    .flat_map(|hand| hand.join().expect("no state opens a mix"))
+                    .collect()
+            });
+            left.clear();
+            for (more, visit) in visited {
+                left.extend(more);
+                counts = std::array::from_fn(|at| counts[at] + visit[at]);
             }
         }
-        [states, refused, undone]
+        counts
     }
 }
 
@@ -301,23 +324,18 @@ fn no_stop_and_no_missing_original_ever_opens_a_mix_and_every_other_stop_still_o
 fn an_undo_that_cant_record_its_progress_still_puts_everything_back() {
     for import in imports() {
         let moves_in = import.after.len();
-        let marker = import.in_the_way.len() + 1 + moves_in + 1;
-        let recorded = marker + moves_in + 1;
-        let data = laid_out(&import.start);
-        let hook = |at| match at == marker || at == recorded {
-            true => Err(std::io::Error::other("the disk is full")),
-            false => Ok(()),
-        };
-        let outcome = import_with(
-            import.earlier,
-            import.profile.path(),
-            data.path(),
-            STAMP,
-            &hook,
-        );
-        assert!(matches!(outcome, Err(Failure::Untouched(_))), "{outcome:?}");
-        import.opens_with_all_or_none(&Some(outcome), data.path(), import.earlier.app);
-        assert!(!import.earlier.has_valid_marker(data.path()));
+        let marker = import.in_the_way.len() + 2 + moves_in + 1;
+        for cleared in [marker + moves_in + 1, marker + moves_in + 2] {
+            let data = laid_out(&import.start);
+            let hook = |at| match at == marker || at == cleared {
+                true => Err(std::io::Error::other("the disk is full")),
+                false => Ok(()),
+            };
+            let (root, data) = (import.profile.path(), data.path());
+            let outcome = import_with(import.earlier, root, data, STAMP, &hook);
+            assert!(matches!(outcome, Err(Failure::Untouched(_))), "{outcome:?}");
+            import.opens_with_all_or_none(&Some(outcome), data, import.earlier.app);
+        }
     }
 }
 

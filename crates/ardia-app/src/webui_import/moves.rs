@@ -66,6 +66,8 @@ pub(super) struct Moves {
     pub(super) undoable: bool,
     #[serde(default)]
     pub(super) originals_aside: bool,
+    #[serde(skip)]
+    pub(super) unsaved: bool,
 }
 
 type Next<'a> = &'a mut dyn FnMut() -> std::io::Result<()>;
@@ -145,16 +147,16 @@ impl Moves {
         originals_aside: bool,
         next: Next<'_>,
     ) -> std::io::Result<()> {
-        if self.originals_aside == originals_aside {
+        if self.originals_aside == originals_aside && !self.unsaved {
             return Ok(());
         }
         next()?;
         self.originals_aside = originals_aside;
-        let saved = self.save(earlier, data_dir);
-        if saved.is_err() {
-            self.originals_aside = !originals_aside;
-        }
-        saved
+        self.unsaved = true;
+        self.save(earlier, data_dir)?;
+        next()?;
+        self.unsaved = false;
+        Ok(())
     }
 
     fn imported(
