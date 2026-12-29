@@ -768,7 +768,7 @@ private fun GridTile(
                         }
                     },
             ) {
-                val shown = picture
+                val shown = picture?.takeUnless { tab.isPrivate }
                 if (shown != null) {
                     Image(bitmap = shown, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
                 } else {
@@ -904,7 +904,7 @@ private fun DeckCard(
                         )
                     },
             ) {
-                val shown = picture
+                val shown = picture?.takeUnless { tab.isPrivate }
                 if (shown != null) {
                     Image(bitmap = shown, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
                 } else {
