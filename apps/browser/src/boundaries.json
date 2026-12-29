@@ -4380,7 +4380,7 @@
         "crates/ardia-app/src/system_probe/linux_login.rs#linux_escape_exec",
         "crates/ardia-app/src/system_probe/linux_login/unix.rs#linux_set_open_at_login_in",
         "crates/ardia-app/src/system_probe/linux_nix.rs#repair_saved_entry",
-        "crates/ardia-app/src/system_probe/linux_nix_tests.rs#other_entries_keep_the_program_they_name",
+        "crates/ardia-app/src/system_probe/linux_browser.rs#other_entries_keep_the_program_they_name",
         "crates/ardia-app/src/system_probe/windows_login.rs#windows_run_command",
         "crates/ardia-app/src/system_probe/windows_login.rs#windows_run_value_matches"
       ],

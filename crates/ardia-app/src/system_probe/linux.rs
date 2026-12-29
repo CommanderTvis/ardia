@@ -18,10 +18,6 @@ mod browser;
 #[path = "linux_nix.rs"]
 mod nix;
 
-#[cfg(test)]
-#[path = "linux_nix_tests.rs"]
-mod nix_tests;
-
 pub fn settings_can_change_system() -> bool {
     !is_login_item_isolated() && !is_flatpak() && browser_settings_tool().is_some()
 }
