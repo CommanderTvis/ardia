@@ -134,3 +134,23 @@ test("every Python test that writes to a git repository in a scratch folder uses
   const unusual = files.filter((file) => pythonWithoutTheHelper(readFileSync(join(repo, file), "utf8")));
   assert.deepEqual(unusual, Object.keys(NO_UPKEEP), "import scripts/lib/scratch_git.py, or say here why git never starts its maintenance");
 });
+
+const SETS_SDKROOT = /\bSDKROOT\s*:(?!\s*undefined\b)/;
+const SETS_DEVELOPER_DIR = /\bDEVELOPER_DIR\s*:(?!\s*undefined\b)/;
+const UNSETS_SDKROOT = /\bunset\b[^\n;]*\bSDKROOT\b|\benv\b[^\n;]*-u\s+SDKROOT\b/;
+const UNSETS_DEVELOPER_DIR = /\bunset\b[^\n;]*\bDEVELOPER_DIR\b|\benv\b[^\n;]*-u\s+DEVELOPER_DIR\b/;
+
+function unguardedAppleSdkEnv(text) {
+  return (SETS_SDKROOT.test(text) && !UNSETS_SDKROOT.test(text))
+    || (SETS_DEVELOPER_DIR.test(text) && !UNSETS_DEVELOPER_DIR.test(text));
+}
+
+test("every test that sets a fake SDKROOT or DEVELOPER_DIR unsets it before Apple xcrun shims like /usr/bin/git", () => {
+  assert.ok(unguardedAppleSdkEnv('run([], { env: { SDKROOT: "/sdk/MacOSX.sdk" } });'));
+  assert.ok(unguardedAppleSdkEnv('const env = { DEVELOPER_DIR: fakeDir };'));
+  assert.ok(!unguardedAppleSdkEnv('tool("git", "unset SDKROOT DEVELOPER_DIR\\nexec git \\"$@\\""); run([], { env: { SDKROOT: "/sdk/MacOSX.sdk" } });'));
+  assert.ok(!unguardedAppleSdkEnv('exec env -u DEVELOPER_DIR python3 -c ""; const env = { DEVELOPER_DIR: fakeDir };'));
+  const files = execFileSync("git", ["-C", repo, "ls-files", "-z", "*.test.mjs", "*.test.cjs", "*.test.js", "*.test.ts"], { encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter((file) => file && file !== "scripts/lib/scratch-git.test.mjs" && existsSync(join(repo, file)));
+  const unguarded = files.filter((file) => unguardedAppleSdkEnv(readFileSync(join(repo, file), "utf8")));
+  assert.deepEqual(unguarded, [], "wrap git/python3 with unset SDKROOT/DEVELOPER_DIR (or env -u) so macOS /usr/bin shims never trigger the Command Line Tools installer popup");
+});
