@@ -971,7 +971,7 @@ fun TabFace(tab: Tab, title: String, tone: Color?, glances: Boolean = false) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(tone ?: scheme.surfaceContainerHigh, scheme.surfaceContainerLow))),
+            .background(Brush.verticalGradient(listOf(tone?.takeUnless { tab.isPrivate } ?: scheme.surfaceContainerHigh, scheme.surfaceContainerLow))),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(16.dp)) {
