@@ -38,7 +38,8 @@ fn from_chromium(line: &str) -> Option<Rejection<'_>> {
     let (code, rest) = rest.split_once([' ', '.'])?;
     let object = rest
         .strip_prefix("on interface ")
-        .and_then(|rest| rest.split(' ').next());
+        .and_then(|rest| rest.split_once(' '))
+        .map(|(object, _)| object);
     Some(Rejection {
         object,
         code: code.parse().ok()?,

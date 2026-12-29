@@ -395,6 +395,11 @@ fn a_crash_after_a_wayland_error_names_what_was_rejected_and_on_which_desktop() 
             json!(["protocol", null, 7, "Hyprland"]),
         ),
         (
+            "Fatal Wayland protocol error 3 on interface zwp_keyboard_s",
+            "sway",
+            json!(["protocol", null, 3, "sway"]),
+        ),
+        (
             "[destroyed object]: error 2: secret",
             "X-Cinnamon",
             json!(["protocol", null, 2, "other"]),
