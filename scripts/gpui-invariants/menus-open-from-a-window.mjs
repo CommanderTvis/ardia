@@ -16,7 +16,13 @@ function lastArgument(code, from) {
   return found.map((argument) => argument.trim()).filter(Boolean).at(-1);
 }
 
-const opensWithoutAView = (code) => [...code.matchAll(call)].some((match) => /^None(::<.*>)?$/.test(lastArgument(code, match.index + match[0].length)));
+const opensWithoutAView = (code) => [...code.matchAll(call)].some((match) => /^None(::<.*>)?$/s.test(lastArgument(code, match.index + match[0].length)));
+
+test("the menu check reads the whole call, however its view is written", () => {
+  const opens = (view) => opensWithoutAView(`menu.popUpMenuPositioningItem_atLocation_inView(\n    None,\n    NSPoint::new(f64::from(f32::from(x)), 20.0),\n    ${view},\n);`);
+  for (const view of ["None", "None::<&NSView>", "None::<\n        &NSView\n    >"]) assert.equal(opens(view), true, view);
+  for (const view of ["Some(&view)", "view.as_deref()"]) assert.equal(opens(view), false, view);
+});
 
 test("a native menu opens from a window's view, so it shows over another app's full screen (#10802)", () => {
   const sources = execFileSync("git", ["-C", root, "grep", "-l", "--untracked", "popUpMenuPositioningItem_atLocation_inView", "--", "crates/*.rs", "third_party/gpui/*.rs"], { encoding: "utf8" }).split("\n").filter(Boolean);
