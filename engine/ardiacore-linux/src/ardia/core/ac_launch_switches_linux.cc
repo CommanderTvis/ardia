@@ -23,6 +23,7 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "chrome/browser/ardia/ac_ipc_channel.h"  // nogncheck
@@ -47,6 +48,8 @@ constexpr char kRustParserFeatures[] =
     "UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust";
 constexpr char kProfileDiskCacheBytes[] = "536870912";
 constexpr size_t kVersionLimit = 64;
+constexpr char kRestartLaunchArgumentSwitch[] = "ardia-restart-launch-argument-";
+constexpr const char* kAsksAChromiumRestartDrops[] = {"app", "app-id", "guest", "incognito"};
 
 LinuxPackageInfo& PackageStorage() {
   static base::NoDestructor<LinuxPackageInfo> package;
@@ -81,6 +84,39 @@ std::vector<std::string>& OriginalLaunchArgs() {
 std::vector<std::string>& AppLaunchArgs() {
   static base::NoDestructor<std::vector<std::string>> args;
   return *args;
+}
+
+std::string RestartLaunchArgumentSwitch(size_t index) {
+  return kRestartLaunchArgumentSwitch + base::NumberToString(index);
+}
+
+void RestoreLaunchAfterRestart(base::CommandLine* command_line) {
+  std::vector<std::string> typed = {command_line->argv().front()};
+  for (std::string name = RestartLaunchArgumentSwitch(1); command_line->HasSwitch(name);
+       name = RestartLaunchArgumentSwitch(typed.size())) {
+    typed.push_back(command_line->GetSwitchValueNative(name));
+    command_line->RemoveSwitch(name);
+  }
+  if (typed.size() == 1) {
+    return;
+  }
+  const base::CommandLine asked(typed);
+  for (const char* name : kAsksAChromiumRestartDrops) {
+    if (asked.HasSwitch(name)) {
+      command_line->AppendSwitchNative(name, asked.GetSwitchValueNative(name));
+    }
+  }
+  if (const auto arguments = asked.GetArgs(); !arguments.empty()) {
+    command_line->AppendArgNative("--");
+    for (const auto& argument : arguments) {
+      command_line->AppendArgNative(argument);
+    }
+  }
+  if (command_line->HasSwitch(switches::kUserDataDir)) {
+    typed.insert(typed.begin() + 1, std::string("--") + switches::kUserDataDir + "=" +
+                                        command_line->GetSwitchValueNative(switches::kUserDataDir));
+  }
+  AppLaunchArgs() = std::move(typed);
 }
 
 std::optional<std::string> NonEmptyVariable(base::Environment& environment, const std::string& name) {
@@ -307,6 +343,12 @@ void CaptureLinuxLaunchArgs() {
   }
 }
 
+void CarryLinuxLaunchAcrossRestart(base::CommandLine* command_line) {
+  for (size_t i = 1; i < AppLaunchArgs().size(); ++i) {
+    command_line->AppendSwitchNative(RestartLaunchArgumentSwitch(i), AppLaunchArgs()[i]);
+  }
+}
+
 namespace {
 
 std::string_view TrimTrailingASCII(std::string_view entry) {
@@ -475,6 +517,7 @@ void InitializeLinuxLaunchConfig() {
   auto* command = base::CommandLine::ForCurrentProcess();
   AppLaunchArgs() =
       linux_app::LaunchArgsFromProgram(original_args, command->argv().front());
+  RestoreLaunchAfterRestart(command);
   const std::vector<std::string> launch_argv =
       AppLaunchArgs().empty() ? command->argv() : AppLaunchArgs();
   const std::string cli_data_dir = linux_app::DataDirSwitchValue(

@@ -1970,6 +1970,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     command_line->RemoveSwitch(kSharedWaylandDisplaySwitch);
     command_line->AppendSwitchASCII("ozone-platform", "x11");
     command_line->AppendSwitch(kWaylandFellBackSwitch);
+    CarryLinuxLaunchAcrossRestart(command_line);
     return true;
   }
 
