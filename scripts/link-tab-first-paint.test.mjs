@@ -17,22 +17,26 @@ function ask({ contentType = "text/html", readyState = "complete", painted = fal
     requestAnimationFrame: (run) => frames.push(run),
     post: (kind, value) => posted.push(value),
   });
-  while (frames.length > 0) frames.shift()();
-  return posted;
+  return { posted, frame: () => frames.splice(0).forEach((run) => run()) };
 }
 
 test("a page that has painted content says so at once, loaded or not", () => {
-  assert.deepEqual(ask({ painted: true }), ["true"]);
-  assert.deepEqual(ask({ painted: true, readyState: "loading" }), ["true"]);
+  assert.deepEqual(ask({ painted: true }).posted, ["true"]);
+  assert.deepEqual(ask({ painted: true, readyState: "loading" }).posted, ["true"]);
 });
 
 test("a web page that finished loading with no content has not painted", () => {
   for (const page of [{}, { contentType: "application/xhtml+xml" }, { url: "about:blank" }, { url: "data:text/html," }, { url: "file:///page.html" }]) {
-    assert.deepEqual(ask(page), ["false"], `${JSON.stringify(page)} can still add its content, so the opener stays up`);
+    assert.deepEqual(ask(page).posted, ["false"], `${JSON.stringify(page)} can still add its content, so the opener stays up`);
   }
 });
 
 test("a loaded document that never reports a contentful paint answers after two frames", () => {
-  assert.deepEqual(ask({ contentType: "application/pdf" }), ["true"]);
-  assert.deepEqual(ask({ contentType: "application/pdf", readyState: "loading" }), ["false"]);
+  const { posted, frame } = ask({ contentType: "application/pdf" });
+  assert.deepEqual(posted, []);
+  frame();
+  assert.deepEqual(posted, [], "the first frame's callback runs before that frame is on screen");
+  frame();
+  assert.deepEqual(posted, ["true"]);
+  assert.deepEqual(ask({ contentType: "application/pdf", readyState: "loading" }).posted, ["false"]);
 });

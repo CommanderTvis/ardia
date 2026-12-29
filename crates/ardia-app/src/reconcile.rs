@@ -1410,6 +1410,7 @@ impl AppCoordinator {
                 continue;
             }
             self.note_tab_left_screen(tab);
+            self.bridge.lock().first_paint_waits.end(tab);
             if let Some(engine_tab) = self.engine_tab(tab) {
                 self.cancel_scroll_for_engine_tab(engine_tab);
                 if !app_owned {
@@ -3703,9 +3704,9 @@ mod little_frame_tests {
         let MacLinkTab {
             app,
             engine,
+            opener,
             tab,
             now,
-            ..
         } = mac_link_tab();
         engine
             .gate()
@@ -3731,8 +3732,16 @@ mod little_frame_tests {
             Some(true),
             "the hold ends at its own limit, so a page that never paints counts as timed out"
         );
-        *now.lock() += ardia_ui::window::switch_hold::SWITCH_HOLD_TIMEOUT;
-        assert_eq!(reads_undrawn(&app, &tab), Some(false));
+        for next in [&opener, &tab] {
+            let tab = next.clone();
+            app.store().dispatch(Action::ActivateTab { tab }).unwrap();
+            settle_app(&app);
+        }
+        assert_eq!(
+            reads_undrawn(&app, &tab),
+            Some(false),
+            "coming back to a tab that was left unpainted doesn't hold the switch again"
+        );
         assert_eq!(asked(), before + 1);
     }
 
