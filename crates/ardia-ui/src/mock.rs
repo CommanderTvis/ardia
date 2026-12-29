@@ -33,6 +33,7 @@ use crate::window::lost_screen::{Sighting, WindowSight};
 
 mod find;
 mod new_tab;
+mod page_slots;
 mod plugins;
 mod profiles;
 mod window_sight;
@@ -355,7 +356,7 @@ struct Recorded {
     window_sights_asked: usize,
     toasts_shown: Vec<(WindowId, u64)>,
     editing_pages: HashMap<TabId, Option<bool>>,
-    page_slots: Vec<(TabId, ardia_engine::Rect)>,
+    page_slots: Vec<(TabId, ardia_engine::PageSlot)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
     mounted_viewports: HashMap<WindowId, Vec<TabId>>,
     page_presses: std::collections::HashSet<WindowId>,
@@ -407,6 +408,7 @@ struct Recorded {
     devtools_sizes: Vec<[f32; 2]>,
     page_focus_refused: std::collections::HashSet<TabId>,
     page_focus_asks: Vec<TabId>,
+    toast_commands: Vec<String>,
     keyboard: keyboard::KeyboardHolder,
     pages_to_refocus: Vec<(WindowId, TabId)>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
@@ -538,20 +540,6 @@ impl MockUiHost {
             .get(window)
             .cloned()
             .unwrap_or_default()
-    }
-
-    pub fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
-        self.recorded.lock().page_slots.clone()
-    }
-
-    pub fn measured_page_holes_for(&self, tab: &TabId) -> Vec<ardia_engine::PageHole> {
-        self.recorded
-            .lock()
-            .page_holes
-            .iter()
-            .filter(|(cut, _)| cut == tab)
-            .map(|(_, hole)| *hole)
-            .collect()
     }
 
     pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
@@ -1006,10 +994,6 @@ impl MockUiHost {
 
     pub fn refuse_page_focus(&self, tab: TabId) {
         self.recorded.lock().page_focus_refused.insert(tab);
-    }
-
-    pub fn page_focus_asks(&self) -> Vec<TabId> {
-        self.recorded.lock().page_focus_asks.clone()
     }
 
     pub fn commit_document(&self, window: WindowId, tab: TabId) {
@@ -1978,6 +1962,11 @@ impl UiHost for MockUiHost {
         self.recorded.lock().tracks_page_slots
     }
 
+    fn toast_command(&self, command: &str) -> bool {
+        self.recorded.lock().toast_commands.push(command.to_owned());
+        false
+    }
+
     fn page_views_never_attach(&self) -> bool {
         self.recorded.lock().page_views_never_attach
     }
@@ -2023,7 +2012,7 @@ impl UiHost for MockUiHost {
     fn page_slots(
         &self,
         _: WindowId,
-        frames: Vec<(TabId, ardia_engine::Rect)>,
+        frames: Vec<(TabId, ardia_engine::PageSlot)>,
         holes: Vec<(TabId, ardia_engine::PageHole)>,
     ) {
         let mut recorded = self.recorded.lock();
@@ -2455,6 +2444,7 @@ impl UiHost for MockUiHost {
                     recorded.imports
                 };
                 let mut progress = ImportProgress::new(run, &plan.source_name, stages);
+                progress.source_id.clone_from(&plan.source_id);
                 progress.preparing = plan.profiles.len().max(1);
                 if let Some(first) = progress.stages.first_mut() {
                     first.state = StageState::Running;
