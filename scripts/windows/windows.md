@@ -46,6 +46,28 @@ old one, and a scratch folder never opens a real instance's file. Turning sync o
 shaped like a new name (`x` or `h` followed only by hex digits) is not looked up under the old name, so it can't be
 mistaken for another device's file.
 
+## Data from the web-based versions (0.2.49 to 0.2.50-nightly.1)
+
+Those versions kept everything in `%LOCALAPPDATA%\Ardia WebUI`. The first normal start of the GPUI app takes it over (#18882):
+
+- **Browser profile**: before Chromium starts, `main.cc` `BringBackWebUIProfile` asks `ArdiaApp.dll`
+  (`webui_return.rs`) to copy `Chromium` to `%LOCALAPPDATA%\Ardia\User Data` with `ardia-shell-migration`. The
+  web version's `Ardia default` becomes `Default`. What `User Data` already held is kept in `webui-return-kept`, and
+  `webui-return.json` is written last. The next start finishes a stopped copy from its own
+  staged files, without reading the web version's folder again. If that fails, everything is put back as it was before
+  the copy, so Ardia opens with all of the profiles or none of them (#19035). Should that fail too, the next start goes on.
+  `main.cc` only asks while `Ardia WebUI\Chromium\Local State` exists, so a stopped copy isn't finished if that whole
+  folder is deleted in between (#19084).
+- **Documents**: tabs, bookmarks, settings, the sync key and connected accounts follow through the import Linux uses
+  (`webui_import.rs`, `scripts/linux/linux-port.md`), once the profile is there. The marker is
+  `windows-webui-imported.json`, and what was in the way goes to `Backups\before-windows-webui-import-<ms>`.
+- Nothing in `Ardia WebUI` is changed, so an older version still finds its data. While the profile is copied, Ardia holds
+  that folder's `lockfile`, so the older version can't start in between.
+- Someone who already used the GPUI app (`ardia.lock` exists) keeps what they have: nothing is taken over by itself.
+- A copy that fails, or waits 30 seconds for an earlier Ardia that is still open, is tried on at most 5 starts, and Ardia
+  opens without the data each time. What was done in between is kept aside too once the copy works. Only a copy that
+  stopped with a profile half swapped goes on after that. The documents have the same limit.
+
 ## Updates (GPUI)
 
 An installed GPUI build (`unins000.exe` beside `Ardia.exe`, and an `Ardia.build.json` naming this CPU's `gpui` shell)
@@ -106,20 +128,14 @@ app path (named after the React Native app it first loaded), taken with `--ardia
 the launcher, is the one every GPUI install uses.
 The bullets below that name the React Native app describe what it did, for an upgrade from it.
 
-- A page that other windows fully cover stops drawing, as on the Mac, and starts again when any part of it shows (#14043).
-  Chromium's own window tracker decides it from system events, and also looks again about once a second while any page
-  window is shown, covered or not, because Windows sends no event when a window turns see-through or solid in place.
-  It stops looking when every page window is closed, hidden, minimised or on another virtual desktop, and while the
-  screen is locked or off or the PC sleeps. It uses `src/ardia/win/occlusion_policy.h` under
-  `scripts/windows/engine` to choose what counts as cover. When something can't be read, the page keeps drawing. These
-  never count as cover: Ardia's own Peek, menus and dialogs, and other apps' windows that may be see-through
-  (`WS_EX_NOREDIRECTIONBITMAP`, which some Windows 11 machines use for Chrome and other Chromium windows), are on
-  another desktop, or are tool or borderless popup windows. Measure with both Notepad and an ordinary Chrome window as
-  the cover. A background launch keeps covered pages drawing unless `ARDIA_INSTANCE` turns `allowOcclusion` on, bare or with a value, as on the Mac.
+- Both Windows launch paths keep native window occlusion off (#18918). A rectangle can cover a page while the page
+  still shows through it. A window can also change its backdrop or opacity without moving. Keep drawing until the
+  engine can prove the page is invisible and resume with a correctly sized frame.
 - Features the engine turns off at launch (`AddLaunchSwitches` in `scripts/windows/engine/src/ardia/win/main.cc`,
   appended to any `--disable-features` the launcher passed, which a launcher's `--enable-features` can't undo):
-  `SettingsGlowupJourneys` (engine `windows-engine-20261117-9`, #2326). It feeds Chrome's own guided
-  tours, which Ardia never shows, and its chrome://settings handlers CHECK for a tracked browser view in the tab's window, which a hidden page window doesn't have. The Mac turns it off too (#2289). The
+  `CalculateNativeWinOcclusion`, and `SettingsGlowupJourneys` (engine `windows-engine-20261117-9`, #2326). The latter
+  feeds Chrome's own guided tours, which Ardia never shows, and its chrome://settings handlers CHECK for a tracked
+  browser view in the tab's window, which a hidden page window doesn't have. The Mac turns it off too (#2289). The
   `engine settings:` self-checks change a search engine, a site permission, the theme and browsing data through
   chrome://settings in shown, private, pop-up and hidden pages and ask the engine for the page after each. Both
   `AddLaunchSwitches` and `BeforeWebUIChromeMain` also disable `MemoryMeasurementInFreezingPolicy` (`launch_features.h`

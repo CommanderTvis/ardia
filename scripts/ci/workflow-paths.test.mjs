@@ -754,7 +754,15 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   assert.equal(macos.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS, "-C link-arg=-Wl,-no_deduplicate");
   const gpuiJobs = YAML.parse(workflow("gpui.yml")).jobs;
   const windows = gpuiJobs["windows-build"];
-  assert.equal(windows.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, "-C link-arg=/DEBUG:NONE");
+  assert.equal(windows.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, "-C link-arg=/DEBUG:NONE -C link-arg=/DEBUG:SYMTAB");
+  assert.doesNotMatch(JSON.stringify(windows.steps), /crash-dumps|\.dmp/, "a crash dump holds the whole environment, and anyone can download an artifact");
+  const uploads = windows.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).flatMap((step) => step.with.path.trim().split("\n"));
+  assert.ok(uploads.length > 0);
+  const cannotHoldDumps = (path) => /^\$\{\{ runner\.temp \}\}\/gpui-(?!crash)[\w.-]+$/.test(path.trim().replace(/\$\{\{ steps\.[\w.-]+ \}\}/g, "x"));
+  for (const path of uploads) assert.ok(cannotHoldDumps(path), `${path} could include a crash dump`);
+  for (const path of ["", "/", "/*", "/gpui-*", "/gpui-crash-dumps-x", "/gpui-x/..", "/gpui-x/../gpui-crash-dumps-x", "/gpui-[c]rash-dumps-x", "/gpui-${{ env.X }}"]) {
+    assert.ok(!cannotHoldDumps("${{ runner.temp }}" + path), path);
+  }
   assert.equal(windows.env.CARGO_PROFILE_DEV_OPT_LEVEL, "0");
   assert.equal(windows.env.CARGO_PROFILE_DEV_CODEGEN_UNITS, "128");
   assert.equal(gpuiJobs.linux.env.CARGO_PROFILE_DEV_OPT_LEVEL, "0");
@@ -2935,7 +2943,7 @@ test("Mac launch and smoke checkouts contain their harnesses without build or pa
     ...tracked().filter((path) => path.startsWith(".agents/skills/release/scripts/"))];
   assert.equal(jobs["intel-launch"]["runs-on"], "blacksmith-6vcpu-macos-27");
   assert.deepEqual(selected("intel-launch", tracked()).sort(), launch.sort());
-  for (const id of ["intel-launch", "gpui-smoke", "gpui-update-smoke"]) {
+  for (const id of ["intel-launch", "gpui-smoke", "gpui-smoke-rn", "gpui-update-smoke"]) {
     assert.equal(checkout(id)["fetch-depth"], 1);
     assert.equal(checkout(id)["persist-credentials"], false);
     assert.match(jobs[id].steps[0].run, /git config --global checkout.workers 0/);
@@ -2944,12 +2952,30 @@ test("Mac launch and smoke checkouts contain their harnesses without build or pa
   }
 });
 
+test("the two carryover jobs differ only in their half and the cache they save, and the one that downloads every zip saves them", () => {
+  const { jobs } = YAML.parse(workflow("release.yml"));
+  const saves = (step) => step.uses?.startsWith("actions/cache/save@");
+  const { steps: gpuiSteps, env: gpuiEnv, ...gpui } = jobs["gpui-smoke"];
+  const { steps: nativeSteps, env: nativeEnv, ...native } = jobs["gpui-smoke-rn"];
+  assert.equal(native["runs-on"], "macos-26");
+  assert.deepEqual(native, gpui);
+  assert.deepEqual([gpuiEnv, nativeEnv], [{ GPUI_SMOKE_SCOPE: "carryover-gpui" }, { GPUI_SMOKE_SCOPE: "carryover-rn" }]);
+  assert.deepEqual(nativeSteps.filter((step) => !saves(step)), gpuiSteps.filter((step) => !saves(step)));
+  const savers = (prefix) => Object.entries(jobs).flatMap(([id, job]) => (job.steps ?? []).filter((step) => saves(step) && step.with.key.startsWith(prefix)).map(() => id));
+  assert.deepEqual(savers("gpui-smoke-zips-v1-"), ["gpui-smoke-rn"]);
+  assert.deepEqual(savers("sparkle-sdk-v1-"), ["gpui-smoke"]);
+  const saved = nativeSteps.find(saves);
+  const restored = nativeSteps.find((step) => step.id === "smoke-zips");
+  assert.equal(saved.if, "${{ success() && steps.smoke-zips.outputs.cache-hit != 'true' }}");
+  assert.deepEqual([saved.with.key, saved.with.path], [restored.with.key, restored.with.path]);
+});
+
 test("a release job restores the keychain settings whenever it saved them, and only then", () => {
   const { jobs } = YAML.parse(workflow("release.yml"));
   const at = (steps, call) => steps.findIndex((step) => step.run?.includes(call));
   const saving = Object.keys(jobs).filter((id) => at(jobs[id].steps ?? [], "save_keychains ") >= 0);
   const restoring = Object.keys(jobs).filter((id) => at(jobs[id].steps ?? [], "restore_keychains ") >= 0);
-  assert.deepEqual(saving, ["gpui-smoke", "gpui-update-smoke"]);
+  assert.deepEqual(saving, ["gpui-smoke", "gpui-smoke-rn", "gpui-update-smoke"]);
   assert.deepEqual(restoring, saving);
   for (const id of saving) {
     const { steps } = jobs[id];
@@ -6883,7 +6909,7 @@ test("Mac release builds reuse preflight engine key and signing/smoke jobs probe
   assert.doesNotMatch(intelKeyMatch[1], /engine-key\.sh/);
   assert.match(intelKeyMatch[2], /key=\$\("\$tree\/engine\/engine-key\.sh" --platform macos\)/);
   assert.doesNotMatch(intelEngine.run.slice(intelKeyMatch.index + intelKeyMatch[0].length), /(?:^|\n)\s*key=/);
-  for (const id of ["sign-package", "intel-sign-package", "gpui-invariants", "gpui-smoke"]) {
+  for (const id of ["sign-package", "intel-sign-package", "gpui-invariants", "gpui-smoke", "gpui-smoke-rn"]) {
     const { steps } = jobs[id];
     const probe = steps.findIndex((s) => s.id === "mac-node");
     const setup = steps.findIndex((s) => s.uses?.startsWith("actions/setup-node@"));
