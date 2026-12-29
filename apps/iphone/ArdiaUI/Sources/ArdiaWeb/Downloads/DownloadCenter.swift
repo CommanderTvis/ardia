@@ -280,14 +280,16 @@ public final class DownloadCenter: NSObject {
     let isPass = passes.remove(id) != nil
     guard let index = items.firstIndex(where: { $0.id == id }), items[index].phase == .running else { return }
     items[index].phase = phase
-    observer?.downloadChanged(items[index])
-    switch phase {
-    case .finished(let file):
-      partialFiles[id] = nil
+    if case .finished = phase {
       let finished = now()
       items[index].finishedAt = finished
       items[index].finishedDate = wallClock()
       lastFinishedAt = finished
+    }
+    observer?.downloadChanged(items[index])
+    switch phase {
+    case .finished(let file):
+      partialFiles[id] = nil
       if isPass { onPass?(file, items[index].isPrivate) }
     case .failed(let reason) where reason != .cancelled:
       if let partial = partialFiles.removeValue(forKey: id) { discardPartial(partial, isPrivate: items[index].isPrivate) }
