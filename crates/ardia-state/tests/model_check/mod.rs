@@ -9,6 +9,7 @@ mod lifecycle;
 mod panes;
 mod profiles;
 mod roundtrip;
+mod split_panes;
 
 use super::common;
 use ardia_state::bookmarks::{BookmarkTree, MAX_BOOKMARK_DEPTH, is_bookmark_uuid};
@@ -57,7 +58,8 @@ fn canonical(s: &BrowserState) -> String {
                 &w.chrome.peek,
                 &w.emptied_profiles,
                 &w.chrome.strip_returns,
-                &w.chrome.strip_detours
+                &w.chrome.strip_detours,
+                &w.chrome.folder_opening
             )
         )
         .unwrap();
@@ -264,6 +266,7 @@ impl Search {
             }
         };
         closed_pins::check(&n.s, &step, &s);
+        split_panes::check(&n.s, &step, &s);
         drop(guard);
         let key: Arc<str> = canonical(&s).into();
         let mut trace = n.trace.clone();
