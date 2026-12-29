@@ -728,7 +728,7 @@ test("a run that only learned which archives lack a build still saves what it le
 
 test("a refused symbol download whose body stays open is let go, so it can't keep the job waiting (#19083)", async () => {
   let letGo = 0;
-  const store = new SymbolStore({ cache: "unused", repo: "ardia-browser/ardia", fetch: async () => new Response(new ReadableStream({ cancel: () => void letGo++ }), { status: 404 }) });
+  const store = new SymbolStore({ cache: join(scratch, "refused"), repo: "ardia-browser/ardia", fetch: async () => new Response(new ReadableStream({ cancel: () => void letGo++ }), { status: 404 }) });
   await assert.rejects(store.get("https://example.invalid/a"), /HTTP 404/);
   assert.equal(letGo, 1);
 });
