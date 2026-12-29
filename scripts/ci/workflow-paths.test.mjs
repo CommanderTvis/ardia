@@ -7266,6 +7266,24 @@ test("a change to any workflow runs the GPUI planner tests", () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("Land and the shepherd use the same documented UI approvers on the default branch", () => {
+  const file = ".github/UI_APPROVERS.td";
+  const logins = repoFile(file).trim().split(/\s+/);
+  assert.deepEqual(logins, ["mantrakp04", "shivamhwp", "araeyn"]);
+  for (const doc of ["AGENTS.md", ".agents/guides/landing.md", ".agents/guides/git-and-prs.md"]) {
+    const text = repoFile(doc);
+    assert.ok(text.includes(file), doc);
+    for (const login of logins) assert.ok(text.includes("@" + login), doc);
+  }
+  const land = YAML.parse(workflow("land.yml")).jobs;
+  const shepherd = YAML.parse(workflow("pr-shepherd.yml")).jobs.shepherd;
+  for (const job of [land.evaluate, land.sweep, shepherd]) {
+    const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+    assert.equal(checkout.ref, "${{ github.event.repository.default_branch }}");
+    assert.ok(checkout["sparse-checkout"].split("\n").some((line) => line === ".github" || line === "/" + file));
+  }
+});
+
 test("every release workflow gates every entry job to its allowlist file", () => {
   const readLogins = (file) =>
     repoFile(file)
