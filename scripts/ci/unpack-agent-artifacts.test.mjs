@@ -254,6 +254,18 @@ test("two copies of a later file use exactly three entries when links can't be m
   for (const name of ["a", "b", "c"]) assert.equal(readFileSync(join(downloaded(dir, "40/agent-check-copies"), name), "utf8"), "data");
 });
 
+test("a skipped link releases its entry but keeps its implied folder charged", real, (t) => {
+  const dir = runner(t);
+  craft(dir, "46/agent-check-first", [["first", "REGTYPE", ""]]);
+  craft(dir, "47/agent-check-fits", [["dir/a", "SYMTYPE", "missing"], ["dir/a", "REGTYPE", "data"], ["b", "REGTYPE", ""]]);
+  craft(dir, "48/agent-check-over", [["extra", "REGTYPE", ""]]);
+  const { status, said } = run(dir, { files: "4", broken: WITHOUT_LINKS });
+  assert.equal(status, 1, said);
+  assert.match(said, /47\/agent-check-fits unpacked/);
+  assert.equal(readFileSync(downloaded(dir, "47/agent-check-fits/dir/a"), "utf8"), "data");
+  assert.match(said, /48\/agent-check-over: the artifacts of one run hold more than 4 files and folders/);
+});
+
 test("writing through a dangling link counts the new file once, even on a repeated write", { skip: real.skip || (windows && "links need a privilege") }, (t) => {
   const dir = runner(t);
   const members = [["link", "SYMTYPE", "target"], ["link", "REGTYPE", "first"], ["extra/child", "REGTYPE", ""]];

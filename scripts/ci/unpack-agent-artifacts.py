@@ -85,11 +85,14 @@ class Archive(tarfile.TarFile):
         return member
 
     def _extract_one(self, tarinfo, path, *args, **kwargs):
-        target = pathlib.Path(path, tarinfo.name)
+        destination = pathlib.Path(path, tarinfo.name)
+        target = destination
         while not os.path.lexists(target):
             self.room.take_entry()
             target = target.parent
         super()._extract_one(tarinfo, path, *args, **kwargs)
+        if (tarinfo.issym() or tarinfo.islnk()) and not os.path.lexists(destination):
+            self.room.files_left += 1
 
     def makefile(self, tarinfo, targetpath):
         if os.path.islink(targetpath) and not os.path.exists(targetpath):
