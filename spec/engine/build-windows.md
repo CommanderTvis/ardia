@@ -378,7 +378,7 @@ a Windows build needs.
 | `chromium-extension-management-policy-hook.patch` | applies | OS-neutral | Calls `ardia::RegisterManagementPolicyProviders`, defined in the Mac-only `chrome/browser/ardia`: `chromium-win-ardia-layer-calls-mac-only.patch` leaves the call out on Windows until that layer builds there |
 | `chromium-extension-sync-installer-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-unpacked-load-path-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
-| `chromium-extension-window-hidden.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
+| `chromium-extension-window-hidden.patch` | applies | OS-neutral | Shared; `ardia_win::Host` sets `g_ardia_hidden_from_extensions` for the windows the app marks with `setInternal`, except the command line's (#18906) |
 | `chromium-active-web-contents-without-active-tab.patch` | applies | OS-neutral | Skips empty strips when collecting active extension targets |
 | `chromium-tpm-metrics-off.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-component-extension-restricted-urls.patch` | applies | OS-neutral | Shared; nothing more |
@@ -522,7 +522,7 @@ a Windows build needs.
 | `chromium-extension-tab-opener.patch` | applies | OS-neutral | Windows reads the opener from the same strip at insertion. |
 | `chromium-extension-tab-activation.patch` | applies (`linux,win`) | OS-neutral | Shared with Linux, not the Mac. `ac_desktop_extension_windows.cc` sets `g_ardia_show_tab_for_extension` and sends the `activation` bridge event (#17973) |
 | `chromium-user-script-listener-per-profile.patch` | applies | OS-neutral | Windows holds a navigation only for its own profile's content scripts, at the request as Linux does. |
-| `chromium-hidden-window-navigate.patch` | applies | OS-neutral | Shared; keeps external navigations out of hidden internal windows when `g_ardia_hidden_from_extensions` is set (#8906), and stays a no-op while both hooks are null on Windows. |
+| `chromium-hidden-window-navigate.patch` | applies | OS-neutral | Shared; keeps external navigations out of hidden internal windows when `g_ardia_hidden_from_extensions` is set (#8906). `ardia_win::Host` sets both hooks, and `g_ardia_allows_hidden_navigate` lets it open its own page there (#18906) |
 | `chromium-web-app-tab-without-click-stays-behind.patch` | left out (`mac`) | Mac only | Only the Mac host lets a show request bring Ardia forward (#18021). Windows takes a web app's tab through a tab offer. |
 | `chromium-hosted-link-preview.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-dma-buf-modifier-bits.patch` | left out (`linux`) | Linux only | Linux graphics buffers |
@@ -534,7 +534,7 @@ a Windows build needs.
 | `chromium-swipe-back-asks-app.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_swipe_back`, null until `Host::Start` installs the shared `ardia::desktop::InstallDesktopSwipeBack` hook (#17057) |
 | `chromium-new-tab-user-gesture.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_new_tab_navigation`, null until the shared `ardia::desktop::DesktopHostCore` installs it (#17859) |
 | `chromium-muted-tab-keeps-media-session.patch` | applies (`linux,win`) | OS-neutral | The Windows app reports media through the shared `ardia::desktop::DesktopTabObserver`, which reads the session this patch keeps (#18675) |
-| `chromium-media-volume-to-app.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_media_volume`, null until the shared `ardia::desktop::DesktopTabObserver` installs it (#18685) |
+| `chromium-media-volume-to-app.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_media_volume`, null until the shared `ardia::desktop::DesktopTabObserver` installs it (#18685). `content::ArdiaControlMediaPlayer` sets a player's volume or speed; only the shared `TryHandleDesktopMediaCommand` calls it (#18778) |
 | `chromium-share-picker-skips-hidden-windows.patch` | applies | OS-neutral | `g_ardia_hidden_from_sharing`, set by `ardia_win::Host`, which records the windows the app marks with `setInternal` (#18834) |
 | `chromium-hosted-omnibox-keyword-provider-only.patch` | applies (`linux,win`) | OS-neutral | Shared (`linux,win`); a hosted normal window (`g_ardia_win_hosts_normal_windows`) has a read-only popup-mode location bar whose `AutocompleteController` builds only the keyword provider, so no hosted tab keeps a `HistoryFuzzyProvider` trie of the profile's history |
 | `chromium-blink-memory-monitor-off.patch` | applies | OS-neutral | Shared; Windows renderers build `HighestPmfReporter` and `memory_usage_monitor_win.cc` like the Mac and Linux, so they stop the same 1 s ping |

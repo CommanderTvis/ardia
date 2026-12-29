@@ -912,7 +912,8 @@ jobs:
             "scripts/windows/pe-imports.test.ps1",
             "scripts/windows/inno-compiler.test.ps1",
             "scripts/windows/smoke-gpui.test.ps1",
-            "scripts/windows/update-verify.test.ps1"
+            "scripts/windows/update-verify.test.ps1",
+            "scripts/windows/verify-authenticode.test.ps1"
           )) {
             $global:LASTEXITCODE = 0
             & $test
@@ -1119,7 +1120,7 @@ jobs:
           cat > node24.sh <<'BASH'
           set -eo pipefail
           is_node24() {
-            "$1" -e "process.exit(process.versions.node.split('.')[0] === '24' ? 0 : 1)"
+            "$1" -e "process.exitCode = process.versions.node.split('.')[0] === '24' ? 0 : 1"
           }
           if is_node24 node; then
             echo > node24.part
@@ -2008,7 +2009,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1,6,7", "2,5", "3,4"]
+        shard: ["1,6,7", "2", "5", "3,4"]
     env:
       SLUG: x64
       FULL: "true"
@@ -2058,7 +2059,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1,6,7", "2,5", "3,4"]
+        shard: ["1,6,7", "2", "5", "3,4"]
     env:
       SLUG: arm64
       FULL: "true"
