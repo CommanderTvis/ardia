@@ -17,7 +17,19 @@ test("the Windows removal commands are exactly the ones Ardia's installer calls 
   const typeKey = /^(Software\\Classes\\)(\.\w+)(\\OpenWithProgids)$/;
   const types = entries.filter(([, key]) => typeKey.test(key));
   const expected = entries.filter((entry) => !types.includes(entry)).map(([, key, name, kind]) => (kind === "key" ? removeKey(key) : removeValue([key], name)));
-  expected.push(`foreach ($type in ${list(types.map(([, key]) => key.match(typeKey)[2]))}) { ${removeValue([types[0][1].replace(typeKey, "$1$$type$3")], types[0][2])} }`);
+  const typesByProgid = new Map();
+  for (const entry of types) {
+    const progid = entry[2];
+    if (!typesByProgid.has(progid)) typesByProgid.set(progid, []);
+    typesByProgid.get(progid).push(entry);
+  }
+  for (const [progid, group] of typesByProgid) {
+    if (group.length === 1) {
+      expected.push(removeValue([group[0][1]], progid));
+    } else {
+      expected.push(`foreach ($type in ${list(group.map(([, key]) => key.match(typeKey)[2]))}) { ${removeValue([group[0][1].replace(typeKey, "$1$$type$3")], progid)} }`);
+    }
+  }
 
   expected.push(removeKey(`Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${setting(/^AppId=\{(.+)$/m)}_is1`));
   expected.push(removeKey(`Software\\Classes\\AppUserModelId\\${setting(/AppUserModelID: "(.+?)"/)}`));

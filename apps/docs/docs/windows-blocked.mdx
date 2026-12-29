@@ -50,8 +50,10 @@ Try **Settings › Apps › Installed apps** in Windows first (**Apps & features
    Remove-Item -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{47A92F18-32B0-4548-A1EF-72C217FE1836}_is1" -Recurse -ErrorAction SilentlyContinue
    Remove-Item -LiteralPath "HKCU:\Software\Clients\StartMenuInternet\Ardia" -Recurse -ErrorAction SilentlyContinue
    Remove-Item -LiteralPath "HKCU:\Software\Classes\ArdiaHTM" -Recurse -ErrorAction SilentlyContinue
+   Remove-Item -LiteralPath "HKCU:\Software\Classes\ArdiaPDF" -Recurse -ErrorAction SilentlyContinue
    Remove-Item -LiteralPath "HKCU:\Software\Classes\AppUserModelId\Ardia.Browser" -Recurse -ErrorAction SilentlyContinue
    Remove-ItemProperty -LiteralPath "HKCU:\Software\RegisteredApplications" -Name "Ardia" -ErrorAction SilentlyContinue
+   Remove-ItemProperty -LiteralPath "HKCU:\Software\Classes\.pdf\OpenWithProgids" -Name "ArdiaPDF" -ErrorAction SilentlyContinue
    foreach ($name in "Ardia", "Ardia WebUI") { $run = (Get-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "$name" -ErrorAction SilentlyContinue).$name; if (($run -replace '"' -replace '\s+--ardia-shell=(webui|rnw)$') -eq "$env:LOCALAPPDATA\Programs\Ardia\Ardia.exe") { Remove-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run", "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" -Name "$name" -ErrorAction SilentlyContinue } }
    foreach ($type in ".htm", ".html", ".shtml", ".svg", ".webp", ".xht", ".xhtml") { Remove-ItemProperty -LiteralPath "HKCU:\Software\Classes\$type\OpenWithProgids" -Name "ArdiaHTM" -ErrorAction SilentlyContinue }
    ```
