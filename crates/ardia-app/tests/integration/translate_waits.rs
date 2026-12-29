@@ -30,6 +30,15 @@ pub fn held_if_asked(model: &Model, target: Option<&str>) -> Option<oneshot::Rec
     Some(released)
 }
 
+pub fn release_all(model: &Model) -> usize {
+    let held = std::mem::take(&mut *model.held.lock());
+    let released = held.len();
+    for one in held {
+        let _ = one.release.send(());
+    }
+    released
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Ask,
@@ -40,13 +49,15 @@ enum Step {
     TimeIsUp,
     Leave,
     Return,
-    Reload,
+    ReloadStarts,
+    ReloadEnds,
     Never,
     AllowAgain,
+    SettingsFile,
     ShowOriginal,
 }
 
-const ALL: [Step; 12] = [
+const ALL: [Step; 14] = [
     Step::Ask,
     Step::AnswerOldest,
     Step::AnswerNewest,
@@ -55,11 +66,34 @@ const ALL: [Step; 12] = [
     Step::TimeIsUp,
     Step::Leave,
     Step::Return,
-    Step::Reload,
+    Step::ReloadStarts,
+    Step::ReloadEnds,
     Step::Never,
     Step::AllowAgain,
+    Step::SettingsFile,
     Step::ShowOriginal,
 ];
+
+const SECOND_STEPS: [&[Step]; 4] = [
+    &[Step::Ask, Step::Pass],
+    &[
+        Step::AnswerOldest,
+        Step::AnswerNewest,
+        Step::ReloadStarts,
+        Step::ReloadEnds,
+        Step::Never,
+        Step::AllowAgain,
+    ],
+    &[Step::Downloaded, Step::TimeIsUp, Step::Leave, Step::Return],
+    &[Step::SettingsFile, Step::ShowOriginal],
+];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Text {
+    #[default]
+    Shown,
+    NotYet,
+}
 
 #[derive(Clone, Default)]
 struct Expected {
@@ -70,6 +104,7 @@ struct Expected {
     downloaded: bool,
     away: bool,
     never: bool,
+    page: Text,
     held: Vec<Option<usize>>,
 }
 
@@ -83,7 +118,11 @@ impl Expected {
             Step::Return => self.away,
             Step::Never => !self.never,
             Step::AllowAgain => self.never,
-            Step::Ask | Step::Pass | Step::TimeIsUp | Step::Reload | Step::ShowOriginal => true,
+            Step::ReloadStarts => self.page == Text::Shown,
+            Step::ReloadEnds => self.page == Text::NotYet,
+            Step::Ask | Step::Pass | Step::TimeIsUp | Step::SettingsFile | Step::ShowOriginal => {
+                true
+            }
         }
     }
 
@@ -91,7 +130,7 @@ impl Expected {
         match step {
             Step::Ask => {
                 self.asked += 1;
-                self.wanted = Some(self.asked);
+                self.wanted = (self.page == Text::Shown).then_some(self.asked);
                 self.waits_since = None;
             }
             Step::AnswerOldest | Step::AnswerNewest => {
@@ -113,7 +152,12 @@ impl Expected {
             Step::TimeIsUp => self.now += GAP * CHECKS,
             Step::Leave => (self.away, self.wanted) = (true, None),
             Step::Return => (self.away, self.wanted) = (false, None),
-            Step::Reload => {}
+            Step::ReloadStarts => self.page = Text::NotYet,
+            Step::ReloadEnds => self.page = Text::Shown,
+            Step::SettingsFile => {
+                self.never = !self.never;
+                self.wanted = self.wanted.filter(|_| !self.never);
+            }
             Step::ShowOriginal => self.wanted = None,
             Step::Never => (self.never, self.wanted) = (true, None),
             Step::AllowAgain => self.never = false,
@@ -151,10 +195,12 @@ impl<P: Fn(u64)> Run<'_, P> {
         self.h.pump();
     }
 
-    fn take(&self, step: Step, asked: usize) {
+    fn take(&self, step: Step, expected: &Expected) {
         let model = &self.h.model;
         match step {
-            Step::Ask => self.answer(SiteAnswer::TranslateTo(TARGETS[asked - 1].to_owned())),
+            Step::Ask => self.answer(SiteAnswer::TranslateTo(
+                TARGETS[expected.asked - 1].to_owned(),
+            )),
             Step::AnswerOldest => self.release(false),
             Step::AnswerNewest => self.release(true),
             Step::Downloaded => model.downloading.store(false, Ordering::SeqCst),
@@ -162,9 +208,14 @@ impl<P: Fn(u64)> Run<'_, P> {
             Step::TimeIsUp => (self.pass)(GAP * CHECKS),
             Step::Leave => self.h.moved_to(&self.tab, OTHER),
             Step::Return => self.h.moved_to(&self.tab, PAGE),
-            Step::Reload => {
-                self.h.loading(&self.tab, true);
+            Step::ReloadStarts => self.h.starts_reloading(&self.tab),
+            Step::ReloadEnds => {
+                self.h.shows("fr", &[super::FRENCH]);
                 self.h.loaded(&self.tab);
+            }
+            Step::SettingsFile => {
+                self.h.settings_file_excludes(&self.tab, expected.never);
+                self.h.pump();
             }
             Step::Never => self.answer(SiteAnswer::NeverTranslate(true)),
             Step::AllowAgain => self.answer(SiteAnswer::NeverTranslate(false)),
@@ -207,7 +258,7 @@ fn follow<P: Fn(u64)>(h: &Harness, pass: &P, steps: &[Step]) -> Option<Expected>
     let mut over = false;
     let check = |expected: &mut Expected, step: Step, over: &mut bool| {
         expected.take(step);
-        run.take(step, expected.asked);
+        run.take(step, expected);
         expected.held = run.waiting_answers();
         if !*over && run.started() {
             assert!(
@@ -277,30 +328,53 @@ fn explore<P: Fn(u64)>(h: &Harness, pass: &P, steps: &mut Vec<Step>, tried: &mut
     }
 }
 
-#[test]
-fn no_order_of_events_starts_a_translation_nobody_waits_for_or_loses_one_somebody_does() {
+fn explore_second_steps(seconds: &[Step]) -> usize {
     let mut tried = 0;
-    std::thread::scope(|scope| {
-        let parts: Vec<_> = ALL
-            .into_iter()
-            .map(|second| {
-                scope.spawn(move || {
-                    let h = Harness::new(false);
-                    let pass = h.hold_clock();
-                    h.model.holds_answers.store(true, Ordering::SeqCst);
-                    let first = follow(&h, &pass, &[Step::Ask]).expect("it waits");
-                    let mut tried = 1;
-                    if first.possible(second) {
-                        explore(&h, &pass, &mut vec![Step::Ask, second], &mut tried);
-                    }
-                    tried
-                })
-            })
-            .collect();
-        for part in parts {
-            tried += part.join().unwrap();
+    for second in seconds {
+        let _scope = ardia_app::control_scope::ControlScope::isolated();
+        let h = Harness::new(false);
+        let pass = h.hold_clock();
+        h.model.holds_answers.store(true, Ordering::SeqCst);
+        let first = follow(&h, &pass, &[Step::Ask]).expect("it waits");
+        tried += 1;
+        if first.possible(*second) {
+            explore(&h, &pass, &mut vec![Step::Ask, *second], &mut tried);
         }
-    });
-    eprintln!("{tried} orders tried");
-    assert!(tried > 3000, "only {tried} orders were tried");
+    }
+    tried
+}
+
+#[test]
+fn the_four_parts_take_every_second_step_exactly_once() {
+    let taken = SECOND_STEPS.concat();
+    assert_eq!(taken.len(), ALL.len());
+    for step in ALL {
+        let times = taken.iter().filter(|second| **second == step).count();
+        assert_eq!(times, 1, "{step:?}");
+    }
+}
+
+#[test]
+fn no_order_of_events_starts_a_translation_nobody_waits_for_or_loses_one_somebody_does_part_one() {
+    let tried = explore_second_steps(SECOND_STEPS[0]);
+    assert!(tried > 2400, "only {tried} orders were tried");
+}
+
+#[test]
+fn no_order_of_events_starts_a_translation_nobody_waits_for_or_loses_one_somebody_does_part_two() {
+    let tried = explore_second_steps(SECOND_STEPS[1]);
+    assert!(tried > 2900, "only {tried} orders were tried");
+}
+
+#[test]
+fn no_order_of_events_starts_a_translation_nobody_waits_for_or_loses_one_somebody_does_part_three()
+{
+    let tried = explore_second_steps(SECOND_STEPS[2]);
+    assert!(tried > 2900, "only {tried} orders were tried");
+}
+
+#[test]
+fn no_order_of_events_starts_a_translation_nobody_waits_for_or_loses_one_somebody_does_part_four() {
+    let tried = explore_second_steps(SECOND_STEPS[3]);
+    assert!(tried > 2100, "only {tried} orders were tried");
 }
