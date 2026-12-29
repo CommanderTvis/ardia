@@ -1,5 +1,4 @@
-use crate::engines::CustomSearchEngine;
-use crate::input_encoding::declare_utf8_to_google;
+use crate::engines::{CustomSearchEngine, declare_utf8_to_google};
 use crate::url::encode_uri_component;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};

@@ -232,6 +232,35 @@ pub fn search_template_error(url: &str) -> Option<&'static str> {
     }
 }
 
+pub fn is_google_host(host: &str) -> bool {
+    let bare = host.strip_prefix("www.").unwrap_or(host);
+    let Some(rest) = bare.strip_prefix("google.") else {
+        return false;
+    };
+    let lower_letters = |part: &str, sizes: std::ops::RangeInclusive<usize>| {
+        sizes.contains(&part.len()) && part.bytes().all(|c| c.is_ascii_lowercase())
+    };
+    let mut parts = rest.split('.');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(a), None, None) => lower_letters(a, 2..=3),
+        (Some(a), Some(b), None) => lower_letters(a, 2..=3) && lower_letters(b, 2..=2),
+        _ => false,
+    }
+}
+
+pub fn declare_utf8_to_google(mut address: String) -> String {
+    let lower = address.to_ascii_lowercase();
+    let sent = lower.split('#').next().unwrap_or(&lower);
+    let web_search = sent
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .is_some_and(|(host, path)| is_google_host(host) && path.starts_with("search?"));
+    if web_search && !sent.split(['?', '&']).any(|pair| pair.starts_with("ie=")) {
+        address.insert_str(sent.len(), "&ie=UTF-8");
+    }
+    address
+}
+
 pub const LEGACY_CUSTOM_KEYWORD: &str = "custom";
 
 pub fn template_host(template: &str) -> String {

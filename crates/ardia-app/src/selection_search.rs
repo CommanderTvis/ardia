@@ -4,8 +4,7 @@ use ardia_engine::{
     BrowserEngine, ContextMenuItem, ContextMenuTarget, EngineBackend, EngineError, EngineTabId,
     GlobalCommand,
 };
-use ardia_state::omnibox::engines::all_engines;
-use ardia_state::omnibox::input_encoding::declare_utf8_to_google;
+use ardia_state::omnibox::engines::{all_engines, declare_utf8_to_google};
 use ardia_state::{BrowserState, ProfileId};
 use ardia_ui::UiHost;
 use serde_json::Value;

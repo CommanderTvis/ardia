@@ -16,7 +16,6 @@ pub mod engines;
 mod go_link;
 pub mod host_idn;
 mod ids;
-pub mod input_encoding;
 pub mod local_file;
 pub mod new_tab;
 pub mod providers;

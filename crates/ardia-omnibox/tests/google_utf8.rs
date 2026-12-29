@@ -85,6 +85,7 @@ fn a_search_that_names_its_encoding_or_is_not_googles_stays_as_written() {
         "https://www.google.com/search?q=%s&IE=utf-8",
         "https://www.google.com/maps/search/%s",
         "https://www.bing.com/search?q=%s",
+        "https://google.example.com/search?q=%s",
         "https://search.example/?from=google.com/search?q=%s",
     ] {
         let added = [added_by_hand("own", template)];
