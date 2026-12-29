@@ -469,13 +469,27 @@ region_shape::Corners PageCorners(HWND parent,
                                   int y,
                                   int width,
                                   int height,
-                                  int radius) {
+                                  const base::DictValue& args,
+                                  double scale) {
   RECT client = {};
   ::GetClientRect(parent, &client);
-  return region_shape::AtLeast(
-      region_shape::WindowCorners(x, y, width, height, client.right,
-                                  client.bottom, WindowCornerRadius(parent)),
-      radius);
+  const auto outer = region_shape::WindowCorners(
+      x, y, width, height, client.right, client.bottom,
+      WindowCornerRadius(parent));
+  const base::ListValue* radii = args.FindList("radii");
+  if (!radii) {
+    return region_shape::AtLeast(
+        outer, Scaled(args.FindDouble("radius").value_or(0), scale));
+  }
+  const double limit = std::max(0, std::min(width, height) / 2) / scale;
+  const auto corner = [&](size_t index, int native) {
+    const double radius = index < radii->size()
+                              ? (*radii)[index].GetIfDouble().value_or(0)
+                              : 0;
+    return std::max(native, Scaled(std::clamp(radius, 0.0, limit), scale));
+  };
+  return {corner(0, outer.top_left), corner(1, outer.top_right),
+          corner(2, outer.bottom_right), corner(3, outer.bottom_left)};
 }
 
 void Shape(HWND window,
@@ -630,6 +644,12 @@ void Host::Start() {
         }
         return uint64_t{0};
       });
+  g_ardia_hidden_from_extensions = [](const BrowserWindowInterface* browser) {
+    return Host::Get()->HidesFromExtensions(browser);
+  };
+  g_ardia_allows_hidden_navigate = [](const BrowserWindowInterface*) {
+    return Host::Get()->core_.creating_tab();
+  };
   g_ardia_hidden_from_sharing = [](const BrowserWindowInterface* browser) {
     const Host* host = Host::Get();
     for (const auto& [hosted_browser, hosted] : host->hosted_) {
@@ -695,6 +715,8 @@ void Host::Stop() {
     move_loop_hook_ = nullptr;
   }
   extension_windows_.StopActivations();
+  g_ardia_hidden_from_extensions = nullptr;
+  g_ardia_allows_hidden_navigate = nullptr;
   g_ardia_hidden_from_sharing = nullptr;
   g_ardia_linux_unhandled_key = nullptr;
   g_ardia_win_dispatch_reserved_shortcut = nullptr;
@@ -1212,8 +1234,7 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   hosted.place = gfx::Rect(x, y, width, height);
   Place(window, hosted);
   Shape(window, x, y, width, height,
-        PageCorners(parent, x, y, width, height,
-                    Scaled(args.FindDouble("radius").value_or(0), scale)),
+        PageCorners(parent, x, y, width, height, args, scale),
         args.FindList("holes"), scale);
   if (!::IsWindowVisible(window)) {
     browser->GetWindow()->ShowInactive();
@@ -1831,9 +1852,27 @@ bool Host::Fits(const Hosted& hosted, HWND parent,
   return free && here;
 }
 
+bool Host::IsOwnPageParent(HWND parent) const {
+  return internal_parents_.contains(parent) &&
+         !automation_parents_.contains(parent);
+}
+
+bool Host::HidesFromExtensions(const BrowserWindowInterface* browser) const {
+  for (const auto& [hosted_browser, hosted] : hosted_) {
+    if (hosted_browser == browser) {
+      return IsOwnPageParent(hosted.parent);
+    }
+  }
+  return creating_own_page_;
+}
+
 Browser* Host::NewPage(HWND parent, Profile* profile) {
   profile->GetPrefs()->SetBoolean(prefs::kSplitViewDragAndDropEnabled, false);
-  Browser* browser = core_.CreateHostedBrowser(profile, nullptr);
+  Browser* browser = nullptr;
+  {
+    base::AutoReset<bool> creating(&creating_own_page_, IsOwnPageParent(parent));
+    browser = core_.CreateHostedBrowser(profile, nullptr);
+  }
   if (!browser) {
     return nullptr;
   }
