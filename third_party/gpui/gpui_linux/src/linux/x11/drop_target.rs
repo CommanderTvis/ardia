@@ -15,13 +15,19 @@ pub(super) struct Request {
     pub(super) property: u32,
 }
 
-const PROPERTIES: usize = 64;
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Answered {
+    pub(super) request: Request,
+    only_one: bool,
+}
+
+const MOST_PROPERTIES: usize = 1024;
 
 #[cfg_attr(test, derive(Clone))]
 #[derive(Debug, Default)]
 pub(crate) struct Requests {
-    properties: Vec<u32>,
-    next: usize,
+    free: VecDeque<u32>,
+    in_use: VecDeque<u32>,
     unanswered: VecDeque<Request>,
 }
 
@@ -30,12 +36,16 @@ impl Requests {
         &mut self,
         named: impl FnOnce(usize) -> Option<u32>,
     ) -> Option<u32> {
-        if self.next == self.properties.len() {
-            self.properties.push(named(self.next)?);
-        }
-        let property = self.properties[self.next];
-        self.next = (self.next + 1) % PROPERTIES;
-        self.unanswered.retain(|old| old.property != property);
+        let property = if let Some(free) = self.free.pop_front() {
+            free
+        } else if self.in_use.len() < MOST_PROPERTIES {
+            named(self.in_use.len())?
+        } else {
+            let oldest = self.in_use.pop_front()?;
+            self.unanswered.retain(|old| old.property != oldest);
+            oldest
+        };
+        self.in_use.push_back(property);
         Some(property)
     }
 
@@ -44,17 +54,31 @@ impl Requests {
         request
     }
 
-    pub(super) fn answered(&mut self, answer: Request) -> Option<Request> {
-        let names_one = self.properties.contains(&answer.property);
-        let at = self.unanswered.iter().position(|request| {
+    pub(super) fn answered(&mut self, answer: Request) -> Option<Answered> {
+        let mut names = self.in_use.iter().chain(&self.free);
+        let names_one = names.any(|name| *name == answer.property);
+        let fits = |request: &Request| {
             let property = if names_one {
                 answer.property
             } else {
                 request.property
             };
             *request == Request { property, ..answer }
-        })?;
-        self.unanswered.remove(at)
+        };
+        let only_one = self.unanswered.iter().filter(|old| fits(old)).count() == 1;
+        let at = self.unanswered.iter().position(fits)?;
+        Some(Answered {
+            request: self.unanswered.remove(at)?,
+            only_one,
+        })
+    }
+
+    pub(super) fn read(&mut self, answered: Answered, answer: Request, has_data: bool) {
+        let Answered { request, only_one } = answered;
+        if only_one && (has_data || answer != request) {
+            self.in_use.retain(|used| *used != request.property);
+            self.free.push_back(request.property);
+        }
     }
 }
 
@@ -255,6 +279,12 @@ mod tests {
         })
     }
 
+    fn finish(requests: &mut Requests, answer: Request) -> Option<Request> {
+        let answered = requests.answered(answer)?;
+        requests.read(answered, answer, true);
+        Some(answered.request)
+    }
+
     fn refusal(request: Request) -> Request {
         Request {
             property: 0,
@@ -282,13 +312,14 @@ mod tests {
             let current = self.now();
             let Some(xdnd) = &mut self.xdnd else { return };
             let (asked, cant_ask) = (&mut self.asked, &mut self.cant_ask);
-            let requests = &mut self.requests;
+            let (requests, over) = (&mut self.requests, &mut self.over);
             let settled = xdnd.go_on(|window, kind, time| {
                 if std::mem::take(cant_ask) {
                     return None;
                 }
                 let request = send(requests, window, kind, time);
                 asked.push((current, request));
+                over.retain(|old| *old != request);
                 Some(request)
             });
             let Some(settled) = settled else { return };
@@ -309,7 +340,7 @@ mod tests {
         fn reply(&mut self, at: usize, order: &[Step]) {
             let (drag, request) = self.asked.remove(at);
             let current = self.now();
-            let answered = self.requests.answered(request);
+            let answered = finish(&mut self.requests, request);
             assert!(answered.is_none_or(|found| found == request), "{order:?}");
             let bytes = data(drag, self.drags[drag].useful);
             let Some(xdnd) = &mut self.xdnd else { return };
@@ -325,7 +356,7 @@ mod tests {
         fn refuse(&mut self, at: usize, order: &[Step]) {
             let (drag, request) = self.asked.remove(at);
             let current = self.now();
-            let found = self.requests.answered(refusal(request));
+            let found = finish(&mut self.requests, refusal(request));
             self.over.push(request);
             let Some((xdnd, found)) = self.xdnd.as_mut().zip(found) else {
                 return;
@@ -538,35 +569,95 @@ mod tests {
         assert_eq!(refusal(old), refusal(own), "only the property differs");
         assert!(!later.gives_up(earlier.dropped_and_waiting().unwrap()));
         let mut late_data = requests.clone();
-        assert_eq!(late_data.answered(old), Some(old));
+        assert_eq!(finish(&mut late_data, old), Some(old));
         assert!(!later.takes(old, Some(b"https://earlier.test/")));
-        assert_eq!(requests.answered(refusal(old)), Some(old));
+        assert_eq!(finish(requests, refusal(old)), Some(old));
         assert!(!later.takes(old, None));
-        assert_eq!(requests.answered(refusal(own)), Some(own));
+        assert_eq!(finish(requests, refusal(own)), Some(own));
         assert!(later.takes(own, None));
-        assert_eq!(requests.answered(refusal(own)), None, "one answer each");
+        assert_eq!(finish(requests, refusal(own)), None, "one answer each");
     }
 
     #[test]
-    fn each_request_has_a_property_of_its_own_and_only_64_are_ever_named() {
+    fn a_property_is_used_again_only_once_its_answer_has_come() {
         let mut requests = Requests::default();
-        let mut named = Vec::new();
-        for turn in 0..3 * PROPERTIES {
+        for _ in 0..100 {
+            let request = send(&mut requests, 1, "text/uri-list", 0);
+            assert_eq!(request.property, 100, "one drag at a time needs one name");
+            assert_eq!(finish(&mut requests, request), Some(request));
+            let refused = send(&mut requests, 1, "text/uri-list", 0);
+            assert_eq!(finish(&mut requests, refusal(refused)), Some(refused));
+        }
+        let mut xdnd = Xdnd::new(9, 1, &["text/uri-list"]);
+        let old = waiting(&mut xdnd, &mut requests);
+        for _ in 0..200 {
+            let mut later = Xdnd::new(9, 1, &["text/uri-list"]);
+            let own = waiting(&mut later, &mut requests);
+            assert_ne!(own.property, old.property);
+            assert!(!later.takes(old, Some(b"https://old.test/")));
+            assert_eq!(finish(&mut requests, own), Some(own));
+        }
+        assert_eq!(
+            finish(&mut requests, old),
+            Some(old),
+            "its own drag knows it"
+        );
+    }
+
+    #[test]
+    fn a_refusal_that_could_be_for_two_requests_frees_no_property() {
+        let mut requests = Requests::default();
+        let first = send(&mut requests, 1, "text/uri-list", 0);
+        let second = send(&mut requests, 1, "text/uri-list", 0);
+        assert_eq!(finish(&mut requests, refusal(second)), Some(first));
+        let third = send(&mut requests, 1, "text/uri-list", 0);
+        assert!(third.property != first.property && third.property != second.property);
+        assert_eq!(finish(&mut requests, first), None, "late, and for nobody");
+        assert_eq!(finish(&mut requests, third), Some(third));
+    }
+
+    #[test]
+    fn a_name_whose_data_was_not_read_is_never_offered_to_the_next_drag() {
+        let mut requests = Requests::default();
+        let in_pieces = send(&mut requests, 1, "text/uri-list", 0);
+        let answered = requests.answered(in_pieces).unwrap();
+        requests.read(answered, in_pieces, false);
+        let next = send(&mut requests, 1, "text/uri-list", 0);
+        assert_ne!(next.property, in_pieces.property);
+        assert_eq!(finish(&mut requests, in_pieces), None);
+    }
+
+    #[test]
+    fn a_second_answer_to_one_request_is_not_a_refusal_of_the_next() {
+        let mut requests = Requests::default();
+        let first = send(&mut requests, 1, "text/uri-list", 0);
+        let second = send(&mut requests, 1, "text/uri-list", 0);
+        assert_eq!(finish(&mut requests, first), Some(first));
+        assert_eq!(finish(&mut requests, first), None, "its name is free now");
+        assert_eq!(finish(&mut requests, second), Some(second));
+    }
+
+    #[test]
+    fn a_program_that_never_answers_takes_no_more_than_1024_names() {
+        let mut requests = Requests::default();
+        let mut named = 0;
+        for turn in 0..3 * MOST_PROPERTIES {
             let property = requests.next_property(|at| {
-                named.push(at);
+                named += 1;
                 Some(100 + at as u32)
             });
-            let property = property.unwrap();
+            let property = property.expect("the next drop still works");
             assert!(requests.unanswered.iter().all(|r| r.property != property));
-            requests.sent(Request {
+            let request = requests.sent(Request {
                 window: 1,
                 kind: "text/uri-list",
                 time: 0,
                 property,
             });
-            assert_eq!(requests.unanswered.len(), PROPERTIES.min(turn + 1));
+            assert_eq!(requests.unanswered.len(), MOST_PROPERTIES.min(turn + 1));
+            assert_eq!(finish(&mut requests.clone(), request), Some(request));
         }
-        assert_eq!(named, Vec::from_iter(0..PROPERTIES));
+        assert_eq!(named, MOST_PROPERTIES);
         let mut nameless = Requests::default();
         assert_eq!(nameless.next_property(|_| None), None);
         assert_eq!(nameless.next_property(|at| Some(at as u32)), Some(0));
@@ -600,10 +691,10 @@ mod tests {
                 ..asked
             },
         ] {
-            assert_eq!(requests.answered(wrong), None);
+            assert_eq!(finish(requests, wrong), None);
             assert!(!xdnd.takes(wrong, Some(b"for another drag")));
         }
-        assert_eq!(requests.answered(asked), Some(asked));
+        assert_eq!(finish(requests, asked), Some(asked));
         assert!(xdnd.takes(asked, Some(b"https://a.test/")));
         assert!(!xdnd.takes(asked, None), "one reply for one request");
         assert!(xdnd.go_on(|_, _, _| None).unwrap().entered.is_some());

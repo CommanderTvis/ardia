@@ -50,7 +50,7 @@ test("each request has an X11 property of its own, and a Wayland drag has one de
   assert.match(asking, PROPERTY_PER_REQUEST, "an answer to an earlier drag can't be told from one to this drag");
   assert.doesNotMatch(asking.replace(/\bproperty,(\s*time,?\s*\))/, "atoms.XDND_DATA,$1"), PROPERTY_PER_REQUEST);
   const answered = code.split("Event::SelectionNotify(event) =>")[1]?.split("Event::ReparentNotify")[0] ?? "";
-  assert.match(answered, /let request = xdnd_requests\.answered\(answer\)\?;[\s\S]*\.takes\(request, /);
+  assert.match(answered, /let answered = xdnd_requests\.answered\(answer\)\?;[\s\S]*xdnd_requests\.read\(answered, answer, data\.is_some\(\)\);[\s\S]*\.takes\(request, /, "a name is free again only once its data was read");
   const drag = production(read(`${linux}/wayland/client.rs`));
   assert.match(drag, /let end = Instant::now\(\) \+ PIPE_READ_TIMEOUT;\s*while still_here\(\)/);
   assert.match(drag, /let until = end - reader\.time_kept_for_the_rest\(DROP_TYPE_TIME\);/);

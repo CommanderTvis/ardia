@@ -1449,10 +1449,12 @@ impl X11Client {
                     xdnd_requests,
                     ..
                 } = &mut *state;
-                let request = xdnd_requests.answered(answer)?;
+                let answered = xdnd_requests.answered(answer)?;
+                let request = answered.request;
                 let data = (answer == request)
                     .then(|| xdnd_take_data(xcb_connection, atoms, request))
                     .flatten();
+                xdnd_requests.read(answered, answer, data.is_some());
                 if !xdnd_state.as_mut()?.takes(request, data.as_deref()) {
                     return Some(());
                 }
