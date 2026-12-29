@@ -14,4 +14,8 @@ CREATE TABLE vault_known_addresses (
 );
 
 INSERT INTO vault_known_addresses (user_id, address, signed_in_at)
-  SELECT "userId", "ipAddress", max("createdAt") FROM "session" WHERE "ipAddress" <> '' GROUP BY "userId", "ipAddress";
+  SELECT "userId", "ipAddress", signed_in_at FROM (
+    SELECT "userId", "ipAddress", max("createdAt") AS signed_in_at,
+      row_number() OVER (PARTITION BY "userId" ORDER BY max("createdAt") DESC, "ipAddress" DESC) AS newest
+    FROM "session" WHERE "ipAddress" <> '' GROUP BY "userId", "ipAddress"
+  ) AS seen WHERE newest <= 20;

@@ -49,6 +49,24 @@ test("addresses of sessions from before the sign-in limits are known to their ac
   await pool.end();
 });
 
+test("an account with more addresses than it may keep starts with its twenty newest", async () => {
+  const [auth, vault, limits] = await migrationFiles();
+  const pool = pglitePool(new PGlite());
+  await pool.query(auth.sql);
+  await pool.query(vault.sql);
+  for (const owner of ["u1", "u2"]) {
+    await user(pool, owner);
+    for (let n = 1; n <= 25; n++) {
+      await pool.query(`INSERT INTO "session" (id, "expiresAt", token, "userId", "ipAddress", "createdAt") VALUES ($1, now(), $1, $2, $3, $4)`, [`${owner}-${n}`, owner, `203.0.113.${n}`, new Date(Date.UTC(2026, 0, 1, 0, n))]);
+    }
+  }
+  await pool.query(limits.sql);
+  const known = await pool.query<{ user_id: string; address: string }>("SELECT user_id, address FROM vault_known_addresses ORDER BY user_id, signed_in_at");
+  const newest = Array.from({ length: 20 }, (_, n) => `203.0.113.${n + 6}`);
+  assert.deepEqual(known.rows, ["u1", "u2"].flatMap((owner) => newest.map((address) => ({ user_id: owner, address }))));
+  await pool.end();
+});
+
 test("the auth tables match what Better Auth expects, including the kdf field and rate limits", async () => {
   const pool = await migrated();
   const config = authConfig({ database: pool, secret: SECRET, baseURL: BASE, trustedOrigins: [], rateLimit: true, rateLimitStorage: "database", signIns: new MemoryRepository() });

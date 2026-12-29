@@ -63,10 +63,10 @@ const KNOWN_ADDRESS = `SELECT 1 FROM vault_known_addresses known JOIN "user" ON 
   WHERE "user"."email" = $1 AND known.address = $2`;
 
 const REMEMBER_ADDRESS = `INSERT INTO vault_known_addresses (user_id, address, signed_in_at) VALUES ($1, $2, $3)
-  ON CONFLICT (user_id, address) DO UPDATE SET signed_in_at = EXCLUDED.signed_in_at`;
+  ON CONFLICT (user_id, address) DO UPDATE SET signed_in_at = greatest(vault_known_addresses.signed_in_at, EXCLUDED.signed_in_at)`;
 
-const FORGET_OLD_ADDRESSES = `DELETE FROM vault_known_addresses WHERE user_id = $1 AND address IN (
-  SELECT address FROM vault_known_addresses WHERE user_id = $1 ORDER BY signed_in_at DESC OFFSET $2
+const FORGET_OLD_ADDRESSES = `DELETE FROM vault_known_addresses WHERE user_id = $1 AND (signed_in_at, address) <= (
+  SELECT signed_in_at, address FROM vault_known_addresses WHERE user_id = $1 ORDER BY signed_in_at DESC, address DESC OFFSET $2 LIMIT 1
 )`;
 
 export class PostgresRepository implements VaultRepository {

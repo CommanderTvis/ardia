@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { signInWaitSeconds } from "../src/repository.ts";
 import { KDF, STORES, call, harness, password } from "./support.ts";
 
 const ALLOWED_GUESSES = 10;
@@ -29,10 +30,10 @@ for (const [index, store] of STORES.entries()) {
           } else {
             if (!model.attempts || model.age >= 3) model = { attempts: 0, age: 0, checked: 0 };
             model.attempts++;
-            const count = await h.repo.countSignIn(account, now);
-            assert.deepEqual(count, { attempts: model.attempts, windowStartedAt: now - model.age * step }, [...path, event].join(" "));
-            if (count.attempts <= ALLOWED_GUESSES) model.checked++;
-            assert.equal(model.checked, Math.min(model.attempts, ALLOWED_GUESSES));
+          const count = await h.repo.countSignIn(account, now);
+          assert.deepEqual(count, { attempts: model.attempts, windowStartedAt: now - model.age * step }, [...path, event].join(" "));
+          if (signInWaitSeconds(count, now) === 0) model.checked++;
+          assert.equal(model.checked, Math.min(model.attempts, ALLOWED_GUESSES));
           }
         }
         const state = `${Math.min(model.attempts, ALLOWED_GUESSES + 1)}:${Math.min(model.age, 3)}`;
@@ -57,6 +58,21 @@ for (const [index, store] of STORES.entries()) {
     assert.equal(await h.repo.knowsAddress(email, first), false);
     assert.equal(await h.repo.knowsAddress(email, "203.0.113.1"), true);
     assert.equal(await h.repo.knowsAddress(email, "203.0.113.20"), true);
+    await h.close();
+  });
+
+  test(`${store}: a sign-in recorded late doesn't move an address back to an older time`, async () => {
+    const h = await harness(store);
+    const email = "overlap@example.com";
+    const signedUp = await call(h, "POST", "/api/auth/sign-up/email", { email, password: password(email), name: email, kdf: KDF }, undefined, {}, `192.0.2.${220 + index}`);
+    assert.equal(signedUp.status, 200, JSON.stringify(signedUp.body));
+    const id = signedUp.body.user.id;
+    const remember = (address: string, after: number) => h.repo.rememberSignIn(id, "overlap", address, h.clock.now + after);
+    await remember("203.0.113.100", 100);
+    await remember("203.0.113.100", 1);
+    for (let n = 2; n <= 21; n++) await remember(`203.0.113.${n}`, n);
+    assert.equal(await h.repo.knowsAddress(email, "203.0.113.100"), true);
+    assert.equal(await h.repo.knowsAddress(email, "203.0.113.2"), false);
     await h.close();
   });
 }

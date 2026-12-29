@@ -134,7 +134,7 @@ export class MemoryRepository implements VaultRepository {
     this.signIns.delete(accountHash);
     if (!address) return;
     const known = this.knownAddresses.get(userId) ?? new Map<string, number>();
-    known.set(address, now);
+    known.set(address, Math.max(now, known.get(address) ?? now));
     const newest = [...known].sort((a, b) => b[1] - a[1]).slice(0, MAX_KNOWN_ADDRESSES);
     this.knownAddresses.set(userId, new Map(newest));
   }
