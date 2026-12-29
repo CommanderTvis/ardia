@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.chromium.ardia.ArdiaTabManager
+import org.chromium.content_public.browser.ContentFeatureMap
 import org.chromium.content_public.browser.GestureListenerManager
 import org.chromium.content_public.browser.GestureStateListener
 import org.chromium.content_public.browser.LoadUrlParams
@@ -58,10 +59,7 @@ internal class ChromiumPage(
     private var gestures: GestureListenerManager? = null
     private var gestureListener: GestureStateListener? = null
     private var visit = setup.firstVisit
-    private val backStack = ArrayDeque<String>()
-    private val forwardStack = ArrayDeque<String>()
     private val audibleMediaIds = mutableSetOf<Int>()
-    private var restoringHistoryJump = false
     @Volatile private var flinging = false
     val isPlayingAudio get() = audibleMediaIds.isNotEmpty() && contents?.isAudioMuted != true
     private val contents get() = tab?.takeUnless { it.isDestroyed }?.webContents?.takeUnless { it.isDestroyed }
@@ -80,9 +78,17 @@ internal class ChromiumPage(
         manager = surface
         val current = tab
         if (current != null && !current.isDestroyed) {
+            val wasDiscarded = !state.value.isLive
             if (foreground) {
                 surface.selectTab(current)
                 current.webContents.updateWebContentsVisibility(Visibility.VISIBLE)
+                current.webContents.navigationController.loadIfNecessary()
+            } else if (wasDiscarded) {
+                surface.attachTab(current)
+                current.webContents.navigationController.loadIfNecessary()
+            }
+            if (wasDiscarded) {
+                state.value = state.value.copy(isLive = true)
             }
             return
         }
@@ -165,18 +171,12 @@ internal class ChromiumPage(
                     if (!handle.hasCommitted()) return
                     val url = contents.lastCommittedUrl.spec
                     val history = contents.navigationController
-                    if (restoringHistoryJump) {
-                        restoringHistoryJump = false
-                        history.clearHistory()
-                    } else if (!handle.isSameDocument && visit != VisitKind.BackForward && visit != VisitKind.Restored) {
-                        forwardStack.clear()
-                    }
                     if (!handle.isSameDocument) audibleMediaIds.clear()
                     state.value = state.value.copy(
                         url = url,
                         title = contents.title,
-                        canGoBack = history.canGoBack() || backStack.isNotEmpty(),
-                        canGoForward = history.canGoForward() || forwardStack.isNotEmpty(),
+                        canGoBack = history.canGoBack(),
+                        canGoForward = history.canGoForward(),
                         visibleCommits = state.value.visibleCommits + 1,
                         security = PageSecurity.of(url, false),
                     )
@@ -201,7 +201,6 @@ internal class ChromiumPage(
                 override fun webContentsDestroyed() {
                     if (tab === opened) {
                         flinging = false
-                        restoringHistoryJump = false
                         audibleMediaIds.clear()
                         detachGestures()
                         tab = null
@@ -228,52 +227,41 @@ internal class ChromiumPage(
     }
 
     fun discard() {
-        val native = navigation?.getNavigationHistory()
-        var currentUrl = state.value.url
-        if (native != null && native.entryCount > 0) {
-            val index = native.currentEntryIndex.coerceIn(0, native.entryCount - 1)
-            for (i in 0 until index) {
-                val spec = native.getEntryAtIndex(i).url.spec
-                if (spec.isNotEmpty()) backStack.addLast(spec)
+        flinging = false
+        audibleMediaIds.clear()
+        hide()
+        val live = contents
+        if (live != null) {
+            if (ContentFeatureMap.isEnabled("WebContentsDiscard")) {
+                live.discard {}
+            } else {
+                live.stop()
             }
-            for (i in native.entryCount - 1 downTo index + 1) {
-                val spec = native.getEntryAtIndex(i).url.spec
-                if (spec.isNotEmpty()) forwardStack.addFirst(spec)
-            }
-            val activeUrl = native.getEntryAtIndex(index).url.spec
-            if (activeUrl.isNotEmpty()) currentUrl = activeUrl
         }
-        teardown(
-            url = currentUrl,
-            canGoBack = backStack.isNotEmpty(),
-            canGoForward = forwardStack.isNotEmpty(),
-        )
+        state.value = state.value.copy(isLive = false, isLoading = false)
+        visit = VisitKind.Restored
+    }
+
+    fun detach() {
+        discard()
+        tab?.let { manager?.detachTab(it) }
+        manager = null
     }
 
     fun release() {
-        backStack.clear()
-        forwardStack.clear()
-        teardown(url = state.value.url, canGoBack = false, canGoForward = false)
-    }
-
-    private fun teardown(url: String?, canGoBack: Boolean, canGoForward: Boolean) {
         flinging = false
-        restoringHistoryJump = false
         audibleMediaIds.clear()
         detachGestures()
         observer?.observe(null)
         observer = null
         hide()
-        tab?.let { manager?.closeTab(it) }
+        tab?.let { activeTab ->
+            val host = manager
+            if (host != null) host.closeTab(activeTab) else ArdiaTabManager.closeDetachedTab(activeTab)
+        }
         tab = null
         manager = null
-        state.value = state.value.copy(
-            url = url,
-            isLive = false,
-            isLoading = false,
-            canGoBack = canGoBack,
-            canGoForward = canGoForward,
-        )
+        state.value = state.value.copy(isLive = false, isLoading = false, canGoBack = false, canGoForward = false)
         visit = VisitKind.Restored
     }
 
@@ -283,21 +271,7 @@ internal class ChromiumPage(
         if (!BrowserUrl.isWeb(url)) return
         visit = VisitKind.Typed
         val live = navigation
-        if (live == null) {
-            val previous = state.value.url
-            if (!previous.isNullOrEmpty() && previous != url) {
-                backStack.addLast(previous)
-                forwardStack.clear()
-            }
-            state.value = state.value.copy(
-                url = url,
-                title = "",
-                canGoBack = backStack.isNotEmpty(),
-                canGoForward = forwardStack.isNotEmpty(),
-            )
-        } else {
-            live.loadUrl(LoadUrlParams(url))
-        }
+        if (live == null) state.value = state.value.copy(url = url, title = "") else live.loadUrl(LoadUrlParams(url))
     }
 
     override fun goBack() = history(false)
@@ -306,41 +280,9 @@ internal class ChromiumPage(
 
     private fun history(forward: Boolean): Boolean {
         val controller = navigation ?: return false
-        if (forward) {
-            if (controller.canGoForward()) {
-                visit = VisitKind.BackForward
-                controller.goForward()
-                return true
-            }
-            val target = forwardStack.removeFirstOrNull() ?: return false
-            val native = controller.getNavigationHistory()
-            val last = native.currentEntryIndex.coerceIn(0, (native.entryCount - 1).coerceAtLeast(0))
-            for (i in 0..last) {
-                if (i < native.entryCount) {
-                    val spec = native.getEntryAtIndex(i).url.spec
-                    if (spec.isNotEmpty()) backStack.addLast(spec)
-                }
-            }
-            restoringHistoryJump = true
-            visit = VisitKind.BackForward
-            controller.loadUrl(LoadUrlParams(target))
-            return true
-        }
-        if (controller.canGoBack()) {
-            visit = VisitKind.BackForward
-            controller.goBack()
-            return true
-        }
-        val target = backStack.removeLastOrNull() ?: return false
-        val native = controller.getNavigationHistory()
-        val start = native.currentEntryIndex.coerceAtLeast(0)
-        for (i in native.entryCount - 1 downTo start) {
-            val spec = native.getEntryAtIndex(i).url.spec
-            if (spec.isNotEmpty()) forwardStack.addFirst(spec)
-        }
-        restoringHistoryJump = true
+        if (forward && !controller.canGoForward() || !forward && !controller.canGoBack()) return false
         visit = VisitKind.BackForward
-        controller.loadUrl(LoadUrlParams(target))
+        if (forward) controller.goForward() else controller.goBack()
         return true
     }
 

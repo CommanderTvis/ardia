@@ -80,6 +80,12 @@ private class ChromiumTabs : BundledTabs {
         val cmd = CommandLine.getInstance()
         if (!cmd.hasSwitch("enable-gpu-rasterization")) cmd.appendSwitch("enable-gpu-rasterization")
         if (!cmd.hasSwitch("enable-zero-copy")) cmd.appendSwitch("enable-zero-copy")
+        val features = cmd.getSwitchValue("enable-features").orEmpty()
+        if (features.isEmpty()) {
+            cmd.appendSwitchWithValue("enable-features", "WebContentsDiscard")
+        } else if (!features.split(',').contains("WebContentsDiscard")) {
+            cmd.appendSwitchWithValue("enable-features", "$features,WebContentsDiscard")
+        }
         DeviceUtils.updateDeviceSpecificUserAgentSwitch(host)
         LibraryLoader.getInstance().ensureInitialized()
         val surface = ArdiaTabManager(host)
@@ -96,7 +102,7 @@ private class ChromiumTabs : BundledTabs {
     }
 
     override fun detach() {
-        pages.values.forEach { it.discard() }
+        pages.values.forEach { it.detach() }
         recency.clear()
         manager?.destroy()
         manager = null

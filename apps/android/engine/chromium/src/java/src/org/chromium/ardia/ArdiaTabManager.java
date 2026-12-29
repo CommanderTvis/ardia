@@ -6,6 +6,7 @@ import android.view.ActionMode;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
 import org.jni_zero.JNINamespace;
@@ -98,7 +99,8 @@ public class ArdiaTabManager extends FrameLayout {
         }
         long nativeTab = ArdiaTabManagerJni.get().createTab(isPrivate);
         WebContents webContents = ArdiaTabManagerJni.get().getWebContents(nativeTab);
-        ContentView contentView = ContentView.createContentView(getContext(), webContents);
+        ContentView contentView =
+                ContentView.createContentView(getContext().getApplicationContext(), webContents);
         contentView.setBackground(null);
         ViewAndroidDelegate delegate = ViewAndroidDelegate.createBasicDelegate(contentView);
         webContents.setDelegates(
@@ -141,6 +143,10 @@ public class ArdiaTabManager extends FrameLayout {
             removeView(mActiveTab.mContentView);
         }
         mActiveTab = next;
+        if (next.mContentView.getParent() instanceof ViewGroup parent && parent != this) {
+            parent.removeView(next.mContentView);
+        }
+        next.mWebContents.setTopLevelNativeWindow(mWindow);
         addView(
                 next.mContentView,
                 new FrameLayout.LayoutParams(
@@ -151,12 +157,37 @@ public class ArdiaTabManager extends FrameLayout {
         next.mWebContents.updateWebContentsVisibility(Visibility.VISIBLE);
     }
 
-    public void closeTab(Tab tab) {
+    public void attachTab(Tab tab) {
         ThreadUtils.assertOnUiThread();
-        if (tab.mDestroyed) return;
+        if (tab.isDestroyed()) return;
+        tab.mWebContents.setTopLevelNativeWindow(mWindow);
+    }
+
+    public void detachTab(Tab tab) {
+        ThreadUtils.assertOnUiThread();
+        if (tab.isDestroyed()) return;
         if (mActiveTab == tab) {
             removeView(tab.mContentView);
             mActiveTab = null;
+        }
+        tab.mWebContents.updateWebContentsVisibility(Visibility.HIDDEN);
+        tab.mWebContents.setTopLevelNativeWindow(null);
+    }
+
+    public void closeTab(Tab tab) {
+        ThreadUtils.assertOnUiThread();
+        if (mActiveTab == tab) {
+            removeView(tab.mContentView);
+            mActiveTab = null;
+        }
+        closeDetachedTab(tab);
+    }
+
+    public static void closeDetachedTab(Tab tab) {
+        ThreadUtils.assertOnUiThread();
+        if (tab.mDestroyed) return;
+        if (tab.mContentView.getParent() instanceof ViewGroup parent) {
+            parent.removeView(tab.mContentView);
         }
         tab.mDestroyed = true;
         long nativeTab = tab.mNativeTab;
